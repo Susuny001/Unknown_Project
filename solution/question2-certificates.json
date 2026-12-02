@@ -1,0 +1,41 @@
+[
+  {
+    "case": "near",
+    "prior_max_range_m": 500,
+    "second_station_m": [
+      400,
+      250
+    ],
+    "worst_radius_lower_m": "16.695142210",
+    "worst_radius_upper_m": "16.695143177",
+    "witness_reading_slope": "3944269161857/6710886400000",
+    "bearing_panels": 461,
+    "arc_segments": 1024
+  },
+  {
+    "case": "core",
+    "prior_max_range_m": 1000,
+    "second_station_m": [
+      790,
+      510
+    ],
+    "worst_radius_lower_m": "33.060748330",
+    "worst_radius_upper_m": "33.060749301",
+    "witness_reading_slope": "3912643895027/6710886400000",
+    "bearing_panels": 469,
+    "arc_segments": 1024
+  },
+  {
+    "case": "full",
+    "prior_max_range_m": 1500,
+    "second_station_m": [
+      550,
+      835
+    ],
+    "worst_radius_lower_m": "55.831352782",
+    "worst_radius_upper_m": "55.831353530",
+    "witness_reading_slope": "119601118617981/107374182400000",
+    "bearing_panels": 281,
+    "arc_segments": 1024
+  }
+]
