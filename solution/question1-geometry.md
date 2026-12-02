@@ -49,3 +49,17 @@ $$
 三边的平方长度分别为 $4,13/4,13/4$，所以直径是 $2$，且唯一可能的直径圆盘以原点为圆心、半径为 $1$。第三顶点距原点 $3/2$，在该圆盘外。这个例子否定了对所有凸多边形的覆盖保证。对一个具体多边形，可将其顶点逐个代入上述判据。
 
 ![直径圆盘无法覆盖凸三角形的反例](question1-diameter-counterexample.png)
+
+## Python 接口
+
+输入为 JSON 数组，每行 `[a,b,c]` 表示一个闭半平面 $ax+by\le c$。支持整数、JSON 十进制数和有理数字符串。也可将 JSON 文件路径作为命令行参数。
+
+```bash
+python3 solution/question1_polygon.py <<'JSON'
+[[0,-1,0],[-3,2,3],[3,2,3]]
+JSON
+```
+
+输出的 `status` 区分 `empty`、`unbounded` 和 `bounded`。有界时另外返回顶点集合、直径平方、直径端点、直径圆心、覆盖判定以及未覆盖的顶点。顶点按坐标排序。有理数以字符串输出，直径保留为直径平方的平方根，整个判定使用有理数精确计算。对于上面的反例，`diameter_squared` 为 `"4"`，`diameter_disk_covers` 为 `false`，未覆盖的顶点为 `["0","3/2"]`。
+
+`analyze_halfplanes(halfplanes)` 提供同样的 Python 调用接口。直接调用时请用整数、`Fraction` 或有理数字符串表达系数。
