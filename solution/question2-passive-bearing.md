@@ -170,3 +170,11 @@ $A$ 是左侧圆弧端点。$B$ 是右侧首测边与第二读数另一条边界
 python solution/question2_certify.py --segments 1024 --tolerance 0.000001 > solution/question2-certificates.json
 python solution/question2_plot.py
 ```
+
+也可以对自行给定的第二测点单独求证书。坐标为局部坐标，首测为原点，首测方向沿 $+y$。首测可行域为完整扇形，首测距离下界仍为 $5$ 米。输入接受整数、有限小数或有理分数。
+
+```sh
+python solution/question2_certify.py --length 900 --station -700.5 460 --tolerance 0.001
+```
+
+左右对称测点有相同的半径区间。证书的读数斜率在反射到右侧后的坐标中表达。自定义输入坐标以字符串保留精确值。数值程序要求测点位于扇形侧方、保证接收且所有读数可用同一斜率坐标表示。遇到被目标圆裁剪的扇形或不满足斜率条件的测点，仍可使用前文的解析充要判据。

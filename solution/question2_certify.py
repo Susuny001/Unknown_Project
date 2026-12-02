@@ -1,9 +1,9 @@
 """Certify the worst two-bearing localization radius in a circular sector.
 
-The example's first station is at the center of the survey disk and its
-bearing is +y. A second station must lie to the right of the sector, where
-the entire reading range can be parameterized by slope. All certification
-arithmetic uses fractions. Angles and square roots are bounded outward.
+The first station is at the center of the survey disk and its bearing is
++y. A second station must lie to one side of the sector, where the entire
+reading range can be parameterized by slope. All certification arithmetic
+uses fractions. Angles and square roots are bounded outward.
 """
 
 from __future__ import annotations
@@ -180,7 +180,7 @@ def reading_extent(length: Fraction, station: Point) -> Fraction:
     x, y = station
     width = length * SIN_HIGH
     if x <= width + 5 or y < 0:
-        raise ValueError("need a right-hand station at least 5 m from the sector, with y >= 0")
+        raise ValueError("need |x| > L sin(1 degree) + 5 m and y >= 0")
     projection = y * COS_LOW - x * SIN_HIGH
     for radius in (Fraction(5), min(length, Fraction(1000))):
         if x**2 + y**2 + radius**2 - 2 * radius * projection > 1000**2:
@@ -218,7 +218,9 @@ def certify(
     panel_limit: int = 12000,
 ) -> Certificate:
     length = Fraction(length)
-    station = (Fraction(station[0]), Fraction(station[1]))
+    # Reflect left-side stations into the right-side chart. The sector is
+    # symmetric about the y-axis, so reflection preserves enclosing radii.
+    station = (abs(Fraction(station[0])), Fraction(station[1]))
     tolerance = Fraction(tolerance)
     if not 5 < length <= 1500 or tolerance <= 0 or segments < 1:
         raise ValueError("need 5 < length <= 1500, positive tolerance and at least one arc segment")
@@ -270,19 +272,33 @@ EXAMPLES = {
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=["all", *EXAMPLES], default="all")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--case", choices=["all", *EXAMPLES])
+    selection.add_argument("--station", nargs=2, type=Fraction, metavar=("X", "Y"),
+                           help="Verify a user-specified station in local coordinates.")
+    parser.add_argument("--length", type=Fraction, metavar="L",
+                        help="Prior range upper bound in metres. Used with --station.")
     parser.add_argument("--tolerance", type=Fraction, default=Fraction("0.0001"))
     parser.add_argument("--segments", type=int, default=128)
     arguments = parser.parse_args()
+    if (arguments.station is None) != (arguments.length is None):
+        parser.error("--station and --length must be supplied together")
+    if arguments.station is not None:
+        cases = {"custom": (arguments.length, tuple(arguments.station))}
+    elif arguments.case in (None, "all"):
+        cases = EXAMPLES
+    else:
+        cases = {arguments.case: EXAMPLES[arguments.case]}
     summaries = []
-    for label, (length, station) in EXAMPLES.items():
-        if arguments.case != "all" and arguments.case != label:
-            continue
-        result = certify(length, station, arguments.tolerance, segments=arguments.segments)
+    for label, (length, station) in cases.items():
+        try:
+            result = certify(length, station, arguments.tolerance, segments=arguments.segments)
+        except (ValueError, RuntimeError) as error:
+            parser.error(str(error))
         summaries.append({
             "case": label,
-            "prior_max_range_m": length,
-            "second_station_m": list(station),
+            "prior_max_range_m": str(length) if label == "custom" else length,
+            "second_station_m": [str(x) for x in station] if label == "custom" else list(station),
             "worst_radius_lower_m": decimal_root_bound(result.lower_squared, upper=False),
             "worst_radius_upper_m": decimal_root_bound(result.upper_squared, upper=True),
             "witness_reading_slope": str(result.witness_reading_slope),
