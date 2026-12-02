@@ -45,7 +45,7 @@ def reception_guarantee(x, y):
 
 
 def search_times(x, y, px, py, errors):
-    """Elapsed seconds for each scenario, from the first reading to eating."""
+    """Elapsed seconds for each scenario after arrival at the second stop."""
     # The station is to the right. Slopes increase counterclockwise in the
     # coordinates (q_x - p_x, p_y - q_y) used here.
     angle = np.arctan2(py - y, x - px) + errors
@@ -71,7 +71,7 @@ def search_times(x, y, px, py, errors):
 
     pending = np.ones(len(px), dtype=bool)
     last_x, last_y = np.full_like(px, x), np.full_like(py, y)
-    elapsed = np.full_like(px, np.hypot(x, y) / SPEED + 5)
+    elapsed = np.full_like(px, 5.0)
     for row in range(int(rows.max())):
         if not pending.any():
             break
@@ -100,7 +100,8 @@ def expected_time(x, y, samples):
     if x < 100 or not reception_guarantee(x, y):
         raise ValueError("need |x| >= 100 m and a station in the guaranteed reception region")
     px, py, errors, weights = samples
-    return float(np.sum(weights * search_times(x, y, px, py, errors)))
+    first_leg = np.hypot(x, y) / SPEED
+    return float(first_leg + np.sum(weights * search_times(x, y, px, py, errors)))
 
 
 def build_map(step, order):
@@ -113,6 +114,7 @@ def build_map(step, order):
             grid[row, column] = expected_time(xs[column], y, samples)
     best_y, best_x = np.unravel_index(np.nanargmin(grid), grid.shape)
     best = (float(xs[best_x]), float(ys[best_y]))
+    first_leg = np.where(np.isfinite(grid), np.hypot(xs[None, :], ys[:, None]) / SPEED, np.nan)
     checks = [best, (530.0, 815.0), (550.0, 835.0), (400.0, 400.0)]
     refined = quadrature(2 * order)
     diagnostics = [{"station_m": [x, y], "grid_order_seconds": expected_time(x, y, samples),
@@ -123,8 +125,11 @@ def build_map(step, order):
         "x_m": xs.tolist(),
         "y_m": ys.tolist(),
         "expected_seconds": [[float(t) if np.isfinite(t) else None for t in row] for row in grid],
+        "first_to_second_seconds": [[float(t) if np.isfinite(t) else None for t in row] for row in first_leg],
         "best_grid_station_m": list(best),
         "best_grid_expected_seconds": float(grid[best_y, best_x]),
+        "best_grid_first_to_second_seconds": float(first_leg[best_y, best_x]),
+        "best_grid_after_arrival_seconds": float(grid[best_y, best_x] - first_leg[best_y, best_x]),
         "quadrature_comparison": diagnostics,
     }
     return report, grid
@@ -151,15 +156,17 @@ def draw_map(report, grid, output):
     draw_sector(ax, RANGE)
     x, y = report["best_grid_station_m"]
     ax.scatter([-x, x], [y, y], color="#f5f8fa", edgecolor=INK, marker="D", s=57, lw=1.1, zorder=6)
-    ax.annotate(f"格点最短  {report['best_grid_expected_seconds']:.1f} s",
-                (x, y), xytext=(28, -35), textcoords="offset points", color=INK, fontsize=10,
+    label = (f"格点最短  {report['best_grid_expected_seconds']:.1f} s\n"
+             f"首测 → 次测  {report['best_grid_first_to_second_seconds']:.1f} s\n"
+             f"到达 → 取食  {report['best_grid_after_arrival_seconds']:.1f} s")
+    ax.annotate(label, (x, y), xytext=(28, -57), textcoords="offset points", color=INK, fontsize=9.6,
                 bbox={"facecolor": "white", "edgecolor": COLORS[1], "pad": 4},
                 arrowprops={"arrowstyle": "-", "color": MUTED})
     ax.set(xlabel="$x$ (m)", ylabel="$y$ (m)", xlim=(-1040, 1040), ylim=(-40, 1070))
     style_axes(ax)
     legend = fig.colorbar(surface, ax=ax, pad=0.035, fraction=0.055, shrink=0.85)
     legend.set_label("条件期望时间 (s)")
-    fig.text(0.094, 0.048, "虚线为保证接收域边界。色块对应已计算格点，积分包含 1000–1500 m 的首测距离。",
+    fig.text(0.094, 0.048, "总时间包含从首测点走到第二测点。积分覆盖 5–1500 m 的首测距离。",
              color=MUTED, fontsize=9.3)
     fig.savefig(output, dpi=220)
     plt.close(fig)
@@ -179,7 +186,8 @@ def main():
         json.dumps(report, indent=2) + "\n", encoding="utf-8",
     )
     draw_map(report, grid, arguments.output_dir / "question2-expected-time.png")
-    print(json.dumps({key: value for key, value in report.items() if key not in ("x_m", "y_m", "expected_seconds")}, indent=2))
+    grid_fields = ("x_m", "y_m", "expected_seconds", "first_to_second_seconds")
+    print(json.dumps({key: value for key, value in report.items() if key not in grid_fields}, indent=2))
 
 
 if __name__ == "__main__":
