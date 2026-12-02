@@ -2,6 +2,7 @@ import unittest
 from fractions import Fraction
 
 from question2_certify import StationBox, certify_box
+from question2_time import time_bounds
 
 
 class StationBoxTests(unittest.TestCase):
@@ -26,6 +27,23 @@ class StationBoxTests(unittest.TestCase):
                              segments=16, threshold=Fraction(50))
         self.assertGreater(result.lower_squared, 50**2)
         self.assertLessEqual(result.lower_squared, result.upper_squared)
+
+
+class TimeBoundTests(unittest.TestCase):
+    def test_timing_includes_travel_to_the_flatbread_and_eating(self):
+        options = {"segments": 24, "tolerance": Fraction(1, 100)}
+        same_channel = time_bounds(500, (400, 250), **options)
+        new_channel = time_bounds(500, (400, 250), switching_seconds=1, **options)
+        self.assertEqual(same_channel["one_identification"], "guaranteed")
+        lower, upper = map(Fraction, same_channel["worst_time_seconds"])
+        self.assertGreater(lower, 200)
+        self.assertLess(upper, 204)
+        self.assertEqual(tuple(map(Fraction, new_channel["worst_time_seconds"])), (lower + 1, upper + 1))
+
+    def test_full_sector_needs_more_than_one_identification_at_example_station(self):
+        result = time_bounds(1500, (550, 835), segments=32, tolerance=Fraction(1, 100))
+        self.assertEqual(result["one_identification"], "impossible")
+        self.assertNotIn("worst_time_seconds", result)
 
 
 if __name__ == "__main__":

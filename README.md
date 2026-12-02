@@ -9,3 +9,4 @@
 
 - 第一问包括[从示向度构造定位多边形](solution/question1-bearing-intersection.md)与[直径、圆覆盖判据和反例](solution/question1-geometry.md)。
 - 第二问提供[解析候选域与数值验证](solution/question2-passive-bearing.md)、[微米级点证书](solution/question2-certificates.json)、[连续矩形证书](solution/question2-station-box-certificate.json)、[候选域图](solution/question2-candidate-regions.png)、[点对见证图](solution/question2-point-pair-witness.png)与[连续矩形图](solution/question2-station-boxes.png)。
+- 第二问的取食计时包括[参数化严格时间界](solution/question2_time.py)、[条件期望热力图](solution/question2-expected-time.png)和[格点积分数据](solution/question2-expected-time.json)。
