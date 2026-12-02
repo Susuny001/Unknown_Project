@@ -2,6 +2,7 @@
 
 import json
 from decimal import ROUND_CEILING, Decimal
+from fractions import Fraction
 from pathlib import Path
 
 import matplotlib
@@ -11,7 +12,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from matplotlib.lines import Line2D
-from matplotlib.patches import Circle, Patch
+from matplotlib.patches import Circle, Patch, Rectangle
 
 HERE = Path(__file__).resolve().parent
 EPSILON = np.deg2rad(1)
@@ -168,7 +169,64 @@ def point_pair_witness(case):
     plt.close(figure)
 
 
+def certified_station_box(case, report):
+    length = case["prior_max_range_m"]
+    box = report["second_station_box_m"]
+    x0, x1 = (float(Fraction(value)) for value in box["x"])
+    y0, y1 = (float(Fraction(value)) for value in box["y"])
+    figure, (overview, detail) = plt.subplots(1, 2, figsize=(10.7, 6.0),
+                                              gridspec_kw={"width_ratios": [1.4, 1]})
+    figure.subplots_adjust(left=0.08, right=0.97, top=0.79, bottom=0.18, wspace=0.28)
+    figure.text(0.078, 0.94, "连续第二测点的数值证书", fontsize=23, fontweight="bold")
+    threshold = report["radius_threshold_m"]
+    figure.text(0.079, 0.875, f"青色矩形内的每个测点都保证接收，并通过最坏定位半径 {threshold} m 的检验。",
+                color=MUTED, fontsize=11)
+
+    x, y = np.meshgrid(np.linspace(-1050, 1050, 601), np.linspace(0, 1050, 441))
+    projection = y * COSINE - np.abs(x) * SINE
+    near = x**2 + y**2 + 25 - 10 * projection
+    far = x**2 + y**2 + 1000**2 - 2000 * projection
+    receive = np.maximum(near, far) <= 1000**2
+    overview.contourf(x, y, receive.astype(float), levels=[0.5, 1.5], colors=["#edf1f4"])
+    overview.contour(x, y, receive.astype(float), levels=[0.5], colors=[MUTED],
+                     linewidths=0.85, linestyles="dashed")
+    draw_sector(overview, length)
+    for left, label, shift in ((-x1, "镜像区域", (-56, 11)), (x0, "见右图", (11, 11))):
+        overview.add_patch(Rectangle((left, y0), x1 - x0, y1 - y0,
+                                     fc=COLORS[0], ec=INK, lw=1.2, zorder=4))
+        overview.annotate(label, (left + (x1 - x0) / 2, y1), xytext=shift,
+                          textcoords="offset points", fontsize=9, color=INK,
+                          arrowprops={"arrowstyle": "-", "color": MUTED, "lw": 0.8})
+    overview.set(xlim=(-1080, 1080), ylim=(-45, 1540), title="首测域与接收保证",
+                 xticks=[-1000, -500, 0, 500, 1000], yticks=[0, 500, 1000, 1500])
+    overview.legend(handles=[Patch(facecolor=SOURCE, edgecolor=SOURCE_EDGE, label="首测可行域"),
+                             Patch(facecolor="#edf1f4", edgecolor=MUTED, label="保证接收")],
+                    loc="lower center", bbox_to_anchor=(0.5, -0.30), frameon=False, ncol=2)
+
+    detail.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc="#c1e4de", ec=COLORS[0], lw=1.65))
+    area = (x1 - x0) * (y1 - y0)
+    detail.text((x0 + x1) / 2, (y0 + y1) / 2, rf"${area:g}\,\mathrm{{m}}^2$",
+                ha="center", va="center", fontsize=13)
+    sx, sy = case["second_station_m"]
+    detail.scatter(sx, sy, color=INK, s=40, ec="white", lw=0.8, zorder=4)
+    detail.annotate("微米级点证书", (sx, sy), xytext=(-12, 11), textcoords="offset points",
+                    ha="right", color=MUTED, fontsize=9)
+    bound = Decimal(report["worst_radius_upper_m"]).quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
+    detail.text(0.5, -0.24, f"矩形内最坏定位半径 ≤ {bound} m",
+                transform=detail.transAxes, ha="center", color=MUTED, fontsize=10)
+    detail.set(xlim=(511, 561), ylim=(795, 845), title="右侧认证区域（放大）",
+               xticks=[520, 530, 540, 550, 560], yticks=[805, 815, 825, 835, 845])
+    for ax in (overview, detail):
+        style_axes(ax)
+        ax.set(xlabel="$x$ (m)", ylabel="$y$ (m)")
+    figure.savefig(HERE / "question2-station-boxes.png", dpi=220)
+    plt.close(figure)
+
+
 if __name__ == "__main__":
     results = json.loads((HERE / "question2-certificates.json").read_text(encoding="utf-8"))
+    box_result = json.loads((HERE / "question2-station-box-certificate.json").read_text(encoding="utf-8"))
+    full_case = next(case for case in results if case["case"] == "full")
     candidate_regions(results)
-    point_pair_witness(next(case for case in results if case["case"] == "full"))
+    point_pair_witness(full_case)
+    certified_station_box(full_case, box_result)

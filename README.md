@@ -8,4 +8,4 @@
 ## 第一、二问求解成果
 
 - 第一问包括[从示向度构造定位多边形](solution/question1-bearing-intersection.md)与[直径、圆覆盖判据和反例](solution/question1-geometry.md)。
-- 第二问提供[解析候选域与数值验证](solution/question2-passive-bearing.md)、[可复现的数值证书](solution/question2-certificates.json)、[候选域图](solution/question2-candidate-regions.png)与[点对见证图](solution/question2-point-pair-witness.png)。
+- 第二问提供[解析候选域与数值验证](solution/question2-passive-bearing.md)、[微米级点证书](solution/question2-certificates.json)、[连续矩形证书](solution/question2-station-box-certificate.json)、[候选域图](solution/question2-candidate-regions.png)、[点对见证图](solution/question2-point-pair-witness.png)与[连续矩形图](solution/question2-station-boxes.png)。
