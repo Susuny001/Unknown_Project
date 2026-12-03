@@ -25,7 +25,7 @@
 3. 取食后的停站可顺便为角差足够的另一目标补测。第四问仅有一次方位时，沿首测方向设置左右两站，保持接收与排除远端的几何条件。若已有观测明确偏向近端，先向后验估计位置附近布站。对已有两次方位的目标，若估计点离当前行走线段足够近，先在该段顺路停车做一次光学识别。
 4. 光学识别成功后走到返回的坐标再取食。仍未排除未知频道时，用第三问的环形扫描或第四问的三角网补齐覆盖。完整一局用最后一口的模拟时间除以本局总数，验收逐局核对 100% 取食和时间阈值。
 
-[第三问固定种子逐局复盘](solution/replays/q3/README.md) · [第三问测点选择与定位方法对照](solution/replays/q3/methods.md) · [第四问指定种子复盘、修改前后路径和分析](solution/replays/q4-1380561965420022/README.md)
+[第三问固定种子逐局复盘](solution/replays/q3/README.md) · [第三问连段断点复盘](solution/replays/q3/sequence-breaks.md) · [第三问测点选择与定位方法对照](solution/replays/q3/methods.md) · [第四问指定种子复盘、修改前后路径和分析](solution/replays/q4-1380561965420022/README.md)
 
 ```bash
 python3 solution/flatbread_benchmark.py --question 4 --seed 4500 --rounds 10 --log-dir /tmp/flatbread-q4-logs
