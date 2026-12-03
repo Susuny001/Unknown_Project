@@ -44,7 +44,7 @@ class OmniSearch(Search):
         self.scout(self.robot.position())
         # The origin and any rotated six-stop ring cover the entire arena at
         # the minimum radio range. The worst angular offset is 30 degrees.
-        rings = [ring(6, 1175., math.tau * step / 48) for step in range(8)]
+        rings = [ring(6, 1150., math.tau * step / 48) for step in range(8)]
 
         while len(self.eaten) < MAX_FLATBREADS:
             position = self.robot.position()
@@ -55,30 +55,37 @@ class OmniSearch(Search):
             if not survey_needed and not channels:
                 return
 
-            stops = estimates
             if survey_needed:
-                # Reuse the route's known destinations for coverage where possible,
-                # then retain enough ring stops to certify any remaining gaps.
-                prospective = self.scouted | set(estimates)
-                best_ring = min(rings, key=lambda anchors: self.survey_cost(position, anchors, prospective))
-                anchors = list(best_ring)
-                for point in sorted(anchors, key=lambda p: math.dist(position, p), reverse=True):
-                    others = set(anchors) - {point}
-                    if covered_omni(prospective | others):
-                        anchors.remove(point)
-                stops = estimates + anchors
-
-            visit_order = route_order(position, stops)
-            next_index = visit_order[0]
+                next_index, destination = self.plan_survey(position, estimates, rings)
+            else:
+                next_index = route_order(position, estimates)[0]
+                destination = estimates[next_index]
             if next_index < len(channels):
                 self.collect(channels[next_index])
             else:
-                self.scout(stops[next_index])
+                self.scout(destination)
 
-    def survey_cost(self, position: Point, anchors: tuple[Point, ...], prospective: set[Point]) -> float:
-        # Prefer a lattice aligned with the current route and the stops already made.
-        reference = prospective | {position}
-        return sum(min(math.dist(anchor, point) for point in reference) for anchor in anchors)
+    def plan_survey(self, position: Point, estimates: list[Point],
+                    rings: list[tuple[Point, ...]]) -> tuple[int, Point]:
+        prospective = self.scouted | set(estimates)
+        plans = []
+        for ring_stops in rings:
+            anchors = set(ring_stops)
+            # Estimated collection destinations can replace a survey stop in
+            # the tentative plan. run() still checks actual surveyed positions.
+            for point in sorted(ring_stops, key=lambda p: math.dist(position, p), reverse=True):
+                remaining = anchors - {point}
+                if covered_omni(prospective | remaining):
+                    anchors = remaining
+            stops = estimates + [point for point in ring_stops if point in anchors]
+            visit_order = route_order(position, stops)
+            path = [position, *(stops[index] for index in visit_order)]
+            distance = sum(math.dist(a, b) for a, b in zip(path, path[1:]))
+            cost = distance / SPEED + len(anchors) * len(self.unknown) * 6
+            first = visit_order[0]
+            plans.append((cost, first, stops[first]))
+        _, index, destination = min(plans, key=lambda plan: plan[0])
+        return index, destination
 
 
 def solve_q3(robot: Robot) -> None:
