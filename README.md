@@ -48,3 +48,5 @@ python3 solution/flatbread_replay_audit.py /tmp/flatbread-q4-logs/*.json
 ```
 
 复盘程序在局后标出 20 米内经过却未检查的频道、到站已知频道、本站新发现频道和同点复扫。计入 $t$ 的最长移动段与最后一口后的确认耗时分列。搜索策略运行时只使用模拟器的观测接口。
+
+[第四问追加四局的逐动作复盘与剩余时限](solution/replays/q4-259434475436420-423/README.md)
