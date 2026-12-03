@@ -1,5 +1,6 @@
 import unittest
 
+from flatbread_route import plan_confirmation_route
 from flatbread_search import DirectionalCover, Search, Track, covered_omni, solve, survey_anchors
 from flatbread_simulator import Flatbread, Scenario, Simulator, generate
 
@@ -67,6 +68,22 @@ class FlatbreadSearchTests(unittest.TestCase):
         simulation = Simulator(Scenario(4, 0, (Flatbread(1, (850., 0.), 1000., 180.),)))
         Search(simulation.robot, 4).directional_pair(1, track)
         self.assertEqual(track.polygon, polygon)
+
+    def test_confirmation_route_uses_the_best_open_first_stop(self):
+        stations = [(2., 0.), (-3., 0.), (6., 0.)]
+        route, proved = plan_confirmation_route((0., 0.), stations)
+        self.assertTrue(proved)
+        self.assertEqual(route, [(-3., 0.), (2., 0.), (6., 0.)])
+
+    def test_long_directional_confirmation_does_not_change_collection_time(self):
+        simulation = Simulator(generate(4, 259434475436419))
+        solve(simulation.robot, 4)
+        result = simulation.result()
+        self.assertEqual(result["eaten"], result["total"])
+        self.assertEqual(result["total"], 10)
+        self.assertAlmostEqual(result["collection_time_s"], 2642.649025809641, places=4)
+        confirmation_time = result["time_until_strategy_stops_s"] - result["collection_time_s"]
+        self.assertLess(confirmation_time, 7500.)
 
     def test_blind_strategies_collect_all_flatbreads_in_sample_cases(self):
         for question in (3, 4):

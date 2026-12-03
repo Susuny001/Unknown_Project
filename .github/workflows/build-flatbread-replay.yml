@@ -8,6 +8,7 @@ on:
       - solution/flatbread_replay.py
       - solution/flatbread_game.py
       - solution/flatbread_simulator.py
+      - solution/flatbread_route.py
       - solution/flatbread_search.py
       - solution/flatbread_q3.py
       - solution/question2_certify.py

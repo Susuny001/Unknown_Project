@@ -8,21 +8,14 @@ from __future__ import annotations
 import argparse
 import json
 from fractions import Fraction
-from math import isqrt
 from pathlib import Path
 
 import numpy as np
 
+from flatbread_route import MILLIMETRES_PER_METRE, distance_floor_mm, open_route_costs
 from flatbread_simulator import MAX_FLATBREADS, SPEED, TIME_LIMITS, Point, generate
 
-MILLIMETRES_PER_METRE = 1000
 IDENTIFY_AND_EAT_SECONDS = 5
-
-
-def distance_floor_mm(a: Point, b: Point) -> int:
-    """Round down the distance between the exact binary input coordinates."""
-    squared = sum((Fraction(x) - Fraction(y)) ** 2 for x, y in zip(a, b))
-    return isqrt(squared.numerator * MILLIMETRES_PER_METRE**2 // squared.denominator)
 
 
 def travel_suffix_costs(points: tuple[Point, ...]) -> np.ndarray:
@@ -32,20 +25,7 @@ def travel_suffix_costs(points: tuple[Point, ...]) -> np.ndarray:
         raise ValueError(f"expected between 1 and {MAX_FLATBREADS} positions")
 
     distances = np.array([[distance_floor_mm(a, b) for b in points] for a in points], dtype=np.int64)
-    costs = np.full((1 << total, total), np.iinfo(np.int64).max // 2, dtype=np.int64)
-    bits = 1 << np.arange(total)
-    costs[bits, np.arange(total)] = 0
-
-    masks_by_size = [[] for _ in range(total + 1)]
-    for mask in range(1, 1 << total):
-        masks_by_size[mask.bit_count()].append(mask)
-    for same_size in masks_by_size[2:]:
-        masks = np.array(same_size)
-        for first, first_bit in enumerate(bits):
-            subsets = masks[(masks & first_bit) != 0]
-            remaining = subsets ^ first_bit
-            costs[subsets, first] = np.min(costs[remaining] + distances[first], axis=1)
-    return costs
+    return open_route_costs(distances)
 
 
 def minimum_remaining_floor_mm(position: Point, points: tuple[Point, ...],
