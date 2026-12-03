@@ -1,6 +1,6 @@
-"""Audit question 3 using a lower bound that grants the robot all locations.
+"""Audit generated question 3 cases or either question's saved replays.
 
-This offline diagnostic is separate from the blind strategy.
+This offline diagnostic grants the robot all remaining locations.
 """
 
 from __future__ import annotations
@@ -62,10 +62,11 @@ def minimum_travel_floor_mm(points: tuple[Point, ...]) -> int:
 
 
 def replay_deadline(game: dict) -> dict:
-    """Locate where the replay's elapsed time and geometric lower bound cross 200 s/item."""
+    """Locate the first action that exhausts the replay's geometric time margin."""
     scenario, result = game["scenario"], game["result"]
-    if scenario["question"] != 3:
-        raise ValueError("replay deadline diagnostic expects question 3")
+    question = scenario["question"]
+    if question not in TIME_LIMITS:
+        raise ValueError("replay deadline diagnostic expects question 3 or 4")
     breads = scenario["flatbreads"]
     points = tuple(tuple(bread["position"]) for bread in breads)
     bits = {bread["channel"]: 1 << index for index, bread in enumerate(breads)}
@@ -73,7 +74,7 @@ def replay_deadline(game: dict) -> dict:
         raise ValueError("replay channels must be unique")
     remaining = (1 << len(points)) - 1
     suffix_costs = travel_suffix_costs(points)
-    deadline = Fraction(TIME_LIMITS[3]) * len(points)
+    deadline = Fraction(TIME_LIMITS[question]) * len(points)
     identified = 0
     heard = 0
 
