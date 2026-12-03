@@ -30,7 +30,7 @@ class SimulatorTests(unittest.TestCase):
                 if question == 3:
                     self.assertEqual(directed, 0)
                 else:
-                    self.assertTrue(0 < directed < len(scenario.flatbreads))
+                    self.assertLessEqual(abs(2 * directed - len(scenario.flatbreads)), 1)
                 fractions.extend((math.hypot(*bread.position) / ARENA_RADIUS)**2 for bread in scenario.flatbreads)
         self.assertAlmostEqual(sum(fractions) / len(fractions), 0.5, delta=0.02)
 
@@ -62,6 +62,8 @@ class SimulatorTests(unittest.TestCase):
         robot.move((1920, 0))
         self.assertEqual(robot.listen(1).kind, "absent")
         robot.move((880, 0))
+        self.assertEqual(robot.listen(1).kind, "absent")
+        robot.move((897, 0))
         self.assertEqual(robot.listen(1).kind, "absent")
         self.assertEqual(robot.identify(1), (900, 0))
 
