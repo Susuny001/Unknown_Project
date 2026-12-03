@@ -22,15 +22,18 @@ def check(url: str, executable: str | None) -> None:
         expect(page.locator("#build-version")).to_be_visible()
         expect(page.locator("#quit")).to_be_hidden()
 
-        page.locator("#seed").fill("3444")
+        directional_seed = 49657297535207
+        page.locator("#seed").fill(str(directional_seed))
         page.locator("#new-game").click()
         expect(page.locator("#download")).to_be_visible(timeout=120_000)
         page.locator("#finish").click()
         game = download_replay(page)
-        assert game["scenario"]["question"] == 4 and game["scenario"]["seed"] == 3444
+        assert game["scenario"]["question"] == 4 and game["scenario"]["seed"] == directional_seed
         assert game["result"]["threshold_seconds"] == 300
-        assert game["result"]["eaten"] == game["result"]["total"] == 10
-        assert game["result"]["actions"]
+        assert game["result"]["eaten"] == game["result"]["total"] == 15
+        optical_attempts = [action for action in game["result"]["actions"]
+                            if action["action"] == "identify" and action["channel"] == 6]
+        assert 1 <= len(optical_attempts) <= 3
 
         # Simulate a newer atomic release on this tab. Its ten games must use
         # a single source bundle, even if the live release changes again.
