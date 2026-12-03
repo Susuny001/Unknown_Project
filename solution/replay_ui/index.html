@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>烧饼搜寻回放</title>
-  <link rel="stylesheet" href="/styles.css">
-  <script src="/app.js" defer></script>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="identity"><span class="brand" aria-hidden="true">◈</span><h1>烧饼搜寻回放</h1></div>
+    <a id="build-version" class="quiet link-button" hidden></a>
     <button id="quit" class="quiet" type="button">退出应用</button>
   </header>
   <main>
@@ -25,7 +26,7 @@
         </div>
         <div class="canvas-wrap">
           <canvas id="map" aria-label="机器狗路径、测向点与烧饼位置"></canvas>
-          <div id="loading" class="loading" hidden><span class="spinner" aria-hidden="true"></span>正在生成并模拟新局</div>
+          <div id="loading" class="loading" hidden><span class="spinner" aria-hidden="true"></span><span id="loading-copy">正在生成并模拟新局</span></div>
           <div class="legend" aria-label="地图图例">
             <span><i class="dot robot"></i>机器狗</span><span><i class="dot food"></i>烧饼</span>
             <span><i class="dot visit"></i>测向点</span><span><i class="direction">➝</i>定向朝向</span>
@@ -60,7 +61,13 @@
             </div>
             <div class="seed-row"><label for="seed">种子</label><input type="text" id="seed" inputmode="numeric" placeholder="留空随机" maxlength="18"></div>
             <button id="new-game" class="primary" type="submit">生成并播放</button>
+            <button id="new-series" class="quiet" type="submit" hidden>验收连续 10 局</button>
           </form>
+        </section>
+        <section id="series" class="card series-card" aria-label="连续十局验收" hidden>
+          <div class="card-header"><h2>连续十局</h2><span id="series-result" class="verdict"></span></div>
+          <p id="series-summary" class="activity"></p>
+          <div id="series-games" class="history"></div>
         </section>
         <section class="card metrics">
           <div class="card-header"><h2>本局结果</h2><span id="verdict" class="verdict" hidden></span></div>

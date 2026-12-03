@@ -4,6 +4,8 @@ const $ = (id) => document.getElementById(id);
 const map = $("map");
 const ctx = map.getContext("2d");
 const seek = $("seek");
+const online = window.replayOnline;
+let replayDownload;
 const controls = [seek, $("restart"), $("play"), $("finish")];
 const state = { game: null, steps: [], route: [], time: 0, end: 0, span: 2000, playing: false, frame: 0, busy: false };
 const labels = { move: "直线行走", switch: "切换频道", listen: "停车测向", identify: "近距识别", eat: "接触取食" };
@@ -17,6 +19,7 @@ function formatTime(seconds) {
 }
 
 async function request(path, body) {
+  if (online) return online.request(path, body);
   const response = await fetch(path, body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
@@ -46,7 +49,8 @@ function loadGame(game, autoplay = false) {
   seek.max = Math.max(0.01, state.end);
   controls.forEach((control) => { control.disabled = false; });
   const directed = game.scenario.flatbreads.filter((bread) => bread.direction_deg !== null).length;
-  $("map-detail").textContent = `第 ${game.scenario.question} 问 · 种子 ${game.scenario.seed} · 定向 ${directed} 枚`;
+  const version = game.algorithm_commit ? ` · 算法 ${game.algorithm_commit.slice(0, 8)}` : "";
+  $("map-detail").textContent = `第 ${game.scenario.question} 问 · 种子 ${game.scenario.seed} · 定向 ${directed} 枚${version}`;
   $("duration").textContent = formatTime(game.result.collection_time_s);
   $("mean").textContent = game.result.seconds_per_flatbread.toFixed(1);
   const verdict = $("verdict");
@@ -54,8 +58,16 @@ function loadGame(game, autoplay = false) {
   verdict.classList.toggle("pass", game.result.passes);
   verdict.textContent = game.result.passes ? `本局达标 ≤${game.result.threshold_seconds}s` : `本局超线 ${game.result.threshold_seconds}s`;
   if (!game.result.complete) verdict.textContent = "本局有漏吃";
-  $("download").href = `/api/games/${game.id}?download=1`;
-  $("download").hidden = false;
+  const download = $("download");
+  if (online) {
+    if (replayDownload) URL.revokeObjectURL(replayDownload);
+    replayDownload = URL.createObjectURL(new Blob([JSON.stringify(game)], { type: "application/json" }));
+    download.href = replayDownload;
+    download.download = `flatbread-q${game.scenario.question}-${game.scenario.seed}.json`;
+  } else {
+    download.href = `/api/games/${game.id}?download=1`;
+  }
+  download.hidden = false;
   document.querySelectorAll(".history-item").forEach((item) => {
     item.setAttribute("aria-current", String(item.dataset.id === game.id));
   });
@@ -266,23 +278,71 @@ async function refreshHistory() {
   return history;
 }
 
+function loadSeries(games) {
+  const misses = games.filter(({ result }) => !result.complete).length;
+  const passes = games.filter(({ result }) => result.passes).length;
+  let streak = 0;
+  let longest = 0;
+  for (const { result } of games) {
+    streak = result.passes ? streak + 1 : 0;
+    longest = Math.max(longest, streak);
+  }
+  const verdict = $("series-result");
+  verdict.textContent = passes === 10 ? "十局达标" : "未达十连";
+  verdict.classList.toggle("pass", passes === 10);
+  $("series-summary").textContent = `${passes}/10 局达标 · 最长 ${longest} 连 · ${10 - misses}/10 局全吃完`;
+  const rows = $("series-games");
+  rows.replaceChildren();
+  for (const game of games) {
+    const { result } = game;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "history-item";
+    button.textContent = `${result.seed} · ${result.eaten}/${result.total} · ${result.seconds_per_flatbread.toFixed(2)} 秒/个 · ${result.passes ? "达标" : "未达标"}`;
+    button.addEventListener("click", () => {
+      if (!state.busy) loadGame(game);
+    });
+    rows.append(button);
+  }
+  $("series").hidden = false;
+}
+
 $("create-game").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (state.busy) return;
   tell();
   const entry = $("seed").value.trim();
-  const seed = entry ? Number(entry) : null;
-  if (entry && (!/^-?\d+$/.test(entry) || !Number.isSafeInteger(seed))) {
+  const series = online && event.submitter?.id === "new-series";
+  const seed = entry ? Number(entry) : series ? online.randomSeed() : null;
+  if (entry && (!/^-?\d+$/.test(entry) || !Number.isSafeInteger(seed)
+      || (series && !Number.isSafeInteger(seed + 9)))) {
     tell("种子请填写有效整数，或留空随机生成。");
     return;
   }
-  state.busy = true; pause(); $("new-game").disabled = true; $("loading").hidden = false;
+  state.busy = true;
+  pause();
+  $("new-game").disabled = $("new-series").disabled = true;
+  $("loading").hidden = false;
   const question = Number(document.querySelector('input[name="question"]:checked').value);
   try {
-    loadGame(await request("/api/games", { question, seed }), true);
+    if (series) {
+      $("series").hidden = true;
+      const games = await online.runSeries(question, seed, (round) => {
+        $("loading-copy").textContent = `正在评测第 ${round}/10 局`;
+      });
+      loadSeries(games);
+      loadGame(games[0]);
+    } else {
+      $("loading-copy").textContent = "正在生成并模拟新局";
+      loadGame(await request("/api/games", { question, seed }), true);
+    }
     await refreshHistory();
   } catch (error) { tell(error.message); }
-  finally { state.busy = false; $("new-game").disabled = false; $("loading").hidden = true; }
+  finally {
+    state.busy = false;
+    $("new-game").disabled = $("new-series").disabled = false;
+    $("loading").hidden = true;
+  }
 });
 
 $("play").addEventListener("click", () => state.playing ? pause() : play());
@@ -299,6 +359,11 @@ $("quit").addEventListener("click", async () => {
     tell("应用已退出。回放历史已保存，现在可以关闭页面。");
   } catch (error) { tell(error.message); }
 });
+if (online) {
+  $("quit").hidden = true;
+  $("new-series").hidden = false;
+  online.loadRelease().catch(() => {});
+}
 new ResizeObserver(render).observe(map);
 render();
 refreshHistory().then(async (history) => {

@@ -1,0 +1,55 @@
+name: Publish public flatbread replay
+
+on:
+  push:
+    branches: [codex/bearing-geometry]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flatbread-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || 'codex/bearing-geometry' }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build replay site
+        run: python solution/build_flatbread_web.py --output site-test/Unknown_Project
+      - name: Install browser smoke-test tools
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+      - name: Exercise single games, the ten-game evaluator, and history
+        run: |
+          python -m http.server 18010 --bind 127.0.0.1 --directory site-test &
+          server=$!
+          trap 'kill "$server"' EXIT
+          python solution/check_flatbread_web.py http://127.0.0.1:18010/Unknown_Project/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site-test/Unknown_Project
+
+  deploy:
+    needs: build
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/configure-pages@v5
+      - name: Publish replay site
+        id: publish
+        uses: actions/deploy-pages@v4
