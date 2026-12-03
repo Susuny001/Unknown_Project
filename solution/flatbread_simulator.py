@@ -75,6 +75,7 @@ class Robot:
     listen: Callable[[int], Reading]
     identify: Callable[[int], Point | None]
     eat: Callable[[int], bool]
+    elapsed_seconds: Callable[[], float] | None = None
 
 
 class Simulator:
@@ -104,7 +105,7 @@ class Simulator:
         self._times = dict.fromkeys(("move", "switch", "listen", "identify", "eat"), 0.0)
         self._actions: list[dict] | None = [] if log else None
         self.robot = Robot(lambda: self._position, lambda: self._channel,
-                           self._move, self._listen, self._identify, self._eat)
+                           self._move, self._listen, self._identify, self._eat, lambda: self._seconds)
 
     @staticmethod
     def _validate_channel(channel: int) -> None:

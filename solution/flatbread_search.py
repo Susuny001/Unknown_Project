@@ -7,9 +7,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from flatbread_route import plan_confirmation_route, route_order
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
-    MIN_RECEPTION, SPEED, STRONG_RADIUS, Point, Reading, Robot,
+    MIN_RECEPTION, SPEED, STRONG_RADIUS, TIME_LIMITS, Point, Reading, Robot,
 )
 from question2_certify import clip
 
@@ -410,38 +411,6 @@ def covered_omni(surveys: set[Point]) -> bool:
     return edge >= math.tau
 
 
-def route_order(start: Point, points: list[Point]) -> list[int]:
-    """Open nearest-neighbor tour improved with segment reversals."""
-    distances = [[math.dist(point, other) for other in points] for point in [*points, start]]
-    remaining = set(range(len(points)))
-    previous = len(points)
-    order = []
-    while remaining:
-        current = min(remaining, key=lambda index: (distances[previous][index], index))
-        remaining.remove(current)
-        order.append(current)
-        previous = current
-    for _ in range(3):
-        improved = False
-        previous = len(points)
-        for first in range(len(order) - 1):
-            left = order[first]
-            for last in range(first + 1, len(order)):
-                right = order[last]
-                delta = distances[previous][right] - distances[previous][left]
-                if last + 1 < len(order):
-                    after = order[last + 1]
-                    delta += distances[left][after] - distances[right][after]
-                if delta < -1e-6:
-                    order[first:last + 1] = reversed(order[first:last + 1])
-                    left = right
-                    improved = True
-            previous = left
-        if not improved:
-            break
-    return order
-
-
 class Search:
     def __init__(self, robot: Robot, question: int) -> None:
         self.robot = robot
@@ -450,6 +419,7 @@ class Search:
         self.eaten: set[int] = set()
         self.unknown = set(CHANNELS)
         self.scouted: set[Point] = set()
+        self.confirmation_route: list[Point] = []
         self.cover = UnknownCover() if question == 3 else DirectionalCover()
 
     def observe(self, channel: int) -> None:
@@ -671,6 +641,15 @@ class Search:
                         required: list[Point], extras: tuple[Point, ...], found: int) -> None:
         if not required:
             return
+        elapsed_seconds = self.robot.elapsed_seconds
+        if (self.question == 4 and not route and elapsed_seconds is not None
+                and elapsed_seconds() >= MAX_FLATBREADS * TIME_LIMITS[4]):
+            # Any remaining collection is now beyond the longest possible deadline.
+            if not self.confirmation_route:
+                self.confirmation_route, _ = plan_confirmation_route(position, required)
+            route.append((None, self.confirmation_route.pop(0)))
+            return
+        self.confirmation_route.clear()
         remaining = self.cover.remaining
         expected = self.cover.remaining_count(found)
         estimates = [(track, *track.location()) for track in self.tracks.values()]

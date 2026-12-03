@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent
 MODULES = (
     "flatbread_game.py",
     "flatbread_simulator.py",
+    "flatbread_route.py",
     "flatbread_search.py",
     "flatbread_q3.py",
     "question2_certify.py",
