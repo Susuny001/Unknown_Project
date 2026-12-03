@@ -545,14 +545,23 @@ class Search:
 
         sites = track.identify_sites(self.robot.position())
         if self.question == 4 and len(sites) > 14 and self.has_weak_bearing_baseline(track):
+            checked: set[Point] = set()
+            if len(sites) <= 40:
+                # A moderate search region can yield quickly at the closest optical sites.
+                for _ in range(2):
+                    site = min(sites, key=lambda point: math.dist(self.robot.position(), point))
+                    sites.remove(site)
+                    checked.add(site)
+                    if self.identify_and_eat(channel, site):
+                        return
             for _ in range(3):
                 _, radius = track.location()
                 if radius <= 90:
                     break
-                self.directional_pair(channel, track)
+                self.directional_pair(channel, track, sweep_unknown=False)
                 if track.location()[1] >= radius - 1e-5:
                     break
-            sites = track.identify_sites(self.robot.position())
+            sites = [site for site in track.identify_sites(self.robot.position()) if site not in checked]
         while sites:
             position = self.robot.position()
             site = min(sites, key=lambda point: math.dist(position, point))
@@ -620,7 +629,7 @@ class Search:
         if choices:
             self.observe(max(choices)[1])
 
-    def directional_pair(self, channel: int, track: Track) -> None:
+    def directional_pair(self, channel: int, track: Track, *, sweep_unknown: bool = True) -> None:
         """Keep at least one receiver in the beam for every sufficiently far point."""
         first = track.first_station
         if first is None:
@@ -648,7 +657,8 @@ class Search:
                 continue
             self.robot.move(station)
             positives = len(track.positive)
-            self.opportunistic_scout(station)
+            if sweep_unknown:
+                self.opportunistic_scout(station)
             if station not in track.observed:
                 self.observe(channel)
             if len(track.positive) > positives:
