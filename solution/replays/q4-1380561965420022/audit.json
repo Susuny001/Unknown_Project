@@ -1,0 +1,686 @@
+[
+  {
+    "question": 4,
+    "seed": 1380561965420022,
+    "seconds_per_flatbread": 442.30898163538654,
+    "eaten": 16,
+    "total": 16,
+    "action_seconds": {
+      "move": 5891.9437061661865,
+      "switch": 155.0,
+      "listen": 950.0,
+      "identify": 48.0,
+      "eat": 32.0
+    },
+    "channels": [
+      {
+        "channel": 2,
+        "first_heard_s": 319.0,
+        "eaten_s": 693.4850015514486
+      },
+      {
+        "channel": 17,
+        "first_heard_s": 379.0,
+        "eaten_s": 871.2543801151572
+      },
+      {
+        "channel": 14,
+        "first_heard_s": 83.0,
+        "eaten_s": 1234.4493555344206
+      },
+      {
+        "channel": 7,
+        "first_heard_s": 1128.8944648571112,
+        "eaten_s": 1378.584183961486
+      },
+      {
+        "channel": 9,
+        "first_heard_s": 53.0,
+        "eaten_s": 1790.129386348478
+      },
+      {
+        "channel": 15,
+        "first_heard_s": 89.0,
+        "eaten_s": 1845.1217105452952
+      },
+      {
+        "channel": 10,
+        "first_heard_s": 59.0,
+        "eaten_s": 1995.1076112812384
+      },
+      {
+        "channel": 6,
+        "first_heard_s": 35.0,
+        "eaten_s": 2106.652985832363
+      },
+      {
+        "channel": 20,
+        "first_heard_s": 119.0,
+        "eaten_s": 2432.205832921414
+      },
+      {
+        "channel": 12,
+        "first_heard_s": 2388.334251994521,
+        "eaten_s": 2492.2550255512997
+      },
+      {
+        "channel": 4,
+        "first_heard_s": 2748.7917370963646,
+        "eaten_s": 2994.4960818413388
+      },
+      {
+        "channel": 1,
+        "first_heard_s": 5.0,
+        "eaten_s": 3207.3839534268554
+      },
+      {
+        "channel": 13,
+        "first_heard_s": 2772.7917370963646,
+        "eaten_s": 3342.570653492075
+      },
+      {
+        "channel": 3,
+        "first_heard_s": 2742.7917370963646,
+        "eaten_s": 3458.606559747797
+      },
+      {
+        "channel": 19,
+        "first_heard_s": 4696.125729216673,
+        "eaten_s": 4905.270827069447
+      },
+      {
+        "channel": 5,
+        "first_heard_s": 6584.799485228961,
+        "eaten_s": 7076.943706166185
+      }
+    ],
+    "near_passes_without_contact_try": [
+      {
+        "action_index": 95,
+        "channel": 17,
+        "min_distance_m": 2.0010522484872824,
+        "heard_before_move": true,
+        "move_end_time_s": 853.7762408673766
+      },
+      {
+        "action_index": 132,
+        "channel": 14,
+        "min_distance_m": 1.0013704790172702,
+        "heard_before_move": true,
+        "move_end_time_s": 1216.6538352022599
+      },
+      {
+        "action_index": 198,
+        "channel": 12,
+        "min_distance_m": 19.29190420111377,
+        "heard_before_move": false,
+        "move_end_time_s": 2352.334251994521
+      }
+    ],
+    "longest_moves": [
+      {
+        "action_index": 421,
+        "start_m": [
+          -1512.0812901173763,
+          1091.7120371585956
+        ],
+        "end_m": [
+          1750.0,
+          450.0
+        ],
+        "distance_m": 3324.6005296829394,
+        "end_time_s": 6415.193182598912,
+        "remaining_channels": [
+          5
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 325,
+        "start_m": [
+          934.7154744002892,
+          1491.2769635170532
+        ],
+        "end_m": [
+          1355.2362697093376,
+          -515.5915566262888
+        ],
+        "distance_m": 2050.4533636319757,
+        "end_time_s": 4258.203094681636,
+        "remaining_channels": [
+          5,
+          19
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 313,
+        "start_m": [
+          -393.5484031017467,
+          1715.4357039586373
+        ],
+        "end_m": [
+          934.7154744002892,
+          1491.2769635170532
+        ],
+        "distance_m": 1347.045681925116,
+        "end_time_s": 3813.1124219552403,
+        "remaining_channels": [
+          5,
+          19
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 235,
+        "start_m": [
+          879.1188204690578,
+          304.6220729023409
+        ],
+        "end_m": [
+          -154.5997699133473,
+          957.6006010559622
+        ],
+        "distance_m": 1222.6835577253244,
+        "end_time_s": 2736.7917370963646,
+        "remaining_channels": [
+          1,
+          3,
+          4,
+          5,
+          13,
+          19
+        ],
+        "heard_uneaten_channels": [
+          1
+        ]
+      },
+      {
+        "action_index": 101,
+        "start_m": [
+          -904.0750711517251,
+          -1321.573311860275
+        ],
+        "end_m": [
+          -957.6006010559621,
+          -154.59976991334767
+        ],
+        "distance_m": 1168.2004237097701,
+        "end_time_s": 1104.8944648571112,
+        "remaining_channels": [
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          9,
+          10,
+          12,
+          13,
+          14,
+          15,
+          19,
+          20
+        ],
+        "heard_uneaten_channels": [
+          1,
+          6,
+          9,
+          10,
+          14,
+          15,
+          20
+        ]
+      },
+      {
+        "action_index": 380,
+        "start_m": [
+          -140.02297921664425,
+          -1181.2278448117422
+        ],
+        "end_m": [
+          -1300.0,
+          -1250.0
+        ],
+        "distance_m": 1162.013897539383,
+        "end_time_s": 5137.673606577323,
+        "remaining_channels": [
+          5
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 391,
+        "start_m": [
+          -1300.0,
+          -1250.0
+        ],
+        "end_m": [
+          -1750.0,
+          -250.0
+        ],
+        "distance_m": 1096.5856099730654,
+        "end_time_s": 5386.990728571936,
+        "remaining_channels": [
+          5
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 337,
+        "start_m": [
+          1355.2362697093376,
+          -515.5915566262888
+        ],
+        "end_m": [
+          1020.0601378707205,
+          -1434.2514825256994
+        ],
+        "distance_m": 977.8952391784146,
+        "end_time_s": 4488.782142517319,
+        "remaining_channels": [
+          5,
+          19
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 39,
+        "start_m": [
+          0.0,
+          0.0
+        ],
+        "end_m": [
+          -344.9129723637932,
+          -906.6063321503844
+        ],
+        "distance_m": 970.0,
+        "end_time_s": 313.0,
+        "remaining_channels": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          9,
+          10,
+          12,
+          13,
+          14,
+          15,
+          17,
+          19,
+          20
+        ],
+        "heard_uneaten_channels": [
+          1,
+          6,
+          9,
+          10,
+          14,
+          15,
+          20
+        ]
+      },
+      {
+        "action_index": 401,
+        "start_m": [
+          -1750.0,
+          -250.0
+        ],
+        "end_m": [
+          -1700.0,
+          650.0
+        ],
+        "distance_m": 901.3878188659974,
+        "end_time_s": 5596.268292345136,
+        "remaining_channels": [
+          5
+        ],
+        "heard_uneaten_channels": []
+      }
+    ]
+  },
+  {
+    "question": 4,
+    "seed": 1380561965420022,
+    "seconds_per_flatbread": 403.5310511647527,
+    "eaten": 16,
+    "total": 16,
+    "action_seconds": {
+      "move": 5347.496818636043,
+      "switch": 149.0,
+      "listen": 880.0,
+      "identify": 48.0,
+      "eat": 32.0
+    },
+    "channels": [
+      {
+        "channel": 2,
+        "first_heard_s": 319.0,
+        "eaten_s": 693.4850015514486
+      },
+      {
+        "channel": 17,
+        "first_heard_s": 379.0,
+        "eaten_s": 853.9053480073053
+      },
+      {
+        "channel": 14,
+        "first_heard_s": 83.0,
+        "eaten_s": 1199.7099696155765
+      },
+      {
+        "channel": 7,
+        "first_heard_s": 1111.5454327492594,
+        "eaten_s": 1343.8447980426417
+      },
+      {
+        "channel": 9,
+        "first_heard_s": 53.0,
+        "eaten_s": 1755.3900004296338
+      },
+      {
+        "channel": 15,
+        "first_heard_s": 89.0,
+        "eaten_s": 1810.382324626451
+      },
+      {
+        "channel": 10,
+        "first_heard_s": 59.0,
+        "eaten_s": 1960.3682253623942
+      },
+      {
+        "channel": 6,
+        "first_heard_s": 35.0,
+        "eaten_s": 2071.9135999135187
+      },
+      {
+        "channel": 20,
+        "first_heard_s": 119.0,
+        "eaten_s": 2397.46644700257
+      },
+      {
+        "channel": 12,
+        "first_heard_s": 2353.5948660756767,
+        "eaten_s": 2457.5156396324555
+      },
+      {
+        "channel": 4,
+        "first_heard_s": 2714.0523511775204,
+        "eaten_s": 2944.05632216974
+      },
+      {
+        "channel": 1,
+        "first_heard_s": 5.0,
+        "eaten_s": 3156.9441937552565
+      },
+      {
+        "channel": 13,
+        "first_heard_s": 2738.0523511775204,
+        "eaten_s": 3292.130893820476
+      },
+      {
+        "channel": 3,
+        "first_heard_s": 2708.0523511775204,
+        "eaten_s": 3408.166800076198
+      },
+      {
+        "channel": 19,
+        "first_heard_s": 4263.051644412784,
+        "eaten_s": 4527.994274687034
+      },
+      {
+        "channel": 5,
+        "first_heard_s": 6402.898865460254,
+        "eaten_s": 6456.496818636043
+      }
+    ],
+    "near_passes_without_contact_try": [
+      {
+        "action_index": 194,
+        "channel": 12,
+        "min_distance_m": 19.29190420111377,
+        "heard_before_move": false,
+        "move_end_time_s": 2317.5948660756767
+      }
+    ],
+    "longest_moves": [
+      {
+        "action_index": 311,
+        "start_m": [
+          -42.28198105536774,
+          1449.3833978896107
+        ],
+        "end_m": [
+          1150.0,
+          -1100.0
+        ],
+        "distance_m": 2814.407936277982,
+        "end_time_s": 4050.074475068233,
+        "remaining_channels": [
+          5,
+          19
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 385,
+        "start_m": [
+          -1635.3207611294956,
+          1025.0004918139539
+        ],
+        "end_m": [
+          1091.7120371585952,
+          1512.0812901173765
+        ],
+        "distance_m": 2770.1905326195297,
+        "end_time_s": 5913.396203801623,
+        "remaining_channels": [
+          5
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 365,
+        "start_m": [
+          -1091.712037158595,
+          -1512.0812901173767
+        ],
+        "end_m": [
+          -1750.0,
+          -300.0
+        ],
+        "distance_m": 1379.3056571603306,
+        "end_time_s": 5035.367298103374,
+        "remaining_channels": [
+          5
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 375,
+        "start_m": [
+          -1750.0,
+          -300.0
+        ],
+        "end_m": [
+          -1635.3207611294956,
+          1025.0004918139539
+        ],
+        "distance_m": 1329.9539958717135,
+        "end_time_s": 5330.358097277717,
+        "remaining_channels": [
+          5
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 231,
+        "start_m": [
+          879.1188204690578,
+          304.6220729023409
+        ],
+        "end_m": [
+          -154.5997699133473,
+          957.6006010559622
+        ],
+        "distance_m": 1222.6835577253244,
+        "end_time_s": 2702.0523511775204,
+        "remaining_channels": [
+          1,
+          3,
+          4,
+          5,
+          13,
+          19
+        ],
+        "heard_uneaten_channels": [
+          1
+        ]
+      },
+      {
+        "action_index": 99,
+        "start_m": [
+          -904.0750711517251,
+          -1321.573311860275
+        ],
+        "end_m": [
+          -957.6006010559621,
+          -154.59976991334767
+        ],
+        "distance_m": 1168.2004237097701,
+        "end_time_s": 1087.5454327492594,
+        "remaining_channels": [
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          9,
+          10,
+          12,
+          13,
+          14,
+          15,
+          19,
+          20
+        ],
+        "heard_uneaten_channels": [
+          1,
+          6,
+          9,
+          10,
+          14,
+          15,
+          20
+        ]
+      },
+      {
+        "action_index": 354,
+        "start_m": [
+          -140.02297921664425,
+          -1181.2278448117422
+        ],
+        "end_m": [
+          -1091.712037158595,
+          -1512.0812901173767
+        ],
+        "distance_m": 1007.5594599213716,
+        "end_time_s": 4729.506166671308,
+        "remaining_channels": [
+          5
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 39,
+        "start_m": [
+          0.0,
+          0.0
+        ],
+        "end_m": [
+          -344.9129723637932,
+          -906.6063321503844
+        ],
+        "distance_m": 970.0,
+        "end_time_s": 313.0,
+        "remaining_channels": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          9,
+          10,
+          12,
+          13,
+          14,
+          15,
+          17,
+          19,
+          20
+        ],
+        "heard_uneaten_channels": [
+          1,
+          6,
+          9,
+          10,
+          14,
+          15,
+          20
+        ]
+      },
+      {
+        "action_index": 395,
+        "start_m": [
+          1091.7120371585952,
+          1512.0812901173765
+        ],
+        "end_m": [
+          1701.491002855293,
+          763.6447912494984
+        ],
+        "distance_m": 965.3950382324024,
+        "end_time_s": 6135.475211448103,
+        "remaining_channels": [
+          5
+        ],
+        "heard_uneaten_channels": []
+      },
+      {
+        "action_index": 194,
+        "start_m": [
+          336.5898517260733,
+          -304.8704096124538
+        ],
+        "end_m": [
+          917.8918105657837,
+          380.1273771650096
+        ],
+        "distance_m": 898.4063308107905,
+        "end_time_s": 2317.5948660756767,
+        "remaining_channels": [
+          1,
+          3,
+          4,
+          5,
+          12,
+          13,
+          19,
+          20
+        ],
+        "heard_uneaten_channels": [
+          1,
+          20
+        ]
+      }
+    ]
+  }
+]

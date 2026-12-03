@@ -488,6 +488,7 @@ class Search:
                 self.directional_pair(channel, track)
                 if len(track.positive) > 1 or track.location()[1] <= 65:
                     break
+        probed_on_way = False
         for _ in range(2):
             center, radius = track.location()
             if radius <= 29:
@@ -495,6 +496,12 @@ class Search:
             station = self.local_station(track, center, radius)
             if station is None:
                 break
+            if self.question == 4 and not probed_on_way and radius <= 60 and len(track.positive) >= 2:
+                probe = self.contact_on_segment(track.route_estimate(center, radius), station)
+                if probe is not None:
+                    probed_on_way = True
+                    if self.identify_and_eat(channel, probe):
+                        return
             self.robot.move(station)
             self.opportunistic_scout(station)
             if station not in track.observed:
@@ -505,19 +512,38 @@ class Search:
             position = self.robot.position()
             site = min(sites, key=lambda point: math.dist(position, point))
             sites.remove(site)
-            self.robot.move(site)
-            found = self.robot.identify(channel)
-            if found is not None:
-                self.robot.move(found)
-                if not self.robot.eat(channel):
-                    raise ArithmeticError("contact collection failed at the identified position")
-                self.eaten.add(channel)
-                del self.tracks[channel]
-                self.opportunistic_scout(found)
-                if self.question == 4:
-                    self.refine_at_contact(found)
+            if self.identify_and_eat(channel, site):
                 return
         raise ArithmeticError("optical sites must cover the tracked flatbread")
+
+    def contact_on_segment(self, estimate: Point, destination: Point) -> Point | None:
+        """Propose an optical stop without adding distance to the planned segment."""
+        position = self.robot.position()
+        length = math.dist(position, destination)
+        if length <= IDENTIFY_RADIUS:
+            return None
+        direction = ((destination[0] - position[0]) / length, (destination[1] - position[1]) / length)
+        relative = (estimate[0] - position[0], estimate[1] - position[1])
+        advance = max(0., dot(direction, relative))
+        if advance > length - IDENTIFY_RADIUS:
+            return None
+        probe = offset(position, direction, advance)
+        return probe if math.dist(probe, estimate) <= IDENTIFY_RADIUS / 2 else None
+
+    def identify_and_eat(self, channel: int, site: Point) -> bool:
+        self.robot.move(site)
+        found = self.robot.identify(channel)
+        if found is None:
+            return False
+        self.robot.move(found)
+        if not self.robot.eat(channel):
+            raise ArithmeticError("contact collection failed at the identified position")
+        self.eaten.add(channel)
+        del self.tracks[channel]
+        self.opportunistic_scout(found)
+        if self.question == 4:
+            self.refine_at_contact(found)
+        return True
 
     def refine_at_contact(self, station: Point) -> None:
         """Use a collection stop for one other bearing when the geometry is favorable."""
@@ -544,7 +570,14 @@ class Search:
             return
         cross = track.cross_axis
         _, _, y0, y1 = track.bounds()
-        advance = (y0 + y1) / 2 - dot(first, track.axis)
+        first_y = dot(first, track.axis)
+        advance = (y0 + y1) / 2 - first_y
+        center, radius = track.location()
+        likely = dot(track.route_estimate(center, radius), track.axis) - first_y
+        if 25 < likely < advance - 100:
+            # Reuse the posterior when the signal history favors a closer
+            # target. The two-station exclusion still uses the actual advance.
+            advance = likely
         if advance <= 25:
             return
         side = max(advance * math.tan(ERROR + 1e-10), min(150., 0.30 * advance)) + 1e-4
@@ -637,7 +670,7 @@ class Search:
         if self.question == 3:
             extras = ring(14, 1120, initial_direction) + ring(14, 1400, initial_direction + math.tau / 28)
         else:
-            extras = ring(16, 1450, initial_direction) + ring(16, 1760, initial_direction + math.tau / 32)
+            extras = ring(16, 1450, initial_direction) + ring(16, 1930, initial_direction + math.tau / 32)
 
         while len(self.eaten) < MAX_FLATBREADS:
             position = self.robot.position()
