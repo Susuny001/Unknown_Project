@@ -1,0 +1,15 @@
+{
+  "campaign": "q4-pressure-v1",
+  "partition": "development",
+  "inspected_ordinals": [[17130, 17139], [17180, 17185]],
+  "paired_cases": [
+    {"ordinal": 17132, "action": 78, "purpose": "nearby localized pickup versus far pickup"},
+    {"ordinal": 17135, "action": 227, "purpose": "two empty sweeps before returning to localized pickups"},
+    {"ordinal": 17181, "action": 233, "purpose": "required sweep that also supplies a bearing before pickup"},
+    {"ordinal": 17136, "action": 308, "purpose": "counterexample with a partly unresolved track"},
+    {"ordinal": 17138, "action": 291, "purpose": "counterexample with only one broad track"},
+    {"ordinal": 17180, "action": 165, "purpose": "counterexample delaying a localized pickup for a broad track"},
+    {"ordinal": 17133, "action": null, "purpose": "initially passing neighbor of 17132 and 17135"},
+    {"ordinal": 17185, "action": null, "purpose": "initially passing neighbor of 17181 within the same development block"}
+  ]
+}
