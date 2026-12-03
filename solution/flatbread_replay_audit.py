@@ -7,7 +7,7 @@ import json
 import math
 from pathlib import Path
 
-from flatbread_simulator import IDENTIFY_RADIUS, Point
+from flatbread_simulator import CHANNELS, IDENTIFY_RADIUS, Point
 
 
 def segment_gap(target: Point, start: Point, end: Point) -> float:
@@ -18,6 +18,56 @@ def segment_gap(target: Point, start: Point, end: Point) -> float:
     projection = ((target[0] - start[0]) * dx + (target[1] - start[1]) * dy) / length_squared
     t = min(1.0, max(0.0, projection))
     return math.dist(target, (start[0] + t * dx, start[1] + t * dy))
+
+
+def survey_stops(actions: list[dict], cutoff: float) -> list[dict]:
+    """Group unknown-channel attempts at one station and track first detections."""
+    reports = []
+    heard: set[int] = set()
+    eaten: set[int] = set()
+    previous_attempts: dict[Point, set[int]] = {}
+    stop_start = 0
+    for index in range(1, len(actions) + 1):
+        if index < len(actions):
+            action = actions[index]
+            crossed_cutoff = actions[index - 1]["elapsed_s"] <= cutoff < action["elapsed_s"]
+            if action["action"] != "move" and not crossed_cutoff:
+                continue
+        stop = actions[stop_start:index]
+        first = stop[0]
+        position = tuple(first["position_m"])
+        unknown = set(CHANNELS) - heard
+        attempts = set()
+        discoveries = []
+        known_on_arrival = sorted(heard - eaten)
+        for offset, action in enumerate(stop, stop_start):
+            if action["action"] == "eat" and action["result"]:
+                eaten.add(action["channel"])
+            if action["action"] != "listen" or action["channel"] not in unknown:
+                continue
+            channel = action["channel"]
+            attempts.add(channel)
+            if action["result"] != "absent" and channel not in heard:
+                heard.add(channel)
+                discoveries.append({"channel": channel, "action_index": offset, "elapsed_s": action["elapsed_s"]})
+        if attempts:
+            past = previous_attempts.setdefault(position, set())
+            reports.append({
+                "action_index": stop_start,
+                "last_action_index": index - 1,
+                "position_m": position,
+                "arrival_s": first["elapsed_s"] if first["action"] == "move" else first["elapsed_s"] - first["duration_s"],
+                "incoming_move_m": first.get("distance_m", 0.0),
+                "after_last_bite": first["elapsed_s"] > cutoff,
+                "known_on_arrival": known_on_arrival,
+                "unknown_channels_checked": sorted(attempts),
+                "all_unknown_channels_checked": attempts == unknown,
+                "rechecked_channels_at_same_position": sorted(attempts & past),
+                "new_detections": discoveries,
+            })
+            past.update(attempts)
+        stop_start = index
+    return reports
 
 
 def audit(game: dict) -> dict:
@@ -31,6 +81,7 @@ def audit(game: dict) -> dict:
     moves = []
     heard_at = {}
     eaten_at = {}
+    last_bite = result["collection_time_s"]
 
     for index, action in enumerate(actions):
         action_type = action["action"]
@@ -67,6 +118,13 @@ def audit(game: dict) -> dict:
                     })
 
     order = sorted(breads, key=lambda channel: eaten_at.get(channel, math.inf))
+    ranked_moves = sorted(moves, key=lambda move: move["distance_m"], reverse=True)
+    timed_moves = [move for move in ranked_moves if move["end_time_s"] <= last_bite]
+    after_bite_totals = {}
+    for action in actions:
+        if action["elapsed_s"] > last_bite:
+            action_type = action["action"]
+            after_bite_totals[action_type] = after_bite_totals.get(action_type, 0.0) + action["duration_s"]
     return {
         "question": scenario["question"], "seed": scenario["seed"],
         "seconds_per_flatbread": result["seconds_per_flatbread"],
@@ -75,7 +133,10 @@ def audit(game: dict) -> dict:
         "channels": [{"channel": channel, "first_heard_s": heard_at.get(channel),
                       "eaten_s": eaten_at.get(channel)} for channel in order],
         "near_passes_without_contact_try": passes,
-        "longest_moves": sorted(moves, key=lambda move: move["distance_m"], reverse=True)[:10],
+        "longest_moves": ranked_moves[:10],
+        "longest_moves_through_last_bite": timed_moves[:10],
+        "action_seconds_after_last_bite": after_bite_totals,
+        "survey_stops": survey_stops(actions, last_bite),
     }
 
 
