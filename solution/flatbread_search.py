@@ -44,11 +44,13 @@ def survey_anchors(question: int, angle: float) -> tuple[Point, ...]:
 
 @dataclass
 class Track:
+    omnidirectional: bool = False
     polygon: list[Point] = field(default_factory=lambda: ARENA_POLYGON.copy())
     axis: Point = (0.0, 1.0)
     first_station: Point | None = None
     observed: set[Point] = field(default_factory=set)
     positive: list[Point] = field(default_factory=list)
+    negative: list[Point] = field(default_factory=list)
 
     @property
     def cross_axis(self) -> Point:
@@ -57,6 +59,11 @@ class Track:
     def add(self, position: Point, reading: Reading) -> None:
         self.observed.add(position)
         if reading.kind == "absent":
+            self.negative.append(position)
+            if self.omnidirectional:
+                for previous in self.positive:
+                    self._closer_to(previous, position)
+                self._outside_minimum_range(position)
             return
         self.positive.append(position)
         if reading.kind == "strong":
@@ -73,8 +80,30 @@ class Track:
                 self.polygon = clip(self.polygon, *normal, dot(position, normal) - 1e-7)
             for normal in RANGE_NORMALS:
                 self.polygon = clip(self.polygon, *normal, dot(position, normal) - MAX_RECEPTION - 1e-7)
+        if self.omnidirectional:
+            for previous in self.negative:
+                self._closer_to(position, previous)
+                self._outside_minimum_range(previous)
         if not self.polygon:
             raise ArithmeticError("consistent bearings must retain the flatbread position")
+
+    def _closer_to(self, detected: Point, missed: Point) -> None:
+        nx, ny = detected[0] - missed[0], detected[1] - missed[1]
+        cutoff = (dot(detected, detected) - dot(missed, missed)) / 2
+        self.polygon = clip(self.polygon, nx, ny, cutoff - 1e-4)
+
+    def _outside_minimum_range(self, station: Point) -> None:
+        x0, x1, y0, y1 = self.bounds()
+        px, py = dot(station, self.cross_axis), dot(station, self.axis)
+        dx = max(abs(x0 - px), abs(x1 - px))
+        if dx >= MIN_RECEPTION:
+            return
+        chord = math.sqrt(MIN_RECEPTION**2 - dx**2) - 1e-7
+        low, high = py - chord, py + chord
+        if y0 >= low:
+            self.polygon = clip(self.polygon, *self.axis, high)
+        elif y1 <= high:
+            self.polygon = clip(self.polygon, -self.axis[0], -self.axis[1], -low)
 
     def bounds(self) -> tuple[float, float, float, float]:
         cross = self.cross_axis
@@ -86,6 +115,19 @@ class Track:
         x0, x1, y0, y1 = self.bounds()
         center = offset(offset((0., 0.), self.cross_axis, (x0 + x1) / 2), self.axis, (y0 + y1) / 2)
         return center, math.hypot(x1 - x0, y1 - y0) / 2
+
+    def route_estimate(self, center: Point, radius: float) -> Point:
+        if radius < 40:
+            return center
+        x_sum = y_sum = area = 0.
+        for first, second in zip(self.polygon, self.polygon[1:] + self.polygon[:1]):
+            cross = first[0] * second[1] - first[1] * second[0]
+            area += cross
+            x_sum += (first[0] + second[0]) * cross
+            y_sum += (first[1] + second[1]) * cross
+        if abs(area) < 1e-7:
+            return center
+        return (center[0] + x_sum / (3 * area)) / 2, (center[1] + y_sum / (3 * area)) / 2
 
     def angular_span(self, station: Point, center: Point) -> float:
         if math.dist(station, center) < 0.01:
@@ -204,6 +246,38 @@ def covered_omni(surveys: set[Point]) -> bool:
     return edge >= math.tau
 
 
+def route_order(start: Point, points: list[Point]) -> list[int]:
+    """Open nearest-neighbor tour improved with segment reversals."""
+    distances = [[math.dist(point, other) for other in points] for point in [*points, start]]
+    remaining = set(range(len(points)))
+    previous = len(points)
+    order = []
+    while remaining:
+        current = min(remaining, key=lambda index: (distances[previous][index], index))
+        remaining.remove(current)
+        order.append(current)
+        previous = current
+    for _ in range(3):
+        improved = False
+        previous = len(points)
+        for first in range(len(order) - 1):
+            left = order[first]
+            for last in range(first + 1, len(order)):
+                right = order[last]
+                delta = distances[previous][right] - distances[previous][left]
+                if last + 1 < len(order):
+                    after = order[last + 1]
+                    delta += distances[left][after] - distances[right][after]
+                if delta < -1e-6:
+                    order[first:last + 1] = reversed(order[first:last + 1])
+                    left = right
+                    improved = True
+            previous = left
+        if not improved:
+            break
+    return order
+
+
 class Search:
     def __init__(self, robot: Robot, question: int) -> None:
         self.robot = robot
@@ -221,7 +295,7 @@ class Search:
             self.tracks[channel].add(position, reading)
         elif reading.kind != "absent":
             self.unknown.remove(channel)
-            track = Track()
+            track = Track(omnidirectional=self.question == 3, negative=list(self.scouted))
             track.add(position, reading)
             self.tracks[channel] = track
 
@@ -238,6 +312,15 @@ class Search:
             if (station not in track.observed and radius > 14 and math.dist(station, center) <= 1200
                     and track.angular_span(station, center) > 3.0 * ERROR):
                 self.observe(channel)
+
+    def opportunistic_scout(self, station: Point) -> None:
+        found = len(self.tracks) + len(self.eaten)
+        if found >= MAX_FLATBREADS or station in self.scouted:
+            return
+        unexplored = max(1e-8, float(self.cover.remaining.mean()))
+        expectation = self.cover.gain(station) / unexplored * self.cover.remaining_count(found)
+        if expectation >= 0.60:
+            self.scout(station)
 
     def local_station(self, track: Track, center: Point, radius: float) -> Point | None:
         position = self.robot.position()
@@ -268,7 +351,12 @@ class Search:
 
     def collect(self, channel: int) -> None:
         track = self.tracks[channel]
-        for _ in range(3):
+        if self.question == 4 and len(track.positive) == 1 and track.location()[1] > 90:
+            for _ in range(3):
+                self.directional_pair(channel, track)
+                if len(track.positive) > 1 or track.location()[1] <= 65:
+                    break
+        for _ in range(2):
             center, radius = track.location()
             if radius <= 29:
                 break
@@ -276,7 +364,9 @@ class Search:
             if station is None:
                 break
             self.robot.move(station)
-            self.observe(channel)
+            self.opportunistic_scout(station)
+            if station not in track.observed:
+                self.observe(channel)
 
         sites = track.identify_sites(self.robot.position())
         while sites:
@@ -291,8 +381,87 @@ class Search:
                     raise ArithmeticError("contact collection failed at the identified position")
                 self.eaten.add(channel)
                 del self.tracks[channel]
+                self.opportunistic_scout(found)
                 return
         raise ArithmeticError("optical sites must cover the tracked flatbread")
+
+    def directional_pair(self, channel: int, track: Track) -> None:
+        """Keep at least one receiver in the beam for every sufficiently far point."""
+        first = track.first_station
+        if first is None:
+            return
+        cross = track.cross_axis
+        _, _, y0, y1 = track.bounds()
+        advance = (y0 + y1) / 2 - dot(first, track.axis)
+        if advance <= 25:
+            return
+        side = max(advance * math.tan(ERROR + 1e-10), min(150., 0.30 * advance)) + 1e-4
+        midpoint = offset(first, track.axis, advance)
+        stations = [offset(midpoint, cross, sign * side) for sign in (-1, 1)]
+        position = self.robot.position()
+        for station in sorted(stations, key=lambda point: math.dist(position, point)):
+            if station in track.observed:
+                continue
+            self.robot.move(station)
+            positives = len(track.positive)
+            self.opportunistic_scout(station)
+            if station not in track.observed:
+                self.observe(channel)
+            if len(track.positive) > positives:
+                return
+        track.polygon = clip(track.polygon, -track.axis[0], -track.axis[1], -dot(midpoint, track.axis) - 1e-6)
+
+    def arrange_surveys(self, position: Point, route: list[tuple[int | None, Point]],
+                        required: list[Point], extras: tuple[Point, ...], found: int) -> None:
+        if not required:
+            return
+        remaining = self.cover.remaining
+        expected = self.cover.remaining_count(found)
+        estimates = [(track, *track.location()) for track in self.tracks.values()]
+        candidates = []
+        for point in (*required, *extras):
+            if point in self.scouted:
+                continue
+            refinement = 0.
+            for track, center, radius in estimates:
+                if radius <= 25 or point in track.observed or math.dist(point, center) > 1200:
+                    continue
+                span = track.angular_span(point, center)
+                if span > 3 * ERROR:
+                    refinement += min(1., (radius - 20) / 250) * (1 - 2 * ERROR / span)
+            candidates.append((point, remaining & self.cover.visible(point), refinement))
+        residual = max(1, int(np.count_nonzero(remaining)))
+        for _ in range(2):
+            best = None
+            route_points = [position, *(point for _, point in route)]
+            for station, visible, refinement in candidates:
+                if any(channel is None and station == point for channel, point in route):
+                    continue
+                discovered = np.count_nonzero(remaining & visible) / residual * expected
+                benefit = discovered + 0.65 * refinement
+                if route and benefit < 0.40:
+                    continue
+                distance_from_start = 0.
+                for leg, before in enumerate(route_points):
+                    detour = math.dist(before, station)
+                    if leg + 1 < len(route_points):
+                        after = route_points[leg + 1]
+                        direct = math.dist(before, after)
+                        detour += math.dist(station, after) - direct
+                    cost = 6 * len(self.unknown) + (detour + 0.16 * distance_from_start) / SPEED
+                    value = benefit / cost
+                    if best is None or value > best[0]:
+                        best = (value, leg, station, visible)
+                    if leg + 1 < len(route_points):
+                        distance_from_start += direct
+            if best is None or best[0] <= 0:
+                break
+            _, leg, station, visible = best
+            route.insert(leg, (None, station))
+            remaining = remaining & ~visible
+        if not route:
+            station = min(required, key=lambda point: math.dist(position, point))
+            route.append((None, station))
 
     def run(self) -> None:
         origin = self.robot.position()
@@ -303,47 +472,35 @@ class Search:
             cx, cy = closest.location()[0]
             initial_direction = math.atan2(cy, cx)
         anchors = survey_anchors(self.question, initial_direction)
+        if self.question == 3:
+            extras = ring(14, 1120, initial_direction) + ring(14, 1400, initial_direction + math.tau / 28)
+        else:
+            extras = ring(16, 1450, initial_direction) + ring(16, 1760, initial_direction + math.tau / 32)
 
         while len(self.eaten) < MAX_FLATBREADS:
             position = self.robot.position()
-            estimates = [(channel, *track.location()) for channel, track in self.tracks.items()]
             found = len(self.tracks) + len(self.eaten)
-            remaining_anchors = [station for station in anchors if station not in self.scouted]
-            survey_needed = found < MAX_FLATBREADS and bool(remaining_anchors)
-            if survey_needed and self.question == 3 and covered_omni(self.scouted):
-                survey_needed = False
-            if survey_needed:
-                unexplored = max(1e-8, float(self.cover.remaining.mean()))
-                expected_count = self.cover.remaining_count(found)
-
-                def score(station: Point) -> float:
-                    discoveries = self.cover.gain(station) / unexplored * expected_count
-                    refinement = sum(0.55 for ch, center, radius in estimates if radius > 20
-                                     and station not in self.tracks[ch].observed and math.dist(station, center) <= 1100
-                                     and self.tracks[ch].angular_span(station, center) > 3 * ERROR)
-                    return (math.dist(position, station) / SPEED + 6 * len(self.unknown)) / (0.30 + discoveries + refinement)
-
-                choices = remaining_anchors
-                if position not in self.scouted and self.cover.gain(position) / unexplored * expected_count >= 0.45:
-                    choices.append(position)
-                next_station = min(choices, key=score)
-                survey_score = score(next_station)
-            else:
-                survey_score = math.inf
-
-            if estimates:
-                def collection_score(estimate):
-                    _, center, radius = estimate
-                    return math.dist(position, center) / SPEED + 8 + min(90, max(0, radius - 16) * 0.23)
-
-                target = min(estimates, key=collection_score)
-                if collection_score(target) <= survey_score:
-                    self.collect(target[0])
-                    continue
-            if survey_needed:
-                self.scout(next_station)
-            else:
+            stops = [station for station in anchors if station not in self.scouted] if found < MAX_FLATBREADS else []
+            if self.question == 3:
+                remaining = set(stops)
+                for station in sorted(stops, key=lambda point: math.dist(position, point), reverse=True):
+                    if covered_omni(self.scouted | (remaining - {station})):
+                        remaining.remove(station)
+                stops = [station for station in stops if station in remaining]
+            targets = []
+            for channel, track in self.tracks.items():
+                center, radius = track.location()
+                targets.append((channel, track.route_estimate(center, radius)))
+            order = route_order(position, [point for _, point in targets])
+            route = [targets[index] for index in order]
+            self.arrange_surveys(position, route, stops, extras, found)
+            if not route:
                 return
+            channel, destination = route[0]
+            if channel is None:
+                self.scout(destination)
+            else:
+                self.collect(channel)
 
 
 def solve(robot: Robot, question: int) -> None:
