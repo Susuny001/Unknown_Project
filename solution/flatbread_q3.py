@@ -100,15 +100,14 @@ class OmniSearch(Search):
 
     def plan_survey(self, position: Point, estimates: list[Point],
                     rings: list[tuple[Point, ...]]) -> tuple[int, Point]:
-        prospective = self.scouted | set(estimates)
         plans = []
         for ring_stops in rings:
             anchors = set(ring_stops)
-            # Estimated collection destinations can replace a survey stop in
-            # the tentative plan. run() still checks actual surveyed positions.
+            # Collection destinations need not receive a full channel sweep.
+            # Only an actual survey can replace a planned coverage stop.
             for point in sorted(ring_stops, key=lambda p: math.dist(position, p), reverse=True):
                 remaining = anchors - {point}
-                if covered_omni(prospective | remaining):
+                if covered_omni(self.scouted | remaining):
                     anchors = remaining
             stops = estimates + [point for point in ring_stops if point in anchors]
             visit_order = route_order(position, stops)
