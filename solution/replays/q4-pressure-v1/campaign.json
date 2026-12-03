@@ -1,0 +1,24 @@
+{
+  "campaign": "q4-pressure-v1",
+  "question": 4,
+  "threshold_s_per_flatbread": 300,
+  "inclusive": true,
+  "required_full_collection": true,
+  "frozen_baseline": "d4e574ec71d8576b6b5844cff5a5b99342f24ef7",
+  "mothers": 100000,
+  "rounds_per_mother": 10,
+  "planned_rounds": 1000000,
+  "development_mothers": 80000,
+  "validation_mothers": 20000,
+  "group_rule": "mother_index mod 5 = 4 for validation; other indices for development",
+  "seed_formula": {
+    "multiplier": 6364136223846793005,
+    "increment": 1442695040888963407,
+    "mask": 2305843009213693951,
+    "round_prefix": 4611686018427387904,
+    "mother_prefix": 2305843009213693952
+  },
+  "mapping_sha256": "3e5d2467afce5c8d00bc5c23d201cf01b0ffdf4a9bedd2586558302cba84f637",
+  "python": "3.12.14",
+  "numpy": "2.3.5"
+}
