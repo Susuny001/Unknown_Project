@@ -16,3 +16,4 @@
 - [搜索策略、覆盖证明、运行和验收说明](solution/flatbread-search.md)
 - [本地模拟器和随机位置生成器](solution/flatbread_simulator.py)与[连续局验收脚本](solution/flatbread_benchmark.py)
 - [随机开局、历史记录与回放软件](solution/flatbread_replay.py)
+- [Windows 64 位构建与下载](https://github.com/Susuny001/Unknown_Project/actions/workflows/build-flatbread-replay.yml)
