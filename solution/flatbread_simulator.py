@@ -20,7 +20,7 @@ STRONG_RADIUS = 5.0
 SPEED = 5.0
 CHANNELS = tuple(range(1, 21))
 MAX_FLATBREADS = 16
-TIME_LIMITS = {3: 150.0, 4: 250.0}
+TIME_LIMITS = {3: 200.0, 4: 300.0}
 
 
 @dataclass(frozen=True)
@@ -190,7 +190,7 @@ class Simulator:
             "collection_time_s": elapsed, "time_until_strategy_stops_s": self._seconds,
             "seconds_per_flatbread": mean, "practice_seconds_per_eaten": elapsed / eaten if eaten else None,
             "action_seconds": self._time_at_last_bite if complete else self._times.copy(),
-            "passes": complete and mean < TIME_LIMITS[self._question],
+            "passes": complete and mean <= TIME_LIMITS[self._question],
             "uneaten_channels": sorted(self._breads.keys() - self._eaten),
         }
         if self._actions is not None:

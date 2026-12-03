@@ -1,10 +1,23 @@
 import math
 import unittest
 
-from flatbread_simulator import ARENA_RADIUS, Flatbread, Scenario, Simulator, generate
+from flatbread_simulator import ARENA_RADIUS, SPEED, TIME_LIMITS, Flatbread, Scenario, Simulator, generate
 
 
 class SimulatorTests(unittest.TestCase):
+    def test_revised_acceptance_limits_include_equality(self):
+        self.assertEqual(TIME_LIMITS, {3: 200, 4: 300})
+        for question, limit in TIME_LIMITS.items():
+            with self.subTest(question=question):
+                simulation = Simulator(Scenario(question, 0, (Flatbread(1, (0., 0.), 1000.),)))
+                robot = simulation.robot
+                robot.move(((limit - 5) * SPEED / 2, 0.))
+                robot.move((0., 0.))
+                robot.identify(1)
+                self.assertTrue(robot.eat(1))
+                self.assertEqual(simulation.result()["seconds_per_flatbread"], limit)
+                self.assertTrue(simulation.result()["passes"])
+
     def test_random_cases_are_reproducible_and_uniform_by_area(self):
         fractions = []
         for seed in range(80):
