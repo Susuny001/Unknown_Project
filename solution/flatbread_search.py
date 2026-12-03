@@ -344,6 +344,45 @@ class DirectionalCover(UnknownCover):
         # remains finite even if positions are repeatedly reweighted.
         return tuple(dict.fromkeys((round(x / 50) * 50., round(y / 50) * 50.) for x, y in stations))
 
+    def choose_late_survey(self, position: Point, options: tuple[Point, ...], sweep_seconds: float) -> Point | None:
+        """Compare a sweep with two sequential sweeps when finding a final signal."""
+        residual = float(self.remaining.mean())
+        if not 0 < residual <= 0.12:
+            return None
+        stations = [point for point in options if self.gain(point) > 1e-8 * residual]
+        if not stations:
+            return None
+
+        gain = np.array([self.gain(point) / residual for point in stations])
+        durations = np.array([math.dist(position, point) / SPEED + sweep_seconds for point in stations])
+        single_rates = gain / durations
+        # Positions already eliminated by earlier sweeps cannot contribute to either sweep.
+        possible = self.remaining > 0
+        feasible_mass = residual * len(self.remaining)
+        visible, back, coincident = (np.stack(arrays)[:, possible]
+                                     for arrays in zip(*(self.geometry[point] for point in stations)))
+        best_rate = -1.
+        best_point = None
+
+        for first in np.argsort(single_rates)[-8:]:
+            point = stations[first]
+            if gain[first] >= 1 - 1e-10:
+                return point
+
+            unseen, low, high, remaining = (part[possible] for part in self.after(point))
+            second_low, second_high = intersect_half_circle(low, high, unseen, back)
+            after_two = np.where(visible, np.maximum(0., second_high - second_low) / (2 * math.tau), remaining)
+            after_two = np.where(coincident, 0., after_two)
+            discovered = np.clip(1 - after_two.sum(axis=1) / feasible_mass, 0., 1.)
+            next_durations = np.array([math.dist(point, other) / SPEED + sweep_seconds for other in stations])
+            # Pay for the second sweep only if the first has no new signal.
+            pair_rates = discovered / (durations[first] + (1 - gain[first]) * next_durations)
+            pair_rates[first] = -1
+            value = max(single_rates[first], float(pair_rates.max()))
+            if value > best_rate:
+                best_rate, best_point = value, point
+        return best_point
+
 
 def covered_omni(surveys: set[Point]) -> bool:
     """Check coverage from the origin to the perimeter by radial intervals."""
@@ -608,6 +647,12 @@ class Search:
         inferred = ()
         if isinstance(self.cover, DirectionalCover) and not route and self.cover.remaining.mean() <= 0.24:
             inferred = self.cover.likely_receivers()
+            available = tuple(dict.fromkeys(point for point in (*required, *extras, *inferred)
+                                            if point not in self.scouted))
+            planned = self.cover.choose_late_survey(position, available, 6 * len(self.unknown))
+            if planned is not None:
+                route.append((None, planned))
+                return
         for point in (*required, *extras, *inferred):
             if point in self.scouted:
                 continue
