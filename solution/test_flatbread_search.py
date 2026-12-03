@@ -1,6 +1,6 @@
 import unittest
 
-from flatbread_search import DirectionalCover, covered_omni, solve, survey_anchors
+from flatbread_search import DirectionalCover, Search, Track, covered_omni, solve, survey_anchors
 from flatbread_simulator import Flatbread, Scenario, Simulator, generate
 
 
@@ -42,6 +42,24 @@ class FlatbreadSearchTests(unittest.TestCase):
         simulation = Simulator(generate(4, 3444))
         solve(simulation.robot, 4)
         self.assertTrue(simulation.result()["complete"])
+
+    def test_weak_directional_bearings_do_not_trigger_a_long_optical_sweep(self):
+        simulation = Simulator(generate(4, 49657297535207), log=True)
+        solve(simulation.robot, 4)
+        result = simulation.result()
+        attempts = [action for action in result["actions"]
+                    if action["action"] == "identify" and action["channel"] == 6]
+        self.assertTrue(result["complete"])
+        self.assertLessEqual(len(attempts), 3)
+
+    def test_directional_pair_needs_two_negative_observations_to_exclude_far_points(self):
+        origin, positive, negative = (0., 0.), (800., -150.0001), (800., 150.0001)
+        polygon = [(700., -10.), (900., -10.), (900., 10.), (700., 10.)]
+        track = Track(polygon=polygon.copy(), axis=(1., 0.), first_station=origin,
+                      positive=[origin, positive], negative=[negative], observed={origin, positive, negative})
+        simulation = Simulator(Scenario(4, 0, (Flatbread(1, (850., 0.), 1000., 180.),)))
+        Search(simulation.robot, 4).directional_pair(1, track)
+        self.assertEqual(track.polygon, polygon)
 
     def test_blind_strategies_collect_all_flatbreads_in_sample_cases(self):
         for question in (3, 4):

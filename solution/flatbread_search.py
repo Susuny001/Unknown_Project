@@ -544,6 +544,15 @@ class Search:
                 self.observe(channel)
 
         sites = track.identify_sites(self.robot.position())
+        if self.question == 4 and len(sites) > 14 and self.has_weak_bearing_baseline(track):
+            for _ in range(3):
+                _, radius = track.location()
+                if radius <= 90:
+                    break
+                self.directional_pair(channel, track)
+                if track.location()[1] >= radius - 1e-5:
+                    break
+            sites = track.identify_sites(self.robot.position())
         while sites:
             position = self.robot.position()
             site = min(sites, key=lambda point: math.dist(position, point))
@@ -551,6 +560,18 @@ class Search:
             if self.identify_and_eat(channel, site):
                 return
         raise ArithmeticError("optical sites must cover the tracked flatbread")
+
+    @staticmethod
+    def has_weak_bearing_baseline(track: Track) -> bool:
+        """Identify bearing directions that overlap within the combined measurement error."""
+        if len(track.positive) < 2:
+            return False
+        position = track.route_estimate(*track.location())
+        if any(math.dist(position, station) <= IDENTIFY_RADIUS for station in track.positive):
+            return False
+        directions = [math.atan2(y - position[1], x - position[0]) for x, y in track.positive]
+        relative = [math.remainder(angle - directions[0], math.tau) for angle in directions]
+        return max(relative) - min(relative) <= 2 * ERROR
 
     def contact_on_segment(self, estimate: Point, destination: Point) -> Point | None:
         """Propose an optical stop without adding distance to the planned segment."""
@@ -619,6 +640,8 @@ class Search:
         side = max(advance * math.tan(ERROR + 1e-10), min(150., 0.30 * advance)) + 1e-4
         midpoint = offset(first, track.axis, advance)
         stations = [offset(midpoint, cross, sign * side) for sign in (-1, 1)]
+        if any(station in track.positive for station in stations):
+            return
         position = self.robot.position()
         for station in sorted(stations, key=lambda point: math.dist(position, point)):
             if station in track.observed:
@@ -630,8 +653,9 @@ class Search:
                 self.observe(channel)
             if len(track.positive) > positives:
                 return
-        track.polygon = clip(track.polygon, -track.axis[0], -track.axis[1], -dot(midpoint, track.axis) - 1e-6)
-        track._expected_position = None
+        if all(station in track.negative for station in stations):
+            track.polygon = clip(track.polygon, -track.axis[0], -track.axis[1], -dot(midpoint, track.axis) - 1e-6)
+            track._expected_position = None
 
     def arrange_surveys(self, position: Point, route: list[tuple[int | None, Point]],
                         required: list[Point], extras: tuple[Point, ...], found: int) -> None:
