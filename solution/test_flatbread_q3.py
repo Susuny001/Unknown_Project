@@ -1,7 +1,9 @@
 import math
 import unittest
+from dataclasses import asdict
 
 from flatbread_q3 import solve_q3
+from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
 from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Flatbread, Scenario, Simulator
 
 
@@ -23,6 +25,26 @@ class Question3Tests(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertEqual(result["eaten"], 10)
         self.assertEqual(result["uneaten_channels"], [])
+
+    def test_open_route_bound_has_free_endpoint(self):
+        self.assertEqual(minimum_travel_floor_mm(((0., 4.), (3., 4.), (3., 0.))), 10000)
+
+    def test_replay_deadline_is_inclusive_and_stops_at_last_bite(self):
+        scenario = Scenario(3, 0, (Flatbread(1, (0., 0.), MIN_RECEPTION),))
+        for distance in (487.5, 488.):
+            with self.subTest(distance=distance):
+                sim = Simulator(scenario, log=True)
+                sim.robot.move((distance, 0.))
+                sim.robot.move((0., 0.))
+                sim.robot.identify(1)
+                sim.robot.eat(1)
+                sim.robot.listen(2)
+                report = replay_deadline({"scenario": asdict(scenario), "result": sim.result()})
+                if distance == 487.5:
+                    self.assertIsNone(report["first_miss"])
+                else:
+                    self.assertEqual(report["first_miss"]["action_index"], 0)
+                    self.assertEqual(report["before_first_miss"], report["initial"])
 
 
 if __name__ == "__main__":
