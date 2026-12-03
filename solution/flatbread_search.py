@@ -1,0 +1,352 @@
+"""Observation-driven search and contact collection for questions 3 and 4."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from flatbread_simulator import (
+    ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
+    MIN_RECEPTION, SPEED, STRONG_RADIUS, Point, Reading, Robot,
+)
+from question2_certify import clip
+
+ERROR = math.radians(1)
+OPTICAL_CLEARANCE = IDENTIFY_RADIUS - 0.001
+
+
+def offset(point: Point, axis: Point, distance: float) -> Point:
+    return point[0] + distance * axis[0], point[1] + distance * axis[1]
+
+
+def dot(first: Point, second: Point) -> float:
+    return first[0] * second[0] + first[1] * second[1]
+
+
+def ring(count: int, radius: float, angle: float = 0) -> tuple[Point, ...]:
+    return tuple((radius * math.cos(angle + index * math.tau / count),
+                  radius * math.sin(angle + index * math.tau / count))
+                 for index in range(count))
+
+
+ARENA_POLYGON = list(ring(32, ARENA_RADIUS / math.cos(math.pi / 32)))
+RANGE_NORMALS = ring(16, 1)
+
+
+def survey_anchors(question: int, angle: float) -> tuple[Point, ...]:
+    """A complete cover, including directional half-planes in question 4."""
+    if question == 3:
+        return ring(7, MIN_RECEPTION, angle)
+    return ring(12, 1865, angle) + ring(12, 970, angle + math.pi / 12)
+
+
+@dataclass
+class Track:
+    polygon: list[Point] = field(default_factory=lambda: ARENA_POLYGON.copy())
+    axis: Point = (0.0, 1.0)
+    first_station: Point | None = None
+    observed: set[Point] = field(default_factory=set)
+    positive: list[Point] = field(default_factory=list)
+
+    @property
+    def cross_axis(self) -> Point:
+        return self.axis[1], -self.axis[0]
+
+    def add(self, position: Point, reading: Reading) -> None:
+        self.observed.add(position)
+        if reading.kind == "absent":
+            return
+        self.positive.append(position)
+        if reading.kind == "strong":
+            for normal in RANGE_NORMALS:
+                self.polygon = clip(self.polygon, *normal, dot(position, normal) - STRONG_RADIUS - 1e-7)
+        else:
+            bearing = math.radians(reading.bearing_deg)
+            if self.first_station is None:
+                self.first_station = position
+                self.axis = (math.cos(bearing), math.sin(bearing))
+            low, high = bearing - ERROR - 1e-10, bearing + ERROR + 1e-10
+            normals = ((-math.sin(low), math.cos(low)), (math.sin(high), -math.cos(high)))
+            for normal in normals:
+                self.polygon = clip(self.polygon, *normal, dot(position, normal) - 1e-7)
+            for normal in RANGE_NORMALS:
+                self.polygon = clip(self.polygon, *normal, dot(position, normal) - MAX_RECEPTION - 1e-7)
+        if not self.polygon:
+            raise ArithmeticError("consistent bearings must retain the flatbread position")
+
+    def bounds(self) -> tuple[float, float, float, float]:
+        cross = self.cross_axis
+        xs = [dot(point, cross) for point in self.polygon]
+        ys = [dot(point, self.axis) for point in self.polygon]
+        return min(xs), max(xs), min(ys), max(ys)
+
+    def location(self) -> tuple[Point, float]:
+        x0, x1, y0, y1 = self.bounds()
+        center = offset(offset((0., 0.), self.cross_axis, (x0 + x1) / 2), self.axis, (y0 + y1) / 2)
+        return center, math.hypot(x1 - x0, y1 - y0) / 2
+
+    def angular_span(self, station: Point, center: Point) -> float:
+        if math.dist(station, center) < 0.01:
+            return math.tau
+        base = math.atan2(center[1] - station[1], center[0] - station[0])
+        angles = [math.remainder(math.atan2(py - station[1], px - station[0]) - base, math.tau)
+                  for px, py in self.polygon]
+        return max(angles) - min(angles)
+
+    def identify_sites(self, current: Point) -> list[Point]:
+        center, radius = self.location()
+        if radius <= OPTICAL_CLEARANCE:
+            if all(math.dist(current, point) <= OPTICAL_CLEARANCE for point in self.polygon):
+                return [current]
+            if math.dist(current, center) <= 1e-9:
+                return [center]
+            bottom, top = 0., 1.
+            for _ in range(14):
+                ratio = (bottom + top) / 2
+                position = (center[0] + ratio * (current[0] - center[0]),
+                            center[1] + ratio * (current[1] - center[1]))
+                if all(math.dist(position, point) <= OPTICAL_CLEARANCE for point in self.polygon):
+                    bottom = ratio
+                else:
+                    top = ratio
+            return [(center[0] + bottom * (current[0] - center[0]),
+                     center[1] + bottom * (current[1] - center[1]))]
+
+        x0, x1, y0, y1 = self.bounds()
+        nx = max(1, math.ceil((x1 - x0) / (math.sqrt(2) * OPTICAL_CLEARANCE)))
+        dx = (x1 - x0) / nx
+        max_height = 2 * math.sqrt(OPTICAL_CLEARANCE**2 - (dx / 2)**2)
+        ny = max(1, math.ceil((y1 - y0) / max_height))
+        dy = (y1 - y0) / ny
+        cross = self.cross_axis
+        sites = []
+        for j in range(ny):
+            bottom, top = y0 + j * dy, y0 + (j + 1) * dy
+            row = clip(clip(self.polygon, *self.axis, bottom - 1e-7),
+                       -self.axis[0], -self.axis[1], -top - 1e-7)
+            for i in range(nx):
+                left, right = x0 + i * dx, x0 + (i + 1) * dx
+                cell = clip(clip(row, *cross, left - 1e-7), -cross[0], -cross[1], -right - 1e-7)
+                if cell:
+                    sites.append(offset(offset((0., 0.), cross, (left + right) / 2), self.axis, (bottom + top) / 2))
+        return sites
+
+
+class UnknownCover:
+    """Area and half-plane samples rank survey stops. Anchors certify coverage."""
+
+    def __init__(self, question: int, size: int = 1024) -> None:
+        index = np.arange(size) + 0.5
+        angle = 2 * np.pi * (index * 0.6180339887498949 % 1)
+        radius = ARENA_RADIUS * np.sqrt(index / size)
+        self.x = radius * np.cos(angle)
+        self.y = radius * np.sin(angle)
+        receive = MIN_RECEPTION + (MAX_RECEPTION - MIN_RECEPTION) * (index * 0.4142135623730951 % 1)
+        self.radius_squared = receive**2
+        self.directional = question == 4
+        self.remaining = np.ones(size, dtype=bool)
+        if self.directional:
+            direction = 2 * np.pi * (index * 0.7320508075688772 % 1)
+            self.dx = np.cos(direction)
+            self.dy = np.sin(direction)
+            self.omni = index * 0.2360679774997898 % 1 < 0.5
+
+    def visible(self, station: Point) -> np.ndarray:
+        dx, dy = station[0] - self.x, station[1] - self.y
+        visible = dx**2 + dy**2 <= self.radius_squared
+        if self.directional:
+            visible &= self.omni | (dx * self.dx + dy * self.dy >= 0)
+        return visible
+
+    def gain(self, station: Point) -> float:
+        return float(np.mean(self.remaining & self.visible(station)))
+
+    def add(self, station: Point) -> None:
+        self.remaining &= ~self.visible(station)
+
+    def remaining_count(self, found: int) -> float:
+        if found >= MAX_FLATBREADS:
+            return 0.
+        unexplored = max(1e-8, float(self.remaining.mean()))
+        counts = range(max(10, found), MAX_FLATBREADS + 1)
+        weights = [math.comb(count, found) * unexplored**(count - found) for count in counts]
+        return sum((count - found) * weight for count, weight in zip(counts, weights)) / sum(weights)
+
+
+def covered_omni(surveys: set[Point]) -> bool:
+    """Check coverage from the origin to the perimeter by radial intervals."""
+    if (0., 0.) not in surveys:
+        return False
+    intervals = []
+    for x, y in surveys:
+        distance = math.hypot(x, y)
+        if not distance:
+            continue
+        cosine = max((distance**2 + radius**2 - MIN_RECEPTION**2) / (2 * distance * radius)
+                     for radius in (MIN_RECEPTION, ARENA_RADIUS))
+        if cosine >= 1:
+            continue
+        spread = math.acos(cosine)
+        angle = math.atan2(y, x) % math.tau
+        left, right = angle - spread, angle + spread
+        intervals.append((max(0., left), min(math.tau, right)))
+        if left < 0:
+            intervals.append((left + math.tau, math.tau))
+        if right > math.tau:
+            intervals.append((0., right - math.tau))
+    edge = 0.
+    for left, right in sorted(intervals):
+        if left > edge:
+            return False
+        edge = max(edge, right)
+    return edge >= math.tau
+
+
+class Search:
+    def __init__(self, robot: Robot, question: int) -> None:
+        self.robot = robot
+        self.question = question
+        self.tracks: dict[int, Track] = {}
+        self.eaten: set[int] = set()
+        self.unknown = set(CHANNELS)
+        self.scouted: set[Point] = set()
+        self.cover = UnknownCover(question)
+
+    def observe(self, channel: int) -> None:
+        position = self.robot.position()
+        reading = self.robot.listen(channel)
+        if channel in self.tracks:
+            self.tracks[channel].add(position, reading)
+        elif reading.kind != "absent":
+            self.unknown.remove(channel)
+            track = Track()
+            track.add(position, reading)
+            self.tracks[channel] = track
+
+    def scout(self, station: Point) -> None:
+        self.robot.move(station)
+        previous = tuple(self.tracks)
+        for channel in sorted(self.unknown, key=lambda ch: (ch != self.robot.channel(), ch)):
+            self.observe(channel)
+        self.scouted.add(station)
+        self.cover.add(station)
+        for channel in previous:
+            track = self.tracks[channel]
+            center, radius = track.location()
+            if (station not in track.observed and radius > 14 and math.dist(station, center) <= 1200
+                    and track.angular_span(station, center) > 3.0 * ERROR):
+                self.observe(channel)
+
+    def local_station(self, track: Track, center: Point, radius: float) -> Point | None:
+        position = self.robot.position()
+        cross = track.cross_axis
+        first = track.first_station
+        candidates = [position]
+        for sign in (-1, 1):
+            side = sign * min(150, max(31, radius * 0.30))
+            candidates.append(offset(offset(center, track.axis, -min(120, radius * 0.25)), cross, side))
+            if first is not None and len(track.positive) == 1:
+                candidates.append(offset(offset(first, track.axis, 425), cross, sign * 150))
+
+        def score(station: Point) -> float:
+            span = track.angular_span(station, center)
+            separation = math.dist(station, center)
+            extra_distance = math.dist(position, station) + separation - math.dist(position, center)
+            no_reception_penalty = 0.
+            if self.question == 4 and first is not None:
+                approach = (station[0] - center[0], station[1] - center[1])
+                previous = (first[0] - center[0], first[1] - center[1])
+                if dot(approach, previous) < 0:
+                    no_reception_penalty = 10.
+            return extra_distance / SPEED + 45 * min(1., 2 * ERROR / span) + no_reception_penalty
+
+        valid = [station for station in candidates if station not in track.observed
+                 and math.dist(station, center) < MIN_RECEPTION and track.angular_span(station, center) > 2.1 * ERROR]
+        return min(valid, key=score) if valid else None
+
+    def collect(self, channel: int) -> None:
+        track = self.tracks[channel]
+        for _ in range(3):
+            center, radius = track.location()
+            if radius <= 29:
+                break
+            station = self.local_station(track, center, radius)
+            if station is None:
+                break
+            self.robot.move(station)
+            self.observe(channel)
+
+        sites = track.identify_sites(self.robot.position())
+        while sites:
+            position = self.robot.position()
+            site = min(sites, key=lambda point: math.dist(position, point))
+            sites.remove(site)
+            self.robot.move(site)
+            found = self.robot.identify(channel)
+            if found is not None:
+                self.robot.move(found)
+                if not self.robot.eat(channel):
+                    raise ArithmeticError("contact collection failed at the identified position")
+                self.eaten.add(channel)
+                del self.tracks[channel]
+                return
+        raise ArithmeticError("optical sites must cover the tracked flatbread")
+
+    def run(self) -> None:
+        origin = self.robot.position()
+        self.scout(origin)
+        initial_direction = 0.
+        if self.tracks:
+            closest = min(self.tracks.values(), key=lambda track: math.dist(origin, track.location()[0]))
+            cx, cy = closest.location()[0]
+            initial_direction = math.atan2(cy, cx)
+        anchors = survey_anchors(self.question, initial_direction)
+
+        while len(self.eaten) < MAX_FLATBREADS:
+            position = self.robot.position()
+            estimates = [(channel, *track.location()) for channel, track in self.tracks.items()]
+            found = len(self.tracks) + len(self.eaten)
+            remaining_anchors = [station for station in anchors if station not in self.scouted]
+            survey_needed = found < MAX_FLATBREADS and bool(remaining_anchors)
+            if survey_needed and self.question == 3 and covered_omni(self.scouted):
+                survey_needed = False
+            if survey_needed:
+                unexplored = max(1e-8, float(self.cover.remaining.mean()))
+                expected_count = self.cover.remaining_count(found)
+
+                def score(station: Point) -> float:
+                    discoveries = self.cover.gain(station) / unexplored * expected_count
+                    refinement = sum(0.55 for ch, center, radius in estimates if radius > 20
+                                     and station not in self.tracks[ch].observed and math.dist(station, center) <= 1100
+                                     and self.tracks[ch].angular_span(station, center) > 3 * ERROR)
+                    return (math.dist(position, station) / SPEED + 6 * len(self.unknown)) / (0.30 + discoveries + refinement)
+
+                choices = remaining_anchors
+                if position not in self.scouted and self.cover.gain(position) / unexplored * expected_count >= 0.45:
+                    choices.append(position)
+                next_station = min(choices, key=score)
+                survey_score = score(next_station)
+            else:
+                survey_score = math.inf
+
+            if estimates:
+                def collection_score(estimate):
+                    _, center, radius = estimate
+                    return math.dist(position, center) / SPEED + 8 + min(90, max(0, radius - 16) * 0.23)
+
+                target = min(estimates, key=collection_score)
+                if collection_score(target) <= survey_score:
+                    self.collect(target[0])
+                    continue
+            if survey_needed:
+                self.scout(next_station)
+            else:
+                return
+
+
+def solve(robot: Robot, question: int) -> None:
+    if question not in (3, 4):
+        raise ValueError("question must be 3 or 4")
+    Search(robot, question).run()
