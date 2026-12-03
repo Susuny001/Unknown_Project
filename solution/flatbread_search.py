@@ -131,7 +131,7 @@ class Track:
     def route_estimate(self, center: Point, radius: float) -> Point:
         if radius < 40:
             return center
-        if not self.omnidirectional and self._expected_position is not None:
+        if self._expected_position is not None:
             return self._expected_position
         x_sum = y_sum = area = 0.
         for first, second in zip(self.polygon, self.polygon[1:] + self.polygon[:1]):
@@ -143,15 +143,15 @@ class Track:
             return center
         estimate = ((center[0] + x_sum / (3 * area)) / 2, (center[1] + y_sum / (3 * area)) / 2)
         if self.omnidirectional:
-            return estimate
-        self._expected_position = self.directional_estimate(estimate)
+            self._expected_position = self.omnidirectional_estimate(estimate)
+        else:
+            self._expected_position = self.directional_estimate(estimate)
         return self._expected_position
 
-    def directional_estimate(self, fallback: Point) -> Point:
-        """Weight candidate positions using the same reception radius and heading at every stop."""
+    def position_grid(self, columns: int, rows: int) -> tuple[np.ndarray, np.ndarray]:
         x0, x1, y0, y1 = self.bounds()
-        xs = x0 + (np.arange(5) + 0.5) * ((x1 - x0) / 5)
-        ys = y0 + (np.arange(21) + 0.5) * ((y1 - y0) / 21)
+        xs = x0 + (np.arange(columns) + 0.5) * ((x1 - x0) / columns)
+        ys = y0 + (np.arange(rows) + 0.5) * ((y1 - y0) / rows)
         xx, yy = np.meshgrid(xs, ys)
         ux, uy = self.cross_axis
         vx, vy = self.axis
@@ -160,9 +160,27 @@ class Track:
         edges = np.roll(vertices, -1, axis=0) - vertices
         signed = edges[:, 0, None] * (py - vertices[:, 1, None]) - edges[:, 1, None] * (px - vertices[:, 0, None])
         allowed = np.all(signed >= -1e-5, axis=0) & (px**2 + py**2 <= ARENA_RADIUS**2)
-        if not allowed.any():
+        return px[allowed], py[allowed]
+
+    def omnidirectional_estimate(self, fallback: Point) -> Point:
+        """Weight positions by the length of the compatible reception-radius interval."""
+        px, py = self.position_grid(7, 28)
+        low = np.full_like(px, MIN_RECEPTION)
+        high = np.full_like(px, MAX_RECEPTION)
+        for x, y in self.positive:
+            low = np.maximum(low, np.hypot(px - x, py - y))
+        for x, y in self.negative:
+            high = np.minimum(high, np.hypot(px - x, py - y))
+        weight = np.maximum(0, high - low)
+        if not weight.any():
             return fallback
-        px, py = px[allowed], py[allowed]
+        return float(np.average(px, weights=weight)), float(np.average(py, weights=weight))
+
+    def directional_estimate(self, fallback: Point) -> Point:
+        """Weight candidate positions using the same reception radius and heading at every stop."""
+        px, py = self.position_grid(5, 21)
+        if not len(px):
+            return fallback
         shape = (len(px), len(TRACK_RADIUS_SAMPLES))
         omni = np.ones(shape, dtype=bool)
         possible = omni.copy()
@@ -496,8 +514,28 @@ class Search:
                 self.eaten.add(channel)
                 del self.tracks[channel]
                 self.opportunistic_scout(found)
+                if self.question == 4:
+                    self.refine_at_contact(found)
                 return
         raise ArithmeticError("optical sites must cover the tracked flatbread")
+
+    def refine_at_contact(self, station: Point) -> None:
+        """Use a collection stop for one other bearing when the geometry is favorable."""
+        choices = []
+        for channel, track in self.tracks.items():
+            if station in track.observed:
+                continue
+            center, radius = track.location()
+            if radius < 62 or math.dist(station, center) > 1110:
+                continue
+            span = track.angular_span(station, center)
+            if span < 4 * ERROR:
+                continue
+            direction = (station[0] - center[0], station[1] - center[1])
+            if any(dot((point[0] - center[0], point[1] - center[1]), direction) >= 0 for point in track.positive):
+                choices.append((radius * (1 - 2 * ERROR / span), channel))
+        if choices:
+            self.observe(max(choices)[1])
 
     def directional_pair(self, channel: int, track: Track) -> None:
         """Keep at least one receiver in the beam for every sufficiently far point."""
