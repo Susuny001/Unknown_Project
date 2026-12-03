@@ -47,8 +47,7 @@ def generate(question: int, seed: int) -> Scenario:
     channels = random.sample(CHANNELS, total)
     directional = set()
     if question == 4:
-        count = total // 2 + (random.getrandbits(1) if total % 2 else 0)
-        directional = set(random.sample(channels, count))
+        directional = {channel for channel in channels if random.getrandbits(1)}
     breads = []
     for channel in channels:
         distance = ARENA_RADIUS * math.sqrt(random.random())
