@@ -23,7 +23,21 @@ class OmniSearch(Search):
             new_signals = 1.2 * self.cover.gain(point) * len(self.unknown)
             return (improvement + new_signals) / (1 + math.hypot(*point) / 420)
 
-        self.scout(max(stations, key=value))
+        station = max(stations, key=value)
+        remaining_area = max(1e-8, float(self.cover.remaining.mean()))
+        expected = self.cover.gain(station) / remaining_area * self.cover.remaining_count(len(self.tracks))
+        if expected >= 1.5:
+            self.scout(station)
+            return
+
+        # A bearing baseline can pay for itself without a complete channel
+        # sweep. Do not count this station as surveyed for coverage.
+        self.robot.move(station)
+        for channel, track in self.tracks.items():
+            center, radius = track.location()
+            if (radius > 14 and math.dist(station, center) < 1100
+                    and track.angular_span(station, center) >= 4 * ERROR):
+                self.observe(channel)
 
     def opportunistic_scout(self, station: Point) -> None:
         found = len(self.tracks) + len(self.eaten)
