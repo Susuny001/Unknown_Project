@@ -74,9 +74,13 @@ class OmniSearch(Search):
         self.scout(self.robot.position())
         if len(self.tracks) >= 4:
             self.survey_near_origin()
-        # The origin and any rotated six-stop ring cover the entire arena at
-        # the minimum beacon range. The worst angular offset is 30 degrees.
-        rings = [ring(6, 1150., math.tau * step / 48) for step in range(8)]
+        # Each radius gives a complete cover with the origin. The smaller
+        # ring reduces travel, while the wider ring can align with outer targets.
+        rings = [
+            ring(6, radius, math.tau * step / 48)
+            for radius in (1130., 1280.)
+            for step in range(8)
+        ]
 
         while len(self.eaten) < MAX_FLATBREADS:
             position = self.robot.position()
