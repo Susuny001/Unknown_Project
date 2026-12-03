@@ -94,6 +94,7 @@ class OmniSearch(Search):
                 destination = estimates[next_index]
             if next_index < len(channels):
                 self.collect(channels[next_index])
+                self.refine_at_contact(self.robot.position())
             else:
                 self.scout(destination)
 
