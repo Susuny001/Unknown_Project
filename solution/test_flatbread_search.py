@@ -1,0 +1,42 @@
+import unittest
+
+from flatbread_search import DirectionalCover, covered_omni, solve, survey_anchors
+from flatbread_simulator import Flatbread, Scenario, Simulator, generate
+
+
+class FlatbreadSearchTests(unittest.TestCase):
+    def test_omnidirectional_anchors_cover_all_sectors(self):
+        for rotation in (0., 0.25, 1.4):
+            self.assertTrue(covered_omni({(0., 0.), *survey_anchors(3, rotation)}))
+
+    def test_directional_prior_intersects_unobserved_half_circles(self):
+        cover = DirectionalCover(size=1)
+        cover.x[0] = cover.y[0] = 0.
+        cover.add((100., 0.))
+        self.assertAlmostEqual(float(cover.remaining[0]), 0.25)
+        self.assertAlmostEqual(cover.gain((0., 100.)), 0.125)
+        cover.add((0., 100.))
+        self.assertAlmostEqual(float(cover.remaining[0]), 0.125)
+        cover.add((-100., 0.))
+        self.assertAlmostEqual(float(cover.remaining[0]), 0.)
+
+    def test_outward_beacon_on_the_arena_boundary_is_collected(self):
+        scenario = Scenario(4, 5, (Flatbread(1, (1800., 0.), 1000., 0.),
+                                    Flatbread(9, (-500., 100.), 1000.)))
+        simulation = Simulator(scenario)
+        solve(simulation.robot, 4)
+        self.assertTrue(simulation.result()["complete"])
+
+    def test_blind_strategies_collect_all_flatbreads_in_sample_cases(self):
+        for question in (3, 4):
+            for seed in (1, 3, 12):
+                with self.subTest(question=question, seed=seed):
+                    simulation = Simulator(generate(question, seed))
+                    solve(simulation.robot, question)
+                    result = simulation.result()
+                    self.assertTrue(result["complete"])
+                    self.assertAlmostEqual(sum(result["action_seconds"].values()), result["collection_time_s"])
+
+
+if __name__ == "__main__":
+    unittest.main()

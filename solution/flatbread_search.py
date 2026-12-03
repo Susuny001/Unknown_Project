@@ -179,7 +179,7 @@ class Track:
 class UnknownCover:
     """Area and half-plane samples rank survey stops. Anchors certify coverage."""
 
-    def __init__(self, question: int, size: int = 1024) -> None:
+    def __init__(self, size: int = 1024) -> None:
         index = np.arange(size) + 0.5
         angle = 2 * np.pi * (index * 0.6180339887498949 % 1)
         radius = ARENA_RADIUS * np.sqrt(index / size)
@@ -187,20 +187,11 @@ class UnknownCover:
         self.y = radius * np.sin(angle)
         receive = MIN_RECEPTION + (MAX_RECEPTION - MIN_RECEPTION) * (index * 0.4142135623730951 % 1)
         self.radius_squared = receive**2
-        self.directional = question == 4
         self.remaining = np.ones(size, dtype=bool)
-        if self.directional:
-            direction = 2 * np.pi * (index * 0.7320508075688772 % 1)
-            self.dx = np.cos(direction)
-            self.dy = np.sin(direction)
-            self.omni = index * 0.2360679774997898 % 1 < 0.5
 
     def visible(self, station: Point) -> np.ndarray:
         dx, dy = station[0] - self.x, station[1] - self.y
-        visible = dx**2 + dy**2 <= self.radius_squared
-        if self.directional:
-            visible &= self.omni | (dx * self.dx + dy * self.dy >= 0)
-        return visible
+        return dx**2 + dy**2 <= self.radius_squared
 
     def gain(self, station: Point) -> float:
         return float(np.mean(self.remaining & self.visible(station)))
@@ -215,6 +206,64 @@ class UnknownCover:
         counts = range(max(10, found), MAX_FLATBREADS + 1)
         weights = [math.comb(count, found) * unexplored**(count - found) for count in counts]
         return sum((count - found) * weight for count, weight in zip(counts, weights)) / sum(weights)
+
+
+class DirectionalCover(UnknownCover):
+    """Integrate the remaining orientation arc exactly at each position and range sample."""
+
+    def __init__(self, size: int = 1536) -> None:
+        super().__init__(size)
+        self.never_in_range = np.ones(size, dtype=bool)
+        self.low = np.zeros(size)
+        self.high = np.zeros(size)
+        self.remaining = np.ones(size)
+        self.geometry: dict[Point, tuple[np.ndarray, np.ndarray]] = {}
+        sectors = np.floor((np.arctan2(self.y, self.x) % math.tau) * (12 / math.tau)).astype(int)
+        self.groups = sectors + 12 * (self.x**2 + self.y**2 > 1250**2)
+
+    def after(self, station: Point) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        if station not in self.geometry:
+            self.geometry[station] = (super().visible(station), np.arctan2(station[1] - self.y, station[0] - self.x) + np.pi)
+        visible, back = self.geometry[station]
+        midpoint = (self.low + self.high) / 2
+        centered = midpoint + (back - midpoint + np.pi) % math.tau - np.pi
+        new_low = np.where(self.never_in_range, back - np.pi / 2, np.maximum(self.low, centered - np.pi / 2))
+        new_high = np.where(self.never_in_range, back + np.pi / 2, np.minimum(self.high, centered + np.pi / 2))
+        low = np.where(visible, new_low, self.low)
+        high = np.where(visible, new_high, self.high)
+        unseen = self.never_in_range & ~visible
+        mass = np.where(unseen, 1., np.maximum(0., high - low) / (2 * math.tau))
+        return unseen, low, high, mass
+
+    def gain(self, station: Point) -> float:
+        return float(np.mean(self.remaining - self.after(station)[-1]))
+
+    def add(self, station: Point) -> None:
+        self.never_in_range, self.low, self.high, self.remaining = self.after(station)
+
+    def likely_receivers(self) -> tuple[Point, ...]:
+        """Propose receivers close to the largest remaining position/heading groups."""
+        weights = np.bincount(self.groups, weights=self.remaining, minlength=24)
+        stations = []
+        for group in np.argsort(weights)[-5:]:
+            if weights[group] <= 0.001:
+                continue
+            members = self.groups == group
+            mass = self.remaining[members]
+            center = (float(np.average(self.x[members], weights=mass)),
+                      float(np.average(self.y[members], weights=mass)))
+            stations.append(center)
+            headings = (self.low[members] + self.high[members]) / 2
+            angle_mass = mass * ~self.never_in_range[members]
+            vx = float(np.sum(angle_mass * np.cos(headings)))
+            vy = float(np.sum(angle_mass * np.sin(headings)))
+            if math.hypot(vx, vy) > 0.1 * weights[group]:
+                norm = math.hypot(vx, vy)
+                axis = (vx / norm, vy / norm)
+                stations.extend(offset(center, axis, distance) for distance in (250., 580.))
+        # Round proposed receivers to a finite grid so fallback progress
+        # remains finite even if positions are repeatedly reweighted.
+        return tuple(dict.fromkeys((round(x / 50) * 50., round(y / 50) * 50.) for x, y in stations))
 
 
 def covered_omni(surveys: set[Point]) -> bool:
@@ -286,7 +335,7 @@ class Search:
         self.eaten: set[int] = set()
         self.unknown = set(CHANNELS)
         self.scouted: set[Point] = set()
-        self.cover = UnknownCover(question)
+        self.cover = UnknownCover() if question == 3 else DirectionalCover()
 
     def observe(self, channel: int) -> None:
         position = self.robot.position()
@@ -303,6 +352,8 @@ class Search:
         self.robot.move(station)
         previous = tuple(self.tracks)
         for channel in sorted(self.unknown, key=lambda ch: (ch != self.robot.channel(), ch)):
+            if len(self.eaten) + len(self.tracks) == MAX_FLATBREADS:
+                break
             self.observe(channel)
         self.scouted.add(station)
         self.cover.add(station)
@@ -419,7 +470,10 @@ class Search:
         expected = self.cover.remaining_count(found)
         estimates = [(track, *track.location()) for track in self.tracks.values()]
         candidates = []
-        for point in (*required, *extras):
+        inferred = ()
+        if isinstance(self.cover, DirectionalCover) and not route and self.cover.remaining.mean() <= 0.24:
+            inferred = self.cover.likely_receivers()
+        for point in (*required, *extras, *inferred):
             if point in self.scouted:
                 continue
             refinement = 0.
@@ -429,15 +483,20 @@ class Search:
                 span = track.angular_span(point, center)
                 if span > 3 * ERROR:
                     refinement += min(1., (radius - 20) / 250) * (1 - 2 * ERROR / span)
-            candidates.append((point, remaining & self.cover.visible(point), refinement))
-        residual = max(1, int(np.count_nonzero(remaining)))
-        for _ in range(2):
+            if self.question == 3:
+                visible = remaining & self.cover.visible(point)
+            else:
+                visible = self.cover.gain(point)
+            candidates.append((point, visible, refinement))
+        residual = max(1e-8, float(np.mean(remaining)))
+        for _ in range(2 if self.question == 3 else 1):
             best = None
             route_points = [position, *(point for _, point in route)]
             for station, visible, refinement in candidates:
                 if any(channel is None and station == point for channel, point in route):
                     continue
-                discovered = np.count_nonzero(remaining & visible) / residual * expected
+                gain = np.mean(remaining & visible) if self.question == 3 else visible
+                discovered = gain / residual * expected
                 benefit = discovered + 0.65 * refinement
                 if route and benefit < 0.40:
                     continue
@@ -458,7 +517,8 @@ class Search:
                 break
             _, leg, station, visible = best
             route.insert(leg, (None, station))
-            remaining = remaining & ~visible
+            if self.question == 3:
+                remaining = remaining & ~visible
         if not route:
             station = min(required, key=lambda point: math.dist(position, point))
             route.append((None, station))
@@ -504,6 +564,11 @@ class Search:
 
 
 def solve(robot: Robot, question: int) -> None:
-    if question not in (3, 4):
+    if question == 3:
+        from flatbread_q3 import solve_q3
+
+        solve_q3(robot)
+    elif question == 4:
+        Search(robot, question).run()
+    else:
         raise ValueError("question must be 3 or 4")
-    Search(robot, question).run()
