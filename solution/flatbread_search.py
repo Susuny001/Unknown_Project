@@ -15,6 +15,7 @@ from question2_certify import clip
 
 ERROR = math.radians(1)
 OPTICAL_CLEARANCE = IDENTIFY_RADIUS - 0.001
+TRACK_RADIUS_SAMPLES = (MIN_RECEPTION + (np.arange(10) + 0.5) * ((MAX_RECEPTION - MIN_RECEPTION) / 10))**2
 
 
 def offset(point: Point, axis: Point, distance: float) -> Point:
@@ -29,6 +30,15 @@ def ring(count: int, radius: float, angle: float = 0) -> tuple[Point, ...]:
     return tuple((radius * math.cos(angle + index * math.tau / count),
                   radius * math.sin(angle + index * math.tau / count))
                  for index in range(count))
+
+
+def intersect_half_circle(low, high, unconstrained, angle):
+    """Keep the portion of an orientation arc inside a half-circle."""
+    midpoint = (low + high) / 2
+    centered = midpoint + (angle - midpoint + np.pi) % math.tau - np.pi
+    new_low = np.where(unconstrained, angle - np.pi / 2, np.maximum(low, centered - np.pi / 2))
+    new_high = np.where(unconstrained, angle + np.pi / 2, np.minimum(high, centered + np.pi / 2))
+    return new_low, new_high
 
 
 ARENA_POLYGON = list(ring(32, ARENA_RADIUS / math.cos(math.pi / 32)))
@@ -51,6 +61,7 @@ class Track:
     observed: set[Point] = field(default_factory=set)
     positive: list[Point] = field(default_factory=list)
     negative: list[Point] = field(default_factory=list)
+    _expected_position: Point | None = field(default=None, init=False, repr=False)
 
     @property
     def cross_axis(self) -> Point:
@@ -58,6 +69,7 @@ class Track:
 
     def add(self, position: Point, reading: Reading) -> None:
         self.observed.add(position)
+        self._expected_position = None
         if reading.kind == "absent":
             self.negative.append(position)
             if self.omnidirectional:
@@ -119,6 +131,8 @@ class Track:
     def route_estimate(self, center: Point, radius: float) -> Point:
         if radius < 40:
             return center
+        if not self.omnidirectional and self._expected_position is not None:
+            return self._expected_position
         x_sum = y_sum = area = 0.
         for first, second in zip(self.polygon, self.polygon[1:] + self.polygon[:1]):
             cross = first[0] * second[1] - first[1] * second[0]
@@ -127,7 +141,51 @@ class Track:
             y_sum += (first[1] + second[1]) * cross
         if abs(area) < 1e-7:
             return center
-        return (center[0] + x_sum / (3 * area)) / 2, (center[1] + y_sum / (3 * area)) / 2
+        estimate = ((center[0] + x_sum / (3 * area)) / 2, (center[1] + y_sum / (3 * area)) / 2)
+        if self.omnidirectional:
+            return estimate
+        self._expected_position = self.directional_estimate(estimate)
+        return self._expected_position
+
+    def directional_estimate(self, fallback: Point) -> Point:
+        """Weight candidate positions using the same reception radius and heading at every stop."""
+        x0, x1, y0, y1 = self.bounds()
+        xs = x0 + (np.arange(5) + 0.5) * ((x1 - x0) / 5)
+        ys = y0 + (np.arange(21) + 0.5) * ((y1 - y0) / 21)
+        xx, yy = np.meshgrid(xs, ys)
+        ux, uy = self.cross_axis
+        vx, vy = self.axis
+        px, py = (xx * ux + yy * vx).ravel(), (xx * uy + yy * vy).ravel()
+        vertices = np.asarray(self.polygon)
+        edges = np.roll(vertices, -1, axis=0) - vertices
+        signed = edges[:, 0, None] * (py - vertices[:, 1, None]) - edges[:, 1, None] * (px - vertices[:, 0, None])
+        allowed = np.all(signed >= -1e-5, axis=0) & (px**2 + py**2 <= ARENA_RADIUS**2)
+        if not allowed.any():
+            return fallback
+        px, py = px[allowed], py[allowed]
+        shape = (len(px), len(TRACK_RADIUS_SAMPLES))
+        omni = np.ones(shape, dtype=bool)
+        possible = omni.copy()
+        unconstrained = np.ones(shape, dtype=bool)
+        low, high = np.zeros(shape), np.zeros(shape)
+        for hit, stations in ((True, self.positive), (False, self.negative)):
+            for x, y in stations:
+                dx, dy = x - px, y - py
+                in_range = (dx**2 + dy**2)[:, None] <= TRACK_RADIUS_SAMPLES
+                if hit:
+                    omni &= in_range
+                    possible &= in_range
+                else:
+                    omni &= ~in_range
+                angle = (np.arctan2(dy, dx) + (0 if hit else np.pi))[:, None]
+                new_low, new_high = intersect_half_circle(low, high, unconstrained, angle)
+                low = np.where(in_range, new_low, low)
+                high = np.where(in_range, new_high, high)
+                unconstrained &= ~in_range
+        weight = (omni + possible * np.maximum(0, high - low) / math.tau).sum(axis=1)
+        if not weight.any():
+            return fallback
+        return float(np.average(px, weights=weight)), float(np.average(py, weights=weight))
 
     def angular_span(self, station: Point, center: Point) -> float:
         if math.dist(station, center) < 0.01:
@@ -217,29 +275,32 @@ class DirectionalCover(UnknownCover):
         self.low = np.zeros(size)
         self.high = np.zeros(size)
         self.remaining = np.ones(size)
-        self.geometry: dict[Point, tuple[np.ndarray, np.ndarray]] = {}
+        self.geometry: dict[Point, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self.gains: dict[Point, float] = {}
         sectors = np.floor((np.arctan2(self.y, self.x) % math.tau) * (12 / math.tau)).astype(int)
         self.groups = sectors + 12 * (self.x**2 + self.y**2 > 1250**2)
 
     def after(self, station: Point) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         if station not in self.geometry:
-            self.geometry[station] = (super().visible(station), np.arctan2(station[1] - self.y, station[0] - self.x) + np.pi)
-        visible, back = self.geometry[station]
-        midpoint = (self.low + self.high) / 2
-        centered = midpoint + (back - midpoint + np.pi) % math.tau - np.pi
-        new_low = np.where(self.never_in_range, back - np.pi / 2, np.maximum(self.low, centered - np.pi / 2))
-        new_high = np.where(self.never_in_range, back + np.pi / 2, np.minimum(self.high, centered + np.pi / 2))
+            dx, dy = station[0] - self.x, station[1] - self.y
+            self.geometry[station] = (super().visible(station), np.arctan2(dy, dx) + np.pi, (dx == 0) & (dy == 0))
+        visible, back, coincident = self.geometry[station]
+        new_low, new_high = intersect_half_circle(self.low, self.high, self.never_in_range, back)
         low = np.where(visible, new_low, self.low)
         high = np.where(visible, new_high, self.high)
+        high = np.where(coincident, low, high)
         unseen = self.never_in_range & ~visible
         mass = np.where(unseen, 1., np.maximum(0., high - low) / (2 * math.tau))
         return unseen, low, high, mass
 
     def gain(self, station: Point) -> float:
-        return float(np.mean(self.remaining - self.after(station)[-1]))
+        if station not in self.gains:
+            self.gains[station] = float(np.mean(self.remaining - self.after(station)[-1]))
+        return self.gains[station]
 
     def add(self, station: Point) -> None:
         self.never_in_range, self.low, self.high, self.remaining = self.after(station)
+        self.gains.clear()
 
     def likely_receivers(self) -> tuple[Point, ...]:
         """Propose receivers close to the largest remaining position/heading groups."""
@@ -344,7 +405,7 @@ class Search:
             self.tracks[channel].add(position, reading)
         elif reading.kind != "absent":
             self.unknown.remove(channel)
-            track = Track(omnidirectional=self.question == 3, negative=list(self.scouted))
+            track = Track(omnidirectional=self.question == 3, observed=set(self.scouted), negative=list(self.scouted))
             track.add(position, reading)
             self.tracks[channel] = track
 
@@ -375,6 +436,8 @@ class Search:
 
     def local_station(self, track: Track, center: Point, radius: float) -> Point | None:
         position = self.robot.position()
+        if self.question == 4:
+            center = track.route_estimate(center, radius)
         cross = track.cross_axis
         first = track.first_station
         candidates = [position]
@@ -461,6 +524,7 @@ class Search:
             if len(track.positive) > positives:
                 return
         track.polygon = clip(track.polygon, -track.axis[0], -track.axis[1], -dot(midpoint, track.axis) - 1e-6)
+        track._expected_position = None
 
     def arrange_surveys(self, position: Point, route: list[tuple[int | None, Point]],
                         required: list[Point], extras: tuple[Point, ...], found: int) -> None:
