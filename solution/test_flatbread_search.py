@@ -27,6 +27,11 @@ class FlatbreadSearchTests(unittest.TestCase):
         solve(simulation.robot, 4)
         self.assertTrue(simulation.result()["complete"])
 
+    def test_all_directional_cases_still_have_full_coverage(self):
+        simulation = Simulator(generate(4, 3444))
+        solve(simulation.robot, 4)
+        self.assertTrue(simulation.result()["complete"])
+
     def test_blind_strategies_collect_all_flatbreads_in_sample_cases(self):
         for question in (3, 4):
             for seed in (1, 3, 12):
