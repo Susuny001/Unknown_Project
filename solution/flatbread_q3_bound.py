@@ -51,10 +51,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, required=True, help="First evaluation seed.")
     parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--historical-limit", action="store_true",
+                        help="Use the original strict threshold of 150 seconds per flatbread.")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
 
+    limit = 150 if args.historical_limit else TIME_LIMITS[3]
     records = []
     for seed in range(args.seed, args.seed + args.rounds):
         points = tuple(bread.position for bread in generate(3, seed).flatbreads)
@@ -67,7 +70,9 @@ def main() -> None:
             "seed": seed, "total": len(points), "distance_lower_bound_mm": travel,
             "seconds_per_flatbread_lower_bound": microseconds / 10**6,
             "seconds_per_flatbread_lower_bound_exact": str(lower_bound),
-            "cannot_pass": lower_bound >= TIME_LIMITS[3],
+            "threshold_seconds": limit,
+            "threshold_inclusive": not args.historical_limit,
+            "cannot_pass": lower_bound >= limit if args.historical_limit else lower_bound > limit,
         })
     print(json.dumps(records, indent=2))
 

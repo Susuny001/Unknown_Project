@@ -5,13 +5,25 @@ from __future__ import annotations
 import math
 
 from flatbread_search import ERROR, Search, Track, covered_omni, offset, ring, route_order
-from flatbread_simulator import MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION, SPEED, Point, Robot
+from flatbread_simulator import MAX_FLATBREADS, MAX_RECEPTION, SPEED, Point, Robot
 
 
 class OmniSearch(Search):
+    def opportunistic_scout(self, station: Point) -> None:
+        found = len(self.tracks) + len(self.eaten)
+        if found >= MAX_FLATBREADS or station in self.scouted:
+            return
+        unexplored = max(1e-8, float(self.cover.remaining.mean()))
+        expected = self.cover.gain(station) / unexplored * self.cover.remaining_count(found)
+        # A sweep of all unknown channels is expensive. Mandatory sweeps in
+        # run() still close any coverage gaps when its expected yield is low.
+        if expected >= 3.0:
+            self.scout(station)
+
     def local_station(self, track: Track, center: Point, radius: float) -> Point | None:
         position = self.robot.position()
-        candidates = [super().local_station(track, center, radius)]
+        default = super().local_station(track, center, radius)
+        candidates = [] if default is None else [default]
         # Look for a short sideways move from the direct approach, as in question 2.
         for fraction in (0.45, 0.72, 0.9):
             approach = offset(position, (center[0] - position[0], center[1] - position[1]), fraction)
@@ -23,16 +35,16 @@ class OmniSearch(Search):
             detour = math.dist(position, station) + math.dist(station, center) - math.dist(position, center)
             return detour / SPEED + 45 * (2 * ERROR / span)
 
-        valid = [station for station in candidates if station is not None and station not in track.observed
+        valid = [station for station in candidates if station not in track.observed
                  and math.dist(station, center) < MAX_RECEPTION - radius
                  and track.angular_span(station, center) > 3 * ERROR]
-        return min(valid, key=cost) if valid else super().local_station(track, center, radius)
+        return min(valid, key=cost) if valid else default
 
     def run(self) -> None:
         self.scout(self.robot.position())
-        # Both lattices cover the arena with the origin at the minimum beacon range.
-        rings = [ring(count, radius, math.tau * step / (8 * count))
-                 for count, radius in ((7, MIN_RECEPTION), (6, 1280.)) for step in range(8)]
+        # The origin and any rotated six-stop ring cover the entire arena at
+        # the minimum beacon range. The worst angular offset is 30 degrees.
+        rings = [ring(6, 1175., math.tau * step / 48) for step in range(8)]
 
         while len(self.eaten) < MAX_FLATBREADS:
             position = self.robot.position()
@@ -65,7 +77,8 @@ class OmniSearch(Search):
 
     def survey_cost(self, position: Point, anchors: tuple[Point, ...], prospective: set[Point]) -> float:
         # Prefer a lattice aligned with the current route and the stops already made.
-        return sum(min(math.dist(anchor, point) for point in prospective | {position}) for anchor in anchors)
+        reference = prospective | {position}
+        return sum(min(math.dist(anchor, point) for point in reference) for anchor in anchors)
 
 
 def solve_q3(robot: Robot) -> None:
