@@ -1,0 +1,80 @@
+"""Smoke-test a built replay site in Chromium."""
+
+import argparse
+import json
+from itertools import groupby
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+def download_replay(page):
+    with page.expect_download() as download:
+        page.locator("#download").click()
+    return json.loads(Path(download.value.path()).read_text(encoding="utf-8"))
+
+
+def check(url: str, executable: str | None) -> None:
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=executable)
+        page = browser.new_page(accept_downloads=True)
+        page.goto(url, wait_until="domcontentloaded")
+        expect(page.locator("#build-version")).to_be_visible()
+        expect(page.locator("#quit")).to_be_hidden()
+
+        page.locator("#seed").fill("3444")
+        page.locator("#new-game").click()
+        expect(page.locator("#download")).to_be_visible(timeout=120_000)
+        page.locator("#finish").click()
+        game = download_replay(page)
+        assert game["scenario"]["question"] == 4 and game["scenario"]["seed"] == 3444
+        assert game["result"]["threshold_seconds"] == 300
+        assert game["result"]["eaten"] == game["result"]["total"] == 10
+        assert game["result"]["actions"]
+
+        # Simulate a newer atomic release on this tab. Its ten games must use
+        # a single source bundle, even if the live release changes again.
+        updated_commit = "a" * 40 if game["algorithm_commit"] != "a" * 40 else "b" * 40
+        release_requests = []
+
+        def update_release(route):
+            response = route.fetch()
+            data = response.json()
+            data["commit"] = updated_commit
+            release_requests.append(data["commit"])
+            route.fulfill(response=response, json=data)
+
+        page.route("**/release.json", update_release)
+        page.get_by_text("第三问 · 全向", exact=True).click()
+        page.locator("#seed").fill("0")
+        page.locator("#new-series").click()
+        expect(page.locator("#series")).to_be_visible(timeout=120_000)
+        expect(page.locator("#new-series")).to_be_enabled()
+        rows = page.locator("#series-games button")
+        expect(rows).to_have_count(10)
+        assert release_requests == [updated_commit]
+        cases = [line.split(" · ") for line in rows.all_inner_texts()]
+        assert [int(case[0]) for case in cases] == list(range(10))
+        assert all(len(set(case[1].split("/"))) == 1 for case in cases)
+        passes = [case[-1] == "达标" for case in cases]
+        longest = max((sum(1 for _ in run) for ok, run in groupby(passes) if ok), default=0)
+        expect(page.locator("#series-summary")).to_have_text(
+            f"{sum(passes)}/10 局达标 · 最长 {longest} 连 · 10/10 局全吃完"
+        )
+        rows.nth(6).click()
+        replay = download_replay(page)
+        assert replay["scenario"]["seed"] == 6 and replay["result"]["threshold_seconds"] == 200
+        assert replay["algorithm_commit"] == updated_commit
+
+        page.reload(wait_until="domcontentloaded")
+        expect(page.locator("#history-count")).to_have_text("11 局")
+        expect(page.locator("#history button")).to_have_count(11)
+        browser.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("url")
+    parser.add_argument("--chromium", help="Use this installed Chromium instead of Playwright's.")
+    args = parser.parse_args()
+    check(args.url, args.chromium)

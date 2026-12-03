@@ -10,17 +10,12 @@ import secrets
 import sys
 import threading
 import webbrowser
-from dataclasses import asdict
-from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from time import perf_counter
 from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4
-
-from flatbread_search import solve
-from flatbread_simulator import TIME_LIMITS, Simulator, generate
+from flatbread_game import play_game
+from flatbread_simulator import TIME_LIMITS
 
 ASSETS = Path(__file__).resolve().parent / "replay_ui"
 FILES = {
@@ -48,20 +43,8 @@ class ReplayStore:
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def save_game(self, question: int, seed: int) -> dict:
-        scenario = generate(question, seed)
-        simulation = Simulator(scenario, log=True)
-        started = perf_counter()
-        solve(simulation.robot, question)
-        elapsed = perf_counter() - started
-        result = simulation.result()
-        result.update(seed=seed, program_wall_time_s=elapsed, threshold_seconds=TIME_LIMITS[question])
-        game_id = uuid4().hex
-        game = {
-            "id": game_id,
-            "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
-            "scenario": asdict(scenario),
-            "result": result,
-        }
+        game = play_game(question, seed)
+        game_id = game["id"]
         temporary = self.directory / f"{game_id}.tmp"
         destination = self.directory / f"{game_id}.json"
         temporary.write_text(json.dumps(game, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

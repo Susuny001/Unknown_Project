@@ -1,0 +1,120 @@
+"use strict";
+
+(() => {
+  const pending = new Map();
+  let worker;
+  let workerCommit;
+  let nextRequest = 0;
+  let database;
+
+  function openHistory() {
+    database ??= new Promise((resolve, reject) => {
+      const open = indexedDB.open("flatbread-replay", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("games", { keyPath: "id" });
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    return database;
+  }
+
+  async function historyOperation(mode, operation) {
+    const db = await openHistory();
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction("games", mode);
+      const action = operation(transaction.objectStore("games"));
+      transaction.oncomplete = () => resolve(action.result);
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  function randomSeed() {
+    const words = crypto.getRandomValues(new Uint32Array(2));
+    return (words[0] & 0xffff) * 0x100000000 + words[1];
+  }
+
+  function startWorker() {
+    const active = new Worker("./online-worker.js");
+    active.onmessage = ({ data: { id, game, error } }) => {
+      const reply = pending.get(id);
+      if (!reply) return;
+      pending.delete(id);
+      if (error) {
+        reply.reject(new Error(error));
+        active.terminate();
+        worker = null;
+      } else {
+        reply.resolve(game);
+      }
+    };
+    active.onerror = () => {
+      for (const reply of pending.values()) reply.reject(new Error("模拟器加载失败，请重试。"));
+      pending.clear();
+      active.terminate();
+      worker = null;
+    };
+    return active;
+  }
+
+  async function loadRelease() {
+    const response = await fetch("./release.json", { cache: "no-cache" });
+    if (!response.ok) throw new Error("无法加载当前算法版本。");
+    const release = await response.json();
+    if (!/^[0-9a-f]{40}$/.test(release.commit || "") || !release.modules) {
+      throw new Error("算法版本信息无效。");
+    }
+    const version = document.getElementById("build-version");
+    version.textContent = `算法 ${release.commit.slice(0, 8)}`;
+    version.href = `https://github.com/Susuny001/Unknown_Project/commit/${release.commit}`;
+    version.hidden = false;
+    return release;
+  }
+
+  async function createGame(question, seed, release) {
+    let modules;
+    if (!worker || workerCommit !== release.commit) {
+      if (worker) worker.terminate();
+      worker = startWorker();
+      workerCommit = release.commit;
+      modules = release.modules;
+    }
+    const game = await new Promise((resolve, reject) => {
+      const id = ++nextRequest;
+      pending.set(id, { resolve, reject });
+      worker.postMessage({ id, question, seed, modules });
+    });
+    game.algorithm_commit = release.commit;
+    await historyOperation("readwrite", (store) => store.put(game));
+    return game;
+  }
+
+  async function runSeries(question, seed, progress) {
+    const release = await loadRelease();
+    const games = [];
+    for (let index = 0; index < 10; index++) {
+      progress(index + 1);
+      games.push(await createGame(question, seed + index, release));
+    }
+    return games;
+  }
+
+  async function request(path, body) {
+    if (path === "/api/games" && body) {
+      return createGame(body.question, body.seed ?? randomSeed(), await loadRelease());
+    }
+    if (path === "/api/history") {
+      const games = await historyOperation("readonly", (store) => store.getAll());
+      return games
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map((game) => ({ ...game.result, id: game.id, created_at: game.created_at, actions: undefined }));
+    }
+    const match = /^\/api\/games\/([0-9a-f]{32})$/.exec(path);
+    if (match) {
+      const game = await historyOperation("readonly", (store) => store.get(match[1]));
+      if (game) return game;
+    }
+    throw new Error("回放不存在。");
+  }
+
+  window.replayOnline = { request, randomSeed, runSeries, loadRelease };
+})();

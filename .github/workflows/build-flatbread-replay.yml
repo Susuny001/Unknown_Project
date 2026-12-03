@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/build-flatbread-replay.yml
       - solution/flatbread_replay.py
+      - solution/flatbread_game.py
       - solution/flatbread_simulator.py
       - solution/flatbread_search.py
       - solution/flatbread_q3.py
