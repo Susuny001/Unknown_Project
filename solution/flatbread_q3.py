@@ -9,6 +9,22 @@ from flatbread_simulator import MAX_FLATBREADS, MAX_RECEPTION, SPEED, Point, Rob
 
 
 class OmniSearch(Search):
+    def survey_near_origin(self) -> None:
+        """Take one nearby bearing baseline for several tracks before the outer tour."""
+        estimates = [(track, *track.location()) for track in self.tracks.values()]
+        stations = [point for radius in (220, 420, 620) for point in ring(12, radius)]
+
+        def value(point: Point) -> float:
+            improvement = 0.
+            for track, center, _ in estimates:
+                span = track.angular_span(point, center)
+                if math.dist(point, center) < 1000 and span >= 4 * ERROR:
+                    improvement += 1 - 2 * ERROR / span
+            new_signals = 1.2 * self.cover.gain(point) * len(self.unknown)
+            return (improvement + new_signals) / (1 + math.hypot(*point) / 420)
+
+        self.scout(max(stations, key=value))
+
     def opportunistic_scout(self, station: Point) -> None:
         found = len(self.tracks) + len(self.eaten)
         if found >= MAX_FLATBREADS or station in self.scouted:
@@ -42,6 +58,8 @@ class OmniSearch(Search):
 
     def run(self) -> None:
         self.scout(self.robot.position())
+        if len(self.tracks) >= 4:
+            self.survey_near_origin()
         # The origin and any rotated six-stop ring cover the entire arena at
         # the minimum beacon range. The worst angular offset is 30 degrees.
         rings = [ring(6, 1150., math.tau * step / 48) for step in range(8)]
