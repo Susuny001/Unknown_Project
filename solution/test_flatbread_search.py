@@ -20,6 +20,17 @@ class FlatbreadSearchTests(unittest.TestCase):
         cover.add((-100., 0.))
         self.assertAlmostEqual(float(cover.remaining[0]), 0.)
 
+    def test_late_survey_ranks_multiple_complete_receivers_by_travel(self):
+        cover = DirectionalCover(size=1)
+        cover.x[0] = cover.y[0] = 0.
+        cover.add((-100., 300.))
+        cover.add((-100., -300.))
+        near, far = (100., 0.), (600., 0.)
+        self.assertAlmostEqual(cover.gain(near), float(cover.remaining[0]))
+        self.assertAlmostEqual(cover.gain(far), float(cover.remaining[0]))
+        for stations in ((near, far), (far, near)):
+            self.assertEqual(cover.choose_late_survey((0., 100.), stations, 60.), near)
+
     def test_outward_beacon_on_the_arena_boundary_is_collected(self):
         scenario = Scenario(4, 5, (Flatbread(1, (1800., 0.), 1000., 0.),
                                     Flatbread(9, (-500., 100.), 1000.)))

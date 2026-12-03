@@ -366,9 +366,6 @@ class DirectionalCover(UnknownCover):
 
         for first in np.argsort(single_rates)[-8:]:
             point = stations[first]
-            if gain[first] >= 1 - 1e-10:
-                return point
-
             unseen, low, high, remaining = (part[possible] for part in self.after(point))
             second_low, second_high = intersect_half_circle(low, high, unseen, back)
             after_two = np.where(visible, np.maximum(0., second_high - second_low) / (2 * math.tau), remaining)
