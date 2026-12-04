@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from flatbread_q4_local import optical_finish
 from flatbread_route import plan_confirmation_route, route_order
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
@@ -496,6 +497,10 @@ class Search:
 
     def collect(self, channel: int) -> None:
         track = self.tracks[channel]
+        if self.question == 4:
+            contact = optical_finish(self.robot.position(), track.polygon)
+            if contact is not None and self.identify_and_eat(channel, contact.point):
+                return
         if self.question == 4 and len(track.positive) == 1 and track.location()[1] > 90:
             for _ in range(3):
                 self.directional_pair(channel, track)
@@ -524,6 +529,10 @@ class Search:
             if station not in track.observed:
                 self.observe(channel)
 
+        if self.question == 4:
+            contact = optical_finish(self.robot.position(), track.polygon)
+            if contact is not None and self.identify_and_eat(channel, contact.point):
+                return
         sites = track.identify_sites(self.robot.position()) if contact_sites is None else contact_sites
         if self.question == 4 and len(sites) > 14 and self.has_weak_bearing_baseline(track):
             checked: set[Point] = set()

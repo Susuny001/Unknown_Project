@@ -78,12 +78,15 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertEqual(route, [(-3., 0.), (2., 0.), (6., 0.)])
 
     def test_long_directional_confirmation_does_not_change_collection_time(self):
-        simulation = Simulator(generate(4, 259434475436419))
+        simulation = Simulator(generate(4, 259434475436419), log=True)
         solve(simulation.robot, 4)
         result = simulation.result()
         self.assertEqual(result["eaten"], result["total"])
         self.assertEqual(result["total"], 10)
-        self.assertAlmostEqual(result["collection_time_s"], 2642.649025809641, places=4)
+        last_bite = max(action["elapsed_s"] for action in result["actions"]
+                        if action["action"] == "eat" and action["result"])
+        self.assertEqual(result["collection_time_s"], last_bite)
+        self.assertLessEqual(last_bite, 2642.649025809641)
         confirmation_time = result["time_until_strategy_stops_s"] - result["collection_time_s"]
         self.assertLess(confirmation_time, 7500.)
 
