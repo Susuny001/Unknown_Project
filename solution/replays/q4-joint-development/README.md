@@ -77,3 +77,18 @@
 
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_confirmation.py
     python3 solution/flatbread_benchmark.py --question 4 --q4-joint --seed 64123 --rounds 1 --log-dir /tmp/64123 --clock stop
+
+## 64124 待吃频道与全场补扫混排
+
+固定 `fresh/64124-joint.json` 的前 365 个动作。此时已知 15 枚，频道 12 待取食，频道 13 仍未听到。补扫候选沿用首读确定的地图停点。原路线动作 366 先做频道 12 的局部补测，371 取食，413 从西侧跨区，418 在 `(1444,-953)` 听到 13。
+
+按原稿的当前假设，同时优化频道 12 的假定取食点和余下全场覆盖，整数证明的第一步是去 `(-1127,-1486)` 补扫。动作 377 回 `(-1719,-724)`，到 401 才取食 12。随后按从西侧接南内圈的顺序补扫，462 在 `(724,-1719)` 听到第 16 枚，晚了 657.03 秒。只剩频道 13 时，先后实测 `(863,-1680)`、`(1328,-911)` 并重算，最终在 `(1088,-815)` 一次识别成功。
+
+12,000 状态上限的诊断在读取频道 13 后停于未证状态。扩大上限后，纵深互补二测的 2022 条最小候选组与各自的合法访问顺序全部得到处理，证明这一步在现有坐标候选内的最短假设路线约 641.07 秒。执行时正读数会缩区，实际从听到频道 13 到取食只用了 279.26 秒。
+
+原回放 16/16，关机用时 5471.63 秒。混排对照同样 16/16，关机用时 6278.05 秒。两局均超时。全场补扫的最短顺序可能推迟第 16 枚的实际发现，因此这一混排保留在证明入口作对照，现用联合策略仅接入已复核的确认段。
+
+[两种证明预算及实际动作](mixed-64124-replays.zip)
+
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_mixed.py
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_mixed.py --state-limit 220000
