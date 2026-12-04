@@ -17,6 +17,7 @@ MODULES = (
     "flatbread_q4_belief.py",
     "flatbread_q4_contact.py",
     "flatbread_q4_local.py",
+    "flatbread_q4_radio_policy.py",
     "question2_certify.py",
 )
 
