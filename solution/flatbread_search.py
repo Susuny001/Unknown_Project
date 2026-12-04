@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from flatbread_q4_contact import certified_contact_policy, contact_dominates
 from flatbread_q4_local import (
     BearingFinish, OpticalFinish, OpticalTour, narrow_after_miss, optical_finish, optimize_bearing_transect,
     shortest_optical_tour, smallest_bearing_disk, strip_optical_tour,
@@ -638,7 +639,26 @@ class Search:
                                          budget_seconds=budget, visit_limit=len(ordinary) - 1)
             if tour is not None and tour.expected_seconds is not None and tour.expected_seconds < baseline - .05:
                 improved.append(tour)
-        return min(improved, key=lambda tour: (tour.expected_seconds, tour.worst_seconds), default=None)
+        selected = min(improved, key=lambda tour: (tour.expected_seconds, tour.worst_seconds), default=None)
+        reference = selected.sites if selected is not None else tuple(ordinary)
+        complete_catalog = catalogs[-1]
+        proof = certified_contact_policy(position, track.polygon, complete_catalog, checked)
+        if proof is None or not proof.optimal_order_proved:
+            return selected
+        if proof.sites == reference:
+            return OpticalTour(proof.sites, proof.upper_seconds,
+                               selected.expected_seconds if selected is not None else baseline)
+        reference_time = certified_contact_policy(position, track.polygon, reference, checked, fixed_order=True)
+        if reference_time is None or proof.upper_seconds >= reference_time.lower_seconds:
+            return selected
+        if not contact_dominates(position, track.polygon, proof.sites, reference, checked):
+            return selected
+        expected = float(weights[active] @ optical_sample_times(position, list(proof.sites), x[active], y[active])
+                         / weights[active].sum())
+        reference_expected = selected.expected_seconds if selected is not None else baseline
+        if expected > reference_expected + 1e-8:
+            return selected
+        return OpticalTour(proof.sites, proof.upper_seconds, expected)
 
     def collect_directional_local(self, channel: int, track: Track) -> bool:
         """Use certified probes when a likely miss makes a speculative bearing costly."""

@@ -1,6 +1,7 @@
 import math
 import unittest
 
+from flatbread_q4_contact import certified_contact_policy, contact_dominates
 from flatbread_q4_local import (
     BearingFinish, bearing_gap_interval, narrow_after_miss, optical_finish, optimize_bearing_transect,
     plan_bearing_finish,
@@ -200,6 +201,34 @@ class BearingFinishTests(unittest.TestCase):
         plan = BearingFinish((west, east), 15.8, 20.)
         self.assertEqual(Search.expected_probe_order(track, position, plan, 16.5, False).sites, (east, west))
         self.assertEqual(Search.expected_probe_order(track, position, plan, 16., False).sites, plan.sites)
+
+
+class ContinuousContactPolicyTests(unittest.TestCase):
+    def test_actual_local_worst_time_accounts_for_the_last_radial_walk(self):
+        polygon = ((-30., -2.), (30., -2.), (30., 2.), (-30., 2.))
+        west, east = (-15., 0.), (15., 0.)
+        result = certified_contact_policy((-40., 0.), polygon, (east, west))
+        self.assertIsNotNone(result)
+        self.assertTrue(result.optimal_order_proved)
+        self.assertEqual(result.sites, (west, east))
+        exact = 19. + math.hypot(15., 2.) / 5.
+        self.assertLessEqual(result.lower_seconds, exact)
+        self.assertGreaterEqual(result.upper_seconds, exact)
+        self.assertLess(result.upper_seconds - result.lower_seconds, 1e-5)
+
+    def test_equal_start_does_not_claim_an_order_is_unique(self):
+        polygon = ((-30., -2.), (30., -2.), (30., 2.), (-30., 2.))
+        result = certified_contact_policy((0., 0.), polygon, ((-15., 0.), (15., 0.)))
+        self.assertIsNotNone(result)
+        self.assertFalse(result.optimal_order_proved)
+        self.assertLess(result.upper_seconds - result.lower_seconds, 1e-5)
+
+    def test_dominance_requires_each_possible_first_hit_to_finish_no_later(self):
+        polygon = ((-30., -2.), (30., -2.), (30., 2.), (-30., 2.))
+        west, east, irrelevant = (-15., 0.), (15., 0.), (-40., 30.)
+        self.assertTrue(contact_dominates((-40., 0.), polygon, (west, east), (irrelevant, west, east)))
+        self.assertFalse(contact_dominates((-40., 0.), polygon, (west, east), (east, west)))
+        self.assertFalse(contact_dominates((-40., 0.), polygon, (irrelevant,), (west, east)))
 
 
 if __name__ == "__main__":
