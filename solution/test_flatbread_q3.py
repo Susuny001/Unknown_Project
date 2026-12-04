@@ -2,13 +2,26 @@ import math
 import unittest
 from dataclasses import asdict
 
-from flatbread_q3 import guaranteed_bearing_radius, shared_second_bearings, solve_q3
+from flatbread_q3 import field_covered, guaranteed_bearing_radius, shared_second_bearings, solve_q3
 from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
-from flatbread_search import Track
+from flatbread_search import Track, covered_omni, ring
 from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Flatbread, Reading, Scenario, Simulator
 
 
 class Question3Tests(unittest.TestCase):
+    def test_shifted_survey_can_cover_using_two_disks_on_a_ray(self):
+        regular = ring(6, 1150.)
+        shifted = ring(6, 1780.)[-1]
+        stations = {(0., 0.), *regular[:-1], shifted}
+        self.assertFalse(covered_omni(stations))
+        self.assertTrue(field_covered(stations))
+        self.assertFalse(field_covered(stations - {shifted}))
+
+    def test_perimeter_coverage_can_leave_an_interior_hole(self):
+        stations = set(ring(6, 1500.))
+        self.assertFalse(field_covered(stations))
+        self.assertTrue(field_covered(stations | {(0., 0.)}))
+
     def test_one_station_certifies_second_bearings_for_two_channels(self):
         origin = (0., 0.)
         station = (700., 500.)
