@@ -1,6 +1,7 @@
 import unittest
 
 from flatbread_q4 import JointDirectionalSearch
+from flatbread_q4_belief import BearingBelief
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_local import plan_bearing_finish
 from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
@@ -74,3 +75,16 @@ class JointDirectionalRouteTests(unittest.TestCase):
                 self.assertEqual(track.polygon, polygon)
         self.assertLess(max(x for x, _ in track.polygon), 851.)
         self.assertIn((400., -12.), track.polygon)
+
+    def test_stalled_bearings_keep_a_certified_continuation(self):
+        robot = Simulator(Scenario(4, 0, (Flatbread(1, (600., 0.), 1000., 180.),))).robot
+        search = JointDirectionalSearch(robot)
+        polygon = [(400., -12.), (1300., -12.), (1300., 12.), (400., 12.)]
+        track = Track(polygon=polygon, first_station=(0., 0.), axis=(1., 0.),
+                      positive=[(0., 0.)], observed={(0., 0.)})
+        search.stalled_trials[1] = 2
+        belief = BearingBelief(track)
+        trials = search._bearings(1, track, belief, robot.position(), (), (850., 0.), [])
+        self.assertEqual(len(trials), 1)
+        self.assertIsNotNone(trials[0].certificate)
+        self.assertLess(trials[0].certificate.radius_m, track.location()[1])
