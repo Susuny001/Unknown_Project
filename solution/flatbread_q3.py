@@ -4,9 +4,57 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from itertools import combinations
 
 from flatbread_search import ERROR, Search, Track, covered_omni, dot, offset, ring, route_order
-from flatbread_simulator import MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION, SPEED, STRONG_RADIUS, Point, Robot
+from flatbread_simulator import (
+    ARENA_RADIUS, MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION, SPEED, STRONG_RADIUS, Point, Robot,
+)
+
+
+def field_covered(stations: set[Point]) -> bool:
+    """Certify the union of actual minimum-radius surveys on the entire arena."""
+    if covered_omni(stations):
+        return True
+    reception = MIN_RECEPTION - 1e-6
+    radius2 = reception**2
+    boundary = []
+    for x, y in stations:
+        distance = math.hypot(x, y)
+        if abs(ARENA_RADIUS - distance) >= reception:
+            continue
+        angle = math.atan2(y, x) % math.tau
+        cosine = (ARENA_RADIUS**2 + distance**2 - radius2) / (2 * ARENA_RADIUS * distance)
+        spread = math.acos(min(1., cosine))
+        start, stop = angle - spread, angle + spread
+        boundary.append((max(0., start), min(math.tau, stop)))
+        if start < 0.:
+            boundary.append((start + math.tau, math.tau))
+        if stop > math.tau:
+            boundary.append((0., stop - math.tau))
+    edge = 0.
+    for start, stop in sorted(boundary):
+        if start > edge:
+            return False
+        edge = max(edge, stop)
+    if edge < math.tau:
+        return False
+
+    # An interior maximum of distance to the closest station is a Voronoi
+    # vertex. With one or two closest stations a small move increases distance.
+    for a, b, c in combinations(sorted(stations), 3):
+        ux, uy = b[0] - a[0], b[1] - a[1]
+        vx, vy = c[0] - a[0], c[1] - a[1]
+        cross = ux * vy - uy * vx
+        if not cross:
+            continue
+        uu, vv = ux * ux + uy * uy, vx * vx + vy * vy
+        x = a[0] + (uu * vy - vv * uy) / (2 * cross)
+        y = a[1] + (ux * vv - vx * uu) / (2 * cross)
+        if math.hypot(x, y) <= ARENA_RADIUS + 1e-6:
+            if all(math.hypot(x - sx, y - sy) >= reception for sx, sy in stations):
+                return False
+    return True
 
 
 def guaranteed_bearing_radius(track: Track, station: Point) -> float | None:
@@ -147,7 +195,7 @@ class OmniSearch(Search):
             channels = list(self.tracks)
             estimates = [track.route_estimate(*track.location()) for track in self.tracks.values()]
             found = len(channels) + len(self.eaten)
-            survey_needed = found < MAX_FLATBREADS and not covered_omni(self.scouted)
+            survey_needed = found < MAX_FLATBREADS and not field_covered(self.scouted)
             if not survey_needed and not channels:
                 return
 
