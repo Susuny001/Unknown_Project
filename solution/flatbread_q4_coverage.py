@@ -6,6 +6,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import product
 
 import numpy as np
 
@@ -188,13 +189,28 @@ def _integer_hull(points: tuple[tuple[int, int], ...]) -> tuple[tuple[int, int],
     return tuple(chain(points) + chain(reversed(points)))
 
 
-def certifies_arena_exact(stations: Iterable[Point], *, max_depth: int = 13) -> bool:
-    """Check the square-cover proof with exact integer range and hull predicates."""
+def certifies_arena_exact(stations: Iterable[Point], *, max_depth: int = 13,
+                         moving: tuple[tuple[Point, Point], ...] = ()) -> bool:
+    """Check coverage for fixed receivers and every placement along the supplied segments.
+
+    For each square, eligible movable receivers stay in range throughout
+    their segment. In any direction, the smallest possible hull support
+    is attained by choosing the smaller-projection endpoint of each
+    eligible segment. Thus checking all such corner placements suffices.
+    """
     coordinates = tuple(tuple(Fraction(value) for value in point) for point in set(stations))
-    if len(coordinates) < 3:
+    segments = tuple(tuple(tuple(map(Fraction, point)) for point in segment) for segment in moving)
+    if len(coordinates) + len(segments) < 3:
         return False
-    scale = math.lcm(1 << max_depth, *(value.denominator for point in coordinates for value in point))
-    receivers = tuple(sorted(tuple(int(value * scale) for value in point) for point in coordinates))
+    corners_of_segments = tuple(point for a, b in segments for point in (a, b))
+    scale = math.lcm(1 << max_depth, *(value.denominator for point in (*coordinates, *corners_of_segments)
+                                      for value in point))
+
+    def integer_point(point):
+        return tuple(int(value * scale) for value in point)
+
+    receivers = tuple(sorted(map(integer_point, coordinates)))
+    movable_receivers = tuple(tuple(map(integer_point, segment)) for segment in segments)
     arena = int(Fraction(ARENA_RADIUS) * scale)
     range_square = int(Fraction(MIN_RECEPTION)**2 * scale**2)
     corners = ((-1, -1), (-1, 1), (1, -1), (1, 1))
@@ -206,16 +222,23 @@ def certifies_arena_exact(stations: Iterable[Point], *, max_depth: int = 13) -> 
         for x, y in cells:
             if max(0, abs(x) - half)**2 + max(0, abs(y) - half)**2 > arena**2:
                 continue
-            close = tuple((sx, sy) for sx, sy in receivers
-                          if (abs(sx - x) + half)**2 + (abs(sy - y) + half)**2 <= range_square)
-            if close not in hulls:
-                hulls[close] = _integer_hull(close)
-            hull = hulls[close]
+            def in_range(point):
+                sx, sy = point
+                return (abs(sx - x) + half)**2 + (abs(sy - y) + half)**2 <= range_square
+
+            close = tuple(filter(in_range, receivers))
+            movable = tuple(segment for segment in movable_receivers if all(map(in_range, segment)))
             vertices = tuple((x + sx * half, y + sy * half) for sx, sy in corners)
-            if len(hull) < 3 or not all(_turn(a, b, vertex) >= 0
-                                        for a, b in zip(hull, (*hull[1:], hull[0]))
-                                        for vertex in vertices):
-                unresolved.append((x, y))
+            for placement in product(*movable):
+                key = tuple(sorted(set((*close, *placement)))) if placement else close
+                if key not in hulls:
+                    hulls[key] = _integer_hull(key)
+                hull = hulls[key]
+                if len(hull) < 3 or not all(_turn(a, b, vertex) >= 0
+                                            for a, b in zip(hull, (*hull[1:], hull[0]))
+                                            for vertex in vertices):
+                    unresolved.append((x, y))
+                    break
         if not unresolved:
             return True
         if depth == max_depth or len(unresolved) > 16384:

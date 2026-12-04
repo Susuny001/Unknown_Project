@@ -46,3 +46,12 @@ class DirectionalCoverageTests(unittest.TestCase):
         self.assertNotIn(anchors[-1], replacement)
         self.assertTrue(certifies_arena(swept | set(replacement)))
         self.assertIsNone(forecast.replacement(swept, pending, (far,), far, []))
+
+    def test_independent_movement_of_two_receivers_preserves_coverage(self):
+        anchors = survey_anchors(4, 0.)
+        moving = tuple((point, tuple(value * 0.99 for value in point)) for point in (anchors[-1], anchors[-7]))
+        fixed = set(((0., 0.), *anchors)) - {start for start, _ in moving}
+        self.assertTrue(certifies_arena_exact(fixed, moving=moving))
+        start, _ = moving[0]
+        far = tuple(value * 0.60 for value in start)
+        self.assertFalse(certifies_arena_exact(fixed, moving=((start, far), moving[1])))
