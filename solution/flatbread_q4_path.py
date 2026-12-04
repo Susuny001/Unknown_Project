@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations
 
@@ -9,7 +10,14 @@ from flatbread_q4_exact import ExactTime, root_bounds
 from flatbread_simulator import SPEED, Point
 
 
-def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> tuple[int, ...] | None:
+@dataclass(frozen=True)
+class MandatoryPath:
+    order: tuple[int, ...]
+    proved: bool
+    expanded: int
+
+
+def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> MandatoryPath:
     """Certify a shortest path starting at points[0], with any endpoint.
 
     A zero-length dummy return closes a path to a tour. Removing the
@@ -19,7 +27,7 @@ def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> tu
     """
     end = len(points)
     if end < 3:
-        return tuple(range(end))
+        return MandatoryPath(tuple(range(end)), True, 0)
     bits = 44
     edges = tuple(combinations(range(end + 1), 2))
     edge_ids = {edge: index for index, edge in enumerate(edges)}
@@ -138,7 +146,7 @@ def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> tu
         if constraints is None:
             continue
         if node_limit is not None and expanded == node_limit:
-            return None
+            return MandatoryPath(tuple(best_order[:-1]), False, expanded)
         expanded += 1
         forced, excluded = constraints
         strongest = minimum_tree(forced, excluded, penalties), penalties
@@ -176,4 +184,4 @@ def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> tu
         for index in omit:
             pending.append((forced, excluded | {index}, penalties))
             forced = forced | {index}
-    return tuple(best_order[:-1])
+    return MandatoryPath(tuple(best_order[:-1]), True, expanded)

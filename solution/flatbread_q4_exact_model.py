@@ -7,6 +7,7 @@ from fractions import Fraction
 from itertools import count
 
 from flatbread_q4_bands import JointBearingRegion, bearing_bands, elementary_intervals
+from flatbread_q4_coverage import CoverageWitness
 from flatbread_q4_exact import Action, ExactCoverageRoute, Implication, plan_exact_coverage_route, plan_exact_route
 from flatbread_search import Track
 from flatbread_simulator import Point
@@ -33,12 +34,13 @@ class ExactSnapshot:
     prior_sweeps: tuple[Point, ...]
     require_survey: bool
 
-    def solve(self, *, state_limit: int | None = None, witness_limit: int | None = None) -> ExactCoverageRoute:
+    def solve(self, *, state_limit: int | None = None, witness_limit: int | None = None,
+              prior_witnesses: tuple[CoverageWitness, ...] = ()) -> ExactCoverageRoute:
         if self.require_survey:
             return plan_exact_coverage_route(
                 self.start, self.actions, self.required, self.sweep_indices, self.prior_sweeps,
                 current_channel=self.channel, state_limit=state_limit, witness_limit=witness_limit,
-                implications=self.implications, completed=self.completed,
+                implications=self.implications, completed=self.completed, prior_witnesses=prior_witnesses,
             )
         route = plan_exact_route(self.start, self.actions, self.required, current_channel=self.channel,
                                  state_limit=state_limit, implications=self.implications, completed=self.completed)

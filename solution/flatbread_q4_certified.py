@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from flatbread_q4_contact import contact_through
+from flatbread_q4_coverage import CoverageWitness
 from flatbread_q4_exact import TIME_BITS, ExactCoverageRoute
 from flatbread_q4_exact_model import ExactSnapshot, build_exact_snapshot
 from flatbread_search import Search, survey_anchors
@@ -36,6 +37,7 @@ class CertifiedDirectionalSearch(Search):
 
     def run(self) -> None:
         anchors = survey_anchors(4, 0.)
+        witnesses: tuple[CoverageWitness, ...] = ()
         while True:
             found = len(self.eaten) + len(self.tracks)
             need_sweep = found < MAX_FLATBREADS
@@ -43,7 +45,9 @@ class CertifiedDirectionalSearch(Search):
                 self.robot.position(), self.robot.channel(), self.tracks, tuple(sorted(self.unknown)),
                 self.scouted, ((0., 0.), *anchors), require_survey=need_sweep,
             )
-            result = snapshot.solve(state_limit=self.state_limit, witness_limit=self.witness_limit)
+            result = snapshot.solve(state_limit=self.state_limit, witness_limit=self.witness_limit,
+                                    prior_witnesses=witnesses)
+            witnesses = result.witnesses
             route = result.route
             if not route.optimal or not result.field_covered or route.time is None:
                 raise UnprovedRoute(snapshot, result)
