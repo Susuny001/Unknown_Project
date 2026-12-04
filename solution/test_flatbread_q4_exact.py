@@ -14,7 +14,7 @@ class ExactRouteTests(unittest.TestCase):
         basis = (origin, *survey_anchors(4, 0.))
         candidates = (*basis, *((8000., float(index)) for index in range(10)))
         actions = tuple(Action(point, 0, channels=(2, 3)) for point in candidates)
-        report = plan_exact_coverage_route(origin, actions, 0, frozenset(range(len(actions))), state_limit=1,
+        report = plan_exact_coverage_route(origin, actions, 0, frozenset(range(len(actions))), state_limit=1, witness_limit=1,
                                            cover_basis=frozenset(range(len(basis))))
         self.assertTrue(report.field_covered)
         self.assertFalse(report.route.optimal)
