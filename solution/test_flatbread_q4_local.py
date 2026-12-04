@@ -2,7 +2,8 @@ import math
 import unittest
 
 from flatbread_q4_local import (
-    bearing_gap_interval, optical_finish, optimize_bearing_transect, plan_bearing_finish, smallest_bearing_disk,
+    bearing_gap_interval, optical_finish, optimize_bearing_transect, plan_bearing_finish, shortest_optical_tour,
+    smallest_bearing_disk, strip_optical_tour,
 )
 
 
@@ -29,6 +30,54 @@ class OpticalFinishTests(unittest.TestCase):
     def test_pairwise_intersection_does_not_guarantee_a_common_point(self):
         polygon = ((-19., 0.), (19., 0.), (0., 19. * math.sqrt(3.)))
         self.assertIsNone(optical_finish((50., 20.), polygon))
+
+    def test_optical_cover_checks_edge_midpoints_as_well_as_vertices(self):
+        polygon = ((-30., -4.), (30., -4.), (30., 4.), (-30., 4.))
+        self.assertIsNone(shortest_optical_tour((0., 0.), polygon, ((-30., 0.), (30., 0.))))
+
+    def test_a_negative_optical_probe_removes_the_need_to_revisit_its_side(self):
+        polygon = ((-30., -4.), (30., -4.), (30., 4.), (-30., 4.))
+        west, east = (-15., 0.), (15., 0.)
+        cover = shortest_optical_tour(west, polygon, (west, east), (west,))
+        self.assertIsNotNone(cover)
+        self.assertEqual(cover.sites, (east,))
+        self.assertAlmostEqual(cover.worst_seconds, 15.)
+
+    def test_shortest_cover_can_omit_redundant_sites(self):
+        polygon = ((-18., -3.), (18., -3.), (18., 3.), (-18., 3.))
+        cover = shortest_optical_tour((15., 0.), polygon, ((-16., 0.), (0., 0.), (16., 0.)))
+        self.assertIsNotNone(cover)
+        self.assertEqual(cover.sites, ((0., 0.),))
+
+    def test_posterior_prioritizes_the_likely_side_within_the_worst_time_budget(self):
+        polygon = ((-30., -4.), (30., -4.), (30., 4.), (-30., 4.))
+        west, east = (-15., 0.), (15., 0.)
+        cover = shortest_optical_tour((0., 0.), polygon, (west, east),
+                                      posterior=(((-28., 0.), .1), ((28., 0.), .9)), budget_seconds=21.)
+        self.assertIsNotNone(cover)
+        self.assertEqual(cover.sites, (east, west))
+        self.assertAlmostEqual(cover.expected_seconds, 11.5)
+        self.assertAlmostEqual(cover.worst_seconds, 21.)
+
+    def test_a_known_optical_miss_allows_jumping_over_the_middle_of_a_strip(self):
+        polygon = ((-4., 0.), (4., 0.), (4., 100.), (-4., 100.))
+        checked = ((0., 51.),)
+        cover = strip_optical_tour((0., -10.), polygon, (0., 1.), checked)
+        self.assertIsNotNone(cover)
+        self.assertEqual(len(cover.sites), 2)
+        verified = shortest_optical_tour((0., -10.), polygon, cover.sites, checked)
+        self.assertIsNotNone(verified)
+        self.assertAlmostEqual(verified.worst_seconds, cover.worst_seconds)
+
+    def test_continuous_strip_uses_the_smallest_required_span(self):
+        polygon = ((-4., 0.), (4., 0.), (4., 90.), (-4., 90.))
+        cover = strip_optical_tour((0., -20.), polygon, (0., 1.))
+        self.assertIsNotNone(cover)
+        self.assertEqual(len(cover.sites), 3)
+        reach = math.sqrt((20. - 1e-4)**2 - 4.**2)
+        self.assertAlmostEqual(cover.sites[0][1], reach)
+        self.assertAlmostEqual(cover.sites[-1][1], 90. - reach)
+        self.assertIsNotNone(shortest_optical_tour((0., -20.), polygon, cover.sites))
 
 
 class BearingFinishTests(unittest.TestCase):
