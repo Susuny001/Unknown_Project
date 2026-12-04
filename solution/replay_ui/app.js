@@ -266,7 +266,19 @@ function draw(playback) {
 }
 
 /* ---------- 地图编辑器 ---------- */
+const ARENA_EDGE = 1800;
+const EDGE_SLACK = 1;
+const EDGE_INSET = 1e-6;
 function clamp(value, low, high) { return Math.min(high, Math.max(low, value)); }
+
+function snapArenaPosition(x, y) {
+  const distance = Math.hypot(x, y);
+  if (!Number.isFinite(distance)) return null;
+  const limit = ARENA_EDGE - EDGE_INSET;
+  if (distance <= limit && Math.abs(x) <= limit && Math.abs(y) <= limit) return [x, y];
+  const scale = limit / Math.max(distance, Math.abs(x), Math.abs(y));
+  return [x * scale, y * scale];
+}
 
 function validBread(bread) {
   return bread && Number.isInteger(bread.channel) && bread.channel >= 1 && bread.channel <= 20
@@ -275,7 +287,8 @@ function validBread(bread) {
     && Number.isFinite(bread.reception_radius) && bread.reception_radius >= 1000 && bread.reception_radius <= 1500
     && (bread.direction_deg === null || bread.direction_deg === undefined
         || (Number.isFinite(bread.direction_deg) && bread.direction_deg >= 0 && bread.direction_deg < 360))
-    && Math.hypot(...bread.position) <= 1800;
+    && Math.hypot(...bread.position) <= ARENA_EDGE + EDGE_SLACK
+    && bread.position.every((value) => Math.abs(value) <= ARENA_EDGE + EDGE_SLACK);
 }
 
 function normalizeBread(bread) {
@@ -288,6 +301,7 @@ function normalizeBread(bread) {
     ? null : Number(rawDirection);
   const normalized = { channel, position, reception_radius: radius, direction_deg: direction };
   if (!validBread(normalized)) throw new Error("烧饼字段超出范围");
+  normalized.position = snapArenaPosition(position[0], position[1]);
   return normalized;
 }
 
@@ -298,7 +312,8 @@ function loadEditorMaps() {
     for (const question of [3, 4]) {
       const list = saved[question];
       if (Array.isArray(list)) {
-        editorState.maps[question] = list.filter(validBread).slice(0, MAX_BREADS);
+        editorState.maps[question] = list.filter(validBread).slice(0, MAX_BREADS)
+          .map((bread) => ({ ...bread, position: snapArenaPosition(bread.position[0], bread.position[1]) }));
       }
     }
   } catch (error) { /* 本地地图损坏时从空地图开始 */ }
@@ -449,7 +464,11 @@ function breadAt(px, py) {
 function editorPointerDown(event) {
   if (!editorState.active) return;
   const { x, y, px, py } = canvasWorld(event);
-  if (Math.hypot(x, y) > 1800) return;
+  const distance = Math.hypot(x, y);
+  if (distance > ARENA_EDGE + EDGE_SLACK
+      && (distance - ARENA_EDGE) * editorState.view.scale > 8) return;
+  const position = snapArenaPosition(x, y);
+  if (!position) return;
   const hit = breadAt(px, py);
   if (hit >= 0) {
     editorState.selected = hit;
@@ -461,7 +480,7 @@ function editorPointerDown(event) {
   if (currentMap().length >= MAX_BREADS) { tell(`最多 ${MAX_BREADS} 枚烧饼。`); return; }
   const channel = nextChannel();
   if (channel === null) { tell("1–20 频道已用完。"); return; }
-  currentMap().push({ channel, position: [x, y], reception_radius: 1250, direction_deg: null });
+  currentMap().push({ channel, position, reception_radius: 1250, direction_deg: null });
   editorState.selected = currentMap().length - 1;
   editorState.drag = { index: editorState.selected };
   map.setPointerCapture?.(event.pointerId);
@@ -478,9 +497,9 @@ function editorPointerMove(event) {
   }
   const bread = currentMap()[drag.index];
   if (!bread) return;
-  const distance = Math.hypot(x, y);
-  const factor = distance > 1800 ? 1800 / distance : 1;
-  bread.position = [x * factor, y * factor];
+  const position = snapArenaPosition(x, y);
+  if (!position) return;
+  bread.position = position;
   render();
 }
 
@@ -888,13 +907,10 @@ function updateSelectedPosition(axis, raw) {
   const bread = currentMap()[editorState.selected];
   if (!bread) return;
   const position = [bread.position[0], bread.position[1]];
-  position[axis] = clamp(Number(raw) || 0, -1800, 1800);
-  const distance = Math.hypot(...position);
-  if (distance > 1800) {
-    position[0] *= 1800 / distance;
-    position[1] *= 1800 / distance;
-  }
-  updateSelected({ position });
+  position[axis] = clamp(Number(raw) || 0, -ARENA_EDGE, ARENA_EDGE);
+  const snapped = snapArenaPosition(position[0], position[1]);
+  if (!snapped) return;
+  updateSelected({ position: snapped });
 }
 $("edit-x").addEventListener("change", () => updateSelectedPosition(0, $("edit-x").value));
 $("edit-y").addEventListener("change", () => updateSelectedPosition(1, $("edit-y").value));

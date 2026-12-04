@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from itertools import groupby
 from pathlib import Path
 
@@ -92,9 +93,28 @@ def check(url: str, executable: str | None) -> None:
         page.locator("#editor-toggle").click()
         expect(page.locator("#edit-badge")).to_be_visible()
         expect(page.locator("#editor-count")).to_have_text("0/16 枚")
-        box = page.locator("#map").bounding_box()
-        for fx, fy in [(0.55, 0.50), (0.45, 0.60), (0.60, 0.62)]:
+
+        def set_coord(selector, value):
+            locator = page.locator(selector)
+            locator.fill(str(value))
+            locator.press("Tab")
+
+        def place_at_edge(fx, fy, x, y):
+            page.locator("#map").scroll_into_view_if_needed()
+            box = page.locator("#map").bounding_box()
             page.mouse.click(box["x"] + box["width"] * fx, box["y"] + box["height"] * fy)
+            if abs(x) >= abs(y):
+                set_coord("#edit-y", y)
+                set_coord("#edit-x", x)
+            else:
+                set_coord("#edit-x", x)
+                set_coord("#edit-y", y)
+
+        place_at_edge(0.55, 0.50, 1800, 0)
+        expect(page.locator("#editor-count")).to_have_text("1/16 枚")
+        place_at_edge(0.45, 0.60, 0, 1800)
+        expect(page.locator("#editor-count")).to_have_text("2/16 枚")
+        place_at_edge(0.60, 0.62, -1272.7921038313202, 1272.7921038313202)
         expect(page.locator("#editor-count")).to_have_text("3/16 枚")
         page.locator('input[name="edit-question"][value="4"]').check(force=True)
         expect(page.locator("#editor-count")).to_have_text("0/16 枚")
@@ -109,6 +129,9 @@ def check(url: str, executable: str | None) -> None:
         assert custom["custom"] is True
         assert custom["scenario"]["question"] == 3 and custom["scenario"]["seed"] == 0
         assert custom["result"]["total"] == 3 and custom["result"]["complete"] is True
+        edge_distances = [math.hypot(*bread["position"]) for bread in custom["scenario"]["flatbreads"]]
+        assert all(distance <= 1800.0 + 1e-6 for distance in edge_distances)
+        assert sum(distance >= 1799.999 for distance in edge_distances) == 3
         expect(page.locator("#history-count")).to_have_text("12 局")
 
         browser.close()
