@@ -169,8 +169,8 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
     by its own bit with the required bearing bits as prerequisites.
     A sweep can simultaneously cover many spatial and angular obligations.
     """
-    if goal < 0 or completed < 0 or state_limit is not None and state_limit <= 0:
-        raise ValueError("use nonnegative masks and a positive optional state limit")
+    if goal < 0 or completed < 0 or state_limit is not None and state_limit < 0:
+        raise ValueError("use nonnegative masks and an optional nonnegative state limit")
     if any(action.covers <= 0 or action.requires < 0 or action.service_seconds < 0 or
            len(action.channels) != len(set(action.channels)) for action in actions):
         raise ValueError("action masks, channels and costs must allow finite progress")
@@ -390,7 +390,8 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
                               current_channel: int = 1, state_limit: int | None = None,
                               witness_limit: int | None = None,
                               implications: tuple[Implication, ...] = (),
-                              completed: int = 0, prior_witnesses: tuple[CoverageWitness, ...] = ()) -> ExactCoverageRoute:
+                              completed: int = 0, prior_witnesses: tuple[CoverageWitness, ...] = (),
+                              cover_basis: frozenset[int] | None = None) -> ExactCoverageRoute:
     """Prove the shortest route for the supplied sites with continuous arena coverage.
 
     A witness adds a necessary requirement. When the cheapest relaxed
@@ -399,6 +400,8 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
     """
     if any(index < 0 or index >= len(candidates) for index in sweeps):
         raise ValueError("each sweep must refer to one of the supplied actions")
+    if cover_basis is not None and not cover_basis <= sweeps:
+        raise ValueError("a coverage basis may only include survey actions")
     if witness_limit is not None and witness_limit <= 0:
         raise ValueError("the optional witness limit must be positive")
     if state_limit is not None and state_limit <= 0:
@@ -417,6 +420,31 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
                 actions[index] = replace(actions[index], covers=actions[index].covers | next_bit)
         goal |= next_bit
         next_bit <<= 1
+
+    def bounded_result(route: ExactRoute) -> ExactCoverageRoute:
+        if cover_basis is None or not certifies_arena_exact((*surveyed, *(actions[i].point for i in cover_basis))):
+            return ExactCoverageRoute(replace(route, optimal=False), tuple(witnesses), False)
+        # A complete known cover supplies a feasible upper bound even
+        # when the relaxed shortest routes found so far miss a heading.
+        # Force its sweep actions and construct a legal nominal route.
+        active = [i for i, action in enumerate(actions) if i in cover_basis or i not in sweeps and action.covers]
+        mask = goal
+        prepared = []
+        bit = next_bit
+        for index in active:
+            action = actions[index]
+            if index in cover_basis:
+                action = replace(action, covers=action.covers | bit)
+                mask |= bit
+                bit <<= 1
+            prepared.append(action)
+        full = plan_exact_route(start, tuple(prepared), mask, current_channel=current_channel,
+                                state_limit=0, implications=implications, completed=completed)
+        if full.time is None:
+            return ExactCoverageRoute(replace(route, optimal=False), tuple(witnesses), False)
+        schedule = tuple(replace(step, index=active[step.index]) for step in full.actions)
+        upper = ExactRoute(schedule, full.time, False, route.lower_units, route.expanded_states)
+        return ExactCoverageRoute(upper, tuple(witnesses), True)
 
     by_point = tuple(sorted(sweeps))
     possible_points = tuple(dict.fromkeys(candidates[index].point for index in by_point))
@@ -444,12 +472,12 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
         result = replace(result, actions=tuple(replace(step, index=active[step.index]) for step in result.actions),
                          expanded_states=expanded)
         if result.time is None:
-            return ExactCoverageRoute(result, tuple(witnesses), False)
+            return ExactCoverageRoute(result, tuple(witnesses), False) if result.optimal else bounded_result(result)
         stations = (*surveyed, *(actions[step.index].point for step in result.actions if step.index in sweeps))
         witness = uncovered_heading(stations)
         if witness is None and certifies_arena_exact(stations):
             return ExactCoverageRoute(result, tuple(witnesses), True)
         if (witness is None or witness_limit is not None and len(witnesses) >= witness_limit or
                 state_limit is not None and expanded >= state_limit):
-            return ExactCoverageRoute(replace(result, optimal=False), tuple(witnesses), False)
+            return bounded_result(result)
         add_requirement(witness)

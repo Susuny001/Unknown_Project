@@ -40,6 +40,7 @@ class ExactSnapshot:
     prior_sweeps: tuple[Point, ...]
     require_survey: bool
     single_bearing: tuple[JointBearingRegion, int] | None = None
+    cover_basis: frozenset[int] = frozenset()
 
     def solve(self, *, state_limit: int | None = None, witness_limit: int | None = None,
               prior_witnesses: tuple[CoverageWitness, ...] = ()) -> ExactCoverageRoute:
@@ -48,6 +49,7 @@ class ExactSnapshot:
                 self.start, self.actions, self.required, self.sweep_indices, self.prior_sweeps,
                 current_channel=self.channel, state_limit=state_limit, witness_limit=witness_limit,
                 implications=self.implications, completed=self.completed, prior_witnesses=prior_witnesses,
+                cover_basis=self.cover_basis,
             )
         if self.single_bearing is None:
             route = plan_exact_route(self.start, self.actions, self.required, current_channel=self.channel,
@@ -113,18 +115,23 @@ def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int,
         waypoints.append(Waypoint("pickup", point, channel))
 
     sweeps = set()
+    cover_basis = set()
     if require_survey:
+        basis_points = set(survey_options)
         points = tuple(dict.fromkeys((position, *survey_options, *(step.point for step in waypoints))))
         for point in points:
             if point not in surveyed:
                 sweeps.add(len(actions))
+                if point in basis_points:
+                    cover_basis.add(len(actions))
                 actions.append(Action(point, 0, channels=unknown))
                 waypoints.append(Waypoint("sweep", point))
     single_bearing = None
     if len(bearing_tasks) == 1 and bearing_tasks[0][0].low < bearing_tasks[0][0].high:
         single_bearing = bearing_tasks[0]
     return ExactSnapshot(position, active_channel, tuple(actions), tuple(waypoints), required, completed,
-                         tuple(rules), frozenset(sweeps), tuple(sorted(surveyed)), require_survey, single_bearing)
+                         tuple(rules), frozenset(sweeps), tuple(sorted(surveyed)), require_survey, single_bearing,
+                         frozenset(cover_basis))
 
 
 def _append_bearings(region: JointBearingRegion, channel: int, observed: set[Point], bit_indices,
