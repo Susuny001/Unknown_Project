@@ -6,6 +6,7 @@ import heapq
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import combinations
 
 from flatbread_simulator import IDENTIFY_RADIUS, MIN_RECEPTION, SPEED, STRONG_RADIUS, Point
@@ -30,6 +31,13 @@ class BearingFinish:
 class TransectBound:
     plan: BearingFinish
     lower_seconds: float
+
+
+@dataclass(frozen=True)
+class OpticalTour:
+    sites: tuple[Point, ...]
+    worst_seconds: float
+    expected_seconds: float | None = None
 
 
 def optical_finish(start: Point, polygon: Sequence[Point], *, clearance_m: float = IDENTIFY_RADIUS - 1e-6
@@ -75,6 +83,190 @@ def optical_finish(start: Point, polygon: Sequence[Point], *, clearance_m: float
         if radius <= clearance_m + 1e-9 and radius <= IDENTIFY_RADIUS:
             return result(point, radius)
     return None
+
+
+def optical_cover_witnesses(polygon: Sequence[Point], stations: tuple[Point, ...]) -> set[Point]:
+    """Include the farthest-nearest witness for every subset of these stations."""
+    witnesses = set(polygon)
+    edges = list(zip(polygon, (*polygon[1:], polygon[0])))
+    left, right = min(point[0] for point in polygon), max(point[0] for point in polygon)
+    bottom, top = min(point[1] for point in polygon), max(point[1] for point in polygon)
+    for a, b in combinations(stations, 2):
+        nx, ny = b[0] - a[0], b[1] - a[1]
+        middle = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+        for first, last in edges:
+            vx, vy = last[0] - first[0], last[1] - first[1]
+            denominator = nx * vx + ny * vy
+            if denominator:
+                t = ((middle[0] - first[0]) * nx + (middle[1] - first[1]) * ny) / denominator
+                if 0. <= t <= 1.:
+                    witnesses.add((first[0] + t * vx, first[1] + t * vy))
+
+    for a, b, c in combinations(stations, 3):
+        ux, uy = b[0] - a[0], b[1] - a[1]
+        vx, vy = c[0] - a[0], c[1] - a[1]
+        determinant = 2 * (ux * vy - uy * vx)
+        if not determinant:
+            continue
+        u2, v2 = ux**2 + uy**2, vx**2 + vy**2
+        x, y = a[0] + (u2 * vy - v2 * uy) / determinant, a[1] + (ux * v2 - vx * u2) / determinant
+        if not (left - 1e-8 <= x <= right + 1e-8 and bottom - 1e-8 <= y <= top + 1e-8):
+            continue
+        sides = [(last[0] - first[0]) * (y - first[1]) - (last[1] - first[1]) * (x - first[0])
+                 for first, last in edges]
+        if all(side >= -1e-8 for side in sides) or all(side <= 1e-8 for side in sides):
+            witnesses.add((x, y))
+    return witnesses
+
+
+def shortest_optical_tour(start: Point, polygon: Sequence[Point], sites: Sequence[Point],
+                          already_checked: Sequence[Point] = (), *,
+                          posterior: Sequence[tuple[Point, float]] = (),
+                          budget_seconds: float = math.inf) -> OpticalTour | None:
+    """Optimize an optical tour on fixed sites, optionally trading time bound for expected time."""
+    if not polygon or not 1 <= len(sites) <= 9:
+        return None
+    pending = tuple(dict.fromkeys(point for point in sites if point not in already_checked))
+    all_stations = (*pending, *dict.fromkeys(already_checked))
+    # Give rounding room when deciding whether a witness is covered. The
+    # track's original grid already has a larger safety margin than this.
+    clearance = IDENTIFY_RADIUS - 1e-6
+    masks = set()
+    for point in optical_cover_witnesses(polygon, all_stations):
+        if any(math.dist(point, observed) <= clearance for observed in already_checked):
+            continue
+        mask = sum(1 << index for index, site in enumerate(pending) if math.dist(point, site) <= clearance)
+        if not mask:
+            return None
+        masks.add(mask)
+    if not masks:
+        return None
+    requirements: list[int] = []
+    for mask in sorted(masks, key=int.bit_count):
+        if not any(existing & mask == existing for existing in requirements):
+            requirements.append(mask)
+
+    distances = [[math.dist(a, b) / SPEED for b in pending] for a in (*pending, start)]
+    total_weight = sum(weight for _, weight in posterior)
+    mass = {}
+    after_hit = {}
+    if total_weight:
+        for point, weight in posterior:
+            if weight <= 0.:
+                continue
+            distances_from_site = [math.dist(point, site) for site in pending]
+            mask = sum(1 << index for index, distance in enumerate(distances_from_site) if distance <= IDENTIFY_RADIUS)
+            if not mask:
+                return None
+            normalized = weight / total_weight
+            mass[mask] = mass.get(mask, 0.) + normalized
+            onward = after_hit.setdefault(mask, [0.] * len(pending))
+            for index, distance in enumerate(distances_from_site):
+                if mask & (1 << index):
+                    onward[index] += normalized * (distance / SPEED + 2.)
+    finish_bound = IDENTIFY_RADIUS / SPEED + 2.
+
+    @lru_cache(maxsize=None)
+    def visit(visited: int, previous: int) -> tuple[tuple[float, float, tuple[int, ...]], ...]:
+        remaining = [mask for mask in requirements if not mask & visited]
+        if not remaining:
+            return ((0., 0., ()),)
+        probability_masks = [mask for mask in mass if not mask & visited]
+        left_weight = sum(mass[mask] for mask in probability_masks)
+        useful = 0
+        for mask in (*remaining, *probability_masks):
+            useful |= mask
+        frontier = []
+        for index in range(len(pending)):
+            bit = 1 << index
+            if not useful & bit:
+                continue
+            duration = distances[previous][index] + 3.
+            found_cost = sum(after_hit[mask][index] for mask in probability_masks if mask & bit)
+            expected = left_weight * duration + found_cost
+            for rest_bound, rest_expected, order in visit(visited | bit, index):
+                bound = duration + rest_bound
+                if bound + finish_bound <= budget_seconds:
+                    frontier.append((bound, expected + rest_expected, (index, *order)))
+        # A route dominated in both criteria remains dominated after any
+        # common prefix. Keeping only the frontier preserves the optimum.
+        result = []
+        best_expected = math.inf
+        for label in sorted(frontier):
+            if label[1] < best_expected:
+                result.append(label)
+                best_expected = label[1]
+        return tuple(result)
+
+    solutions = visit(0, len(pending))
+    if not solutions:
+        return None
+    seconds, expected, order = min(solutions, key=lambda value: (value[1], value[0]))
+    return OpticalTour(tuple(pending[index] for index in order), seconds + finish_bound,
+                       expected if total_weight else None)
+
+
+def strip_optical_tour(start: Point, polygon: Sequence[Point], axis: Point,
+                       already_checked: Sequence[Point] = ()) -> OpticalTour | None:
+    """Optimize continuous optical placements along the centerline of a narrow strip."""
+    if not polygon:
+        return None
+    length = math.hypot(*axis)
+    if not length:
+        return None
+    dx, dy = axis[0] / length, axis[1] / length
+
+    def frame(point: Point) -> Point:
+        x, y = point
+        return dy * x - dx * y, dx * x + dy * y
+
+    points = tuple(map(frame, polygon))
+    left, right = min(p[0] for p in points), max(p[0] for p in points)
+    low, high = min(p[1] for p in points), max(p[1] for p in points)
+    midpoint, width = (left + right) / 2, right - left
+    clearance = IDENTIFY_RADIUS - 1e-4
+    if width >= 2 * clearance:
+        return None
+    reach = math.sqrt((clearance - width / 2) * (clearance + width / 2))
+    if reach <= 1e-6:
+        return None
+
+    scanned = []
+    for x, y in map(frame, already_checked):
+        offset = max(abs(x - left), abs(x - right))
+        if offset < clearance:
+            span = math.sqrt((clearance - offset) * (clearance + offset))
+            scanned.append((y - span, y + span))
+    remaining = []
+    edge = low
+    for a, b in sorted((*scanned, (high, high))):
+        if a > edge and high > edge:
+            remaining.append((edge, min(a, high)))
+        edge = max(edge, b)
+    if not remaining:
+        return None
+
+    front = remaining[0][0] + reach
+    back = remaining[-1][1] - reach
+    _, start_y = frame(start)
+    if front >= back:
+        centers = (min(max(start_y, back), front),)
+    else:
+        centers = [front]
+        covered_to = front + reach
+        for a, b in remaining:
+            while max(a, covered_to) < min(b, back - reach) - 1e-9:
+                center = min(back, max(a, covered_to) + reach)
+                centers.append(center)
+                covered_to = center + reach
+                if len(centers) >= 9:
+                    return None
+        centers.append(back)
+    if abs(start_y - centers[-1]) < abs(start_y - centers[0]):
+        centers = centers[::-1]
+    stations = tuple((dy * midpoint + dx * y, -dx * midpoint + dy * y) for y in centers)
+    distance = math.dist(start, stations[0]) + abs(centers[-1] - centers[0])
+    return OpticalTour(stations, distance / SPEED + 3. * len(stations) + IDENTIFY_RADIUS / SPEED + 2.)
 
 
 def bearing_gap_interval(width: float, depth: float, allowed_height: float,
