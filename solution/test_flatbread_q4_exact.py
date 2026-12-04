@@ -70,3 +70,11 @@ class ExactRouteTests(unittest.TestCase):
         continued = plan_exact_route((12., 0.), actions, 8, implications=(rule,), completed=2)
         self.assertTrue(continued.optimal)
         self.assertEqual([step.index for step in continued.actions], [0, 2])
+
+    def test_mandatory_path_solver_compares_integer_bound_to_exact_time(self):
+        points = tuple((float(index), 0.) for index in range(1, 14))
+        actions = tuple(Action(point, 1 << index, channels=(1, 2)) for index, point in enumerate(points))
+        result = plan_exact_route((0., 0.), actions, (1 << len(actions)) - 1)
+        self.assertTrue(result.optimal)
+        self.assertEqual(tuple(step.index for step in result.actions), tuple(range(len(actions))))
+        self.assertEqual(result.time.compare(ExactTime(145, (Fraction(9, 25),))), 0)
