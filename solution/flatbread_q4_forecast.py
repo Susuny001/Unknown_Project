@@ -93,6 +93,36 @@ class SweepForecast:
                     pending = other
         return tuple(point for point in anchors if point in pending)
 
+    def replacement(self, surveyed: set[Point], required: tuple[Point, ...],
+                    candidates: tuple[Point, ...], start: Point, contacts: list[Point]) -> tuple[Point, ...] | None:
+        """Find a second certified network using a stop that fits the route."""
+        if len(surveyed) < 2 or not required or not candidates:
+            return None
+        known = surveyed | set(required)
+
+        def access(point: Point) -> float:
+            return min(math.dist(point, other) for other in [start, *contacts])
+
+        proposed = sorted(
+            (access(old) - access(new), old, new)
+            for old in required
+            for new in candidates
+            if new not in known and math.dist(old, new) <= 600 and access(new) + 15. < access(old)
+        )
+        planned: dict[Point, Footprint] = {}
+        for _, old, new in reversed(proposed):
+            if old not in planned:
+                base = self.actual
+                for point in required:
+                    if point != old:
+                        base = base.combined(self.footprint(point))
+                planned[old] = base
+            updated = planned[old].combined(self.footprint(new))
+            stations = (known - {old}) | {new}
+            if self.completes(stations, updated):
+                return tuple(new if point == old else point for point in required)
+        return None
+
 
 class UnknownCount:
     """Posterior over totals from the count prior and the unobserved mass."""
