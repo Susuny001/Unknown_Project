@@ -10,6 +10,7 @@ from itertools import combinations, permutations
 
 import numpy as np
 
+from flatbread_q3_global import SurveyRoute, plan_one_survey
 from flatbread_route import precedence_route
 from flatbread_search import (
     ERROR, OPTICAL_CLEARANCE, Search, Track, UnknownCover, covered_omni, dot, offset, ring, route_order,
@@ -271,6 +272,10 @@ def second_bearing_sites(track: Track, position: Point) -> Iterable[Point]:
         point = offset(position, approach, fraction)
         for displacement in (-360., -180., -80., 80., 180., 360.):
             yield offset(point, track.cross_axis, displacement)
+    if track.first_station is not None:
+        midpoint = offset(track.first_station, track.axis, 675.)
+        yield offset(midpoint, track.cross_axis, 375.)
+        yield offset(midpoint, track.cross_axis, -375.)
 
 
 def shared_second_bearings(tracks: dict[int, Track], stations: Iterable[Point],
@@ -752,7 +757,63 @@ class JointOmniSearch(OmniSearch):
         score, order = best(0, -1, tuple(radii.items()))
         return score, [visits[index] for index in order]
 
+    def globally_bounded_route(self, position: Point) -> tuple[list[Visit], SurveyRoute] | None:
+        """Use a global location-and-order bound when one last survey suffices."""
+        if len(self.tracks) > 4 or len(self.scouted) < 4:
+            return None
+        gap = sweep_gap_bounds(self.scouted)
+        if gap is None or gap[1] - gap[0] > MAX_SWEEP_ANGLE:
+            return None
+        station = SweepGap(*gap).closest_on_route(position)
+        if station is None:
+            return None
+
+        visits = []
+        requirements = []
+        for channel, track in self.tracks.items():
+            center, radius = track.location()
+            pickup = track.route_estimate(center, radius)
+            predecessor = 0
+            if (track.first_station is not None and radius > OPTICAL_CLEARANCE
+                    and (len(track.positive) == 1 or radius > 160.)):
+                offers = []
+                for station in second_bearing_sites(track, position):
+                    bound = guaranteed_bearing_radius(track, station)
+                    if bound is not None and bound < 160.:
+                        offers.append((math.dist(position, station) + math.dist(station, pickup), station))
+                if not offers:
+                    return None
+                _, bearing_station = min(offers)
+                predecessor = 1 << len(visits)
+                visits.append(Visit(bearing_station, bearings=(channel,)))
+                requirements.append(0)
+            visits.append(Visit(pickup, pickup=channel))
+            requirements.append(predecessor)
+        if len(visits) > 6:
+            return None
+
+        tolerance_m = 0.5
+        plan = plan_one_survey(position, [visit.point for visit in visits], [*requirements, 0],
+                               self.scouted, station, tolerance_m=tolerance_m)
+        if (plan is None or plan.upper_m - plan.lower_m > tolerance_m
+                or not field_covered(self.scouted | {plan.station})):
+            return None
+        # In the fixed-task model, each sweep checks all still-unknown
+        # channels. Only its first channel can avoid a switch.
+        sweep_seconds = 6 * len(self.unknown)
+        additional_sweep_m = SPEED * (sweep_seconds - 2.)
+        if plan.upper_m > plan.fixed_only_m + additional_sweep_m:
+            return None
+        visits.append(Visit(plan.station, survey=True))
+        return [visits[index] for index in plan.order], plan
+
     def choose_visit(self, position: Point, rings: list[tuple[Point, ...]], needs_survey: bool) -> Visit:
+        if needs_survey:
+            bounded = self.globally_bounded_route(position)
+            if bounded is not None:
+                self.planned_route, certificate = bounded
+                self.planned_surveys = (certificate.station,)
+                return self.planned_route[0]
         locations = {channel: track.location() for channel, track in self.tracks.items()}
         radii = {channel: radius for channel, (_, radius) in locations.items()}
         pickups = [Visit(self.tracks[channel].route_estimate(*location), pickup=channel)
