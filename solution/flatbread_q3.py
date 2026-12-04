@@ -10,7 +10,7 @@ from itertools import combinations, permutations
 import numpy as np
 
 from flatbread_route import precedence_route
-from flatbread_search import ERROR, Search, Track, covered_omni, dot, offset, ring, route_order
+from flatbread_search import ERROR, Search, Track, UnknownCover, covered_omni, dot, offset, ring, route_order
 from flatbread_simulator import (
     ARENA_RADIUS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION,
     SPEED, STRONG_RADIUS, Point, Robot,
@@ -324,12 +324,39 @@ class Visit:
     bearings: tuple[int, ...] = ()
 
 
+class RangeIntegratedCover(UnknownCover):
+    """Integrate the remaining reception-radius interval at each arena point."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.remaining = self.remaining.astype(float)
+        self.absent_mass: dict[Point, np.ndarray] = {}
+
+    def after(self, point: Point, remaining: np.ndarray) -> np.ndarray:
+        if point not in self.absent_mass:
+            distance = np.hypot(self.x - point[0], self.y - point[1])
+            self.absent_mass[point] = np.clip((distance - MIN_RECEPTION) / (MAX_RECEPTION - MIN_RECEPTION), 0., 1.)
+        return np.minimum(remaining, self.absent_mass[point])
+
+    def gain(self, point: Point) -> float:
+        return float((self.remaining - self.after(point, self.remaining)).mean())
+
+    def add(self, point: Point) -> None:
+        self.remaining = self.after(point, self.remaining)
+
+
 class JointOmniSearch(OmniSearch):
     """Replan collection, candidate bearings, and certified coverage together."""
 
     def __init__(self, robot: Robot) -> None:
         super().__init__(robot, 3)
+        self.range_cover = RangeIntegratedCover()
         self.planned_surveys: tuple[Point, ...] = ()
+        self.planned_route: list[Visit] = []
+
+    def scout(self, station: Point) -> None:
+        super().scout(station)
+        self.range_cover.add(station)
 
     def contact_before_bearing(self, channel: int, track: Track, station: Point) -> list[Point] | None:
         """Prefer a short, complete optical route when a bearing would cost more."""
@@ -390,6 +417,26 @@ class JointOmniSearch(OmniSearch):
         points = [position, *(visit.point for visit in visits)]
         return sum(math.dist(a, b) for a, b in zip(points, points[1:])) / SPEED
 
+    def continuing_route(self, position: Point, pickups: list[Visit], needs_survey: bool) -> list[Visit]:
+        if not self.planned_route:
+            return []
+        by_channel = {visit.pickup: visit for visit in pickups}
+        tail = []
+        for visit in self.planned_route:
+            if visit.pickup in by_channel:
+                tail.append(by_channel.pop(visit.pickup))
+            elif visit.survey and needs_survey and visit.point not in self.scouted:
+                tail.append(visit)
+        if needs_survey and not field_covered(self.scouted | {visit.point for visit in tail if visit.survey}):
+            return []
+        for pickup in by_channel.values():
+            points = [position, *(visit.point for visit in tail)]
+            costs = [math.dist(left, pickup.point) + math.dist(pickup.point, right) - math.dist(left, right)
+                     for left, right in zip(points, points[1:])]
+            costs.append(math.dist(points[-1], pickup.point))
+            tail.insert(min(range(len(costs)), key=costs.__getitem__), pickup)
+        return tail
+
     def place_on_route(self, position: Point, route: list[Visit], surveys: list[Visit]) -> list[Visit]:
         """Move one proposed sweep toward the pickup route while preserving coverage."""
         for index, visit in enumerate(route):
@@ -420,10 +467,10 @@ class JointOmniSearch(OmniSearch):
         return surveys
 
     def forecast(self, position: Point, visits: list[Visit], radii: dict[int, float],
-                 effects: dict[Point, dict[int, float]]) -> float:
+                 effects: dict[Point, dict[int, float]], *, integrate_range: bool = False) -> float:
         pending = dict(radii)
-        samples = self.cover.remaining
-        uncovered = max(1, int(samples.sum()))
+        samples = self.range_cover.remaining if integrate_range else self.cover.remaining
+        uncovered = max(1e-8, float(samples.sum()))
         mass = uncovered / len(samples)
         found = len(self.eaten) + len(self.tracks)
         counts = range(max(10, found), MAX_FLATBREADS + 1)
@@ -447,8 +494,11 @@ class JointOmniSearch(OmniSearch):
             if visit.pickup is not None:
                 del pending[visit.pickup]
             if visit.survey:
-                samples = samples & ~self.cover.visible(visit.point)
-                observed_fraction = 1 - int(samples.sum()) / uncovered
+                if integrate_range:
+                    samples = self.range_cover.after(visit.point, samples)
+                else:
+                    samples = samples & ~self.cover.visible(visit.point)
+                observed_fraction = 1 - float(samples.sum()) / uncovered
                 chance_left = sum(weight * (1 - observed_fraction**count)
                                   for count, weight in weights) / normalization
             position = visit.point
@@ -470,6 +520,11 @@ class JointOmniSearch(OmniSearch):
             visits = self.ordered(position, pickups + surveys)
             cost = self.travel(position, visits) + 6 * len(self.unknown) * len(surveys)
             ranked.append((cost, visits, surveys))
+        following = self.continuing_route(position, pickups, needs_survey)
+        if following:
+            surveys = [visit for visit in following if visit.survey]
+            cost = self.travel(position, following) + 6 * len(self.unknown) * len(surveys)
+            ranked.append((cost, following, surveys))
         shortlisted = sorted(ranked, key=lambda row: row[0])[:3]
         # Limit continuous relocations while keeping the finite coverage fallback.
         if pickups and needs_survey and len(self.scouted) < 7:
@@ -482,12 +537,19 @@ class JointOmniSearch(OmniSearch):
         shared = shared_second_bearings(self.tracks, [position, *sites])
         candidates = []
         for _, visits, surveys in shortlisted:
-            candidates.append((self.forecast(position, visits, radii, shared), visits[0], surveys))
+            candidates.append((self.forecast(position, visits, radii, shared), visits, surveys))
             if pickups and surveys:
                 take_first = self.ordered(position, pickups)
                 finish_surveys = self.ordered(take_first[-1].point, surveys)
                 sequence = take_first + finish_surveys
-                candidates.append((self.forecast(position, sequence, radii, shared), sequence[0], surveys))
+                candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
+        _, visits, surveys = shortlisted[0]
+        if 1 < len(visits) <= 9:
+            order = precedence_route(position, [visit.point for visit in visits], [0] * len(visits))
+            if order is None:
+                raise ArithmeticError("an unconstrained route always exists")
+            sequence = [visits[index] for index in order]
+            candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
         remaining_mass = max(1e-8, float(self.cover.remaining.mean()))
         for site, bound in shared.items():
             if site != position and (len(bound) < 2 or self.cover.gain(site) > 0.07 * remaining_mass):
@@ -511,12 +573,13 @@ class JointOmniSearch(OmniSearch):
                 else:
                     sequence = [bearing, *self.ordered(site, base)]
                 if sequence[0] == bearing:
-                    candidates.append((self.forecast(position, sequence, radii, shared), bearing, surveys))
+                    candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
         ready_nearby = any(radii[visit.pickup] <= 29. and math.dist(position, visit.point) <= 600.
                            for visit in pickups)
 
         def comparable_cost(candidate):
-            score, first, _ = candidate
+            score, sequence, _ = candidate
+            first = sequence[0]
             if (ready_nearby and first.survey
                     and self.cover.gain(first.point) <= 0.07 * remaining_mass):
                 # A difference of one channel reading is too small to prefer a
@@ -524,9 +587,24 @@ class JointOmniSearch(OmniSearch):
                 return score + 6.
             return score
 
-        _, first, surveys = min(candidates, key=comparable_cost)
+        _, selected, surveys = min(candidates, key=comparable_cost)
+        if selected[0].survey:
+            # Refine the station in the same neighborhood. A different finite
+            # quadrature alone should not move the search to another sector.
+            local = [(sequence, stops) for _, sequence, stops in [*candidates, *ranked]
+                     if sequence[0].survey and math.dist(selected[0].point, sequence[0].point) <= 350.]
+            if len(local) > 1:
+                local_effects = shared_second_bearings(self.tracks, (stop.point for _, stops in local for stop in stops))
+
+                def integrated_cost(candidate):
+                    sequence, stops = candidate
+                    cost = self.forecast(position, sequence, radii, local_effects, integrate_range=True)
+                    return comparable_cost((cost, sequence, stops))
+
+                selected, surveys = min(local, key=integrated_cost)
+        self.planned_route = selected
         self.planned_surveys = tuple(survey.point for survey in surveys)
-        return first
+        return selected[0]
 
     def run(self) -> None:
         self.scout(self.robot.position())
