@@ -9,8 +9,8 @@ import numpy as np
 
 from flatbread_q4_contact import certified_contact_policy, contact_dominates
 from flatbread_q4_local import (
-    BearingFinish, OpticalFinish, OpticalTour, narrow_after_miss, optical_finish, optimize_bearing_transect,
-    shortest_optical_tour, smallest_bearing_disk, strip_optical_tour,
+    BearingFinish, OpticalFinish, OpticalTour, narrow_after_miss, narrow_after_miss_pair, optical_finish,
+    optimize_bearing_transect, shortest_optical_tour, smallest_bearing_disk, strip_optical_tour,
 )
 from flatbread_route import plan_confirmation_route, route_order
 from flatbread_simulator import (
@@ -596,11 +596,13 @@ class Search:
     def guaranteed_contact(track: Track, position: Point) -> OpticalFinish | None:
         """Only change optical plans when beacon shadows enable a one-stop finish."""
         direct = optical_finish(position, track.polygon)
-        if direct is not None or len(track.positive) < 2 or track.location()[1] > THREE_LOCAL_READS_RADIUS:
+        if direct is not None or not track.positive or track.location()[1] > THREE_LOCAL_READS_RADIUS:
             return direct
         polygon = track.polygon
-        for previous_miss in track.negative:
-            polygon = narrow_after_miss(polygon, previous_miss, track.positive)
+        if len(track.positive) >= 2:
+            for previous_miss in track.negative:
+                polygon = narrow_after_miss(polygon, previous_miss, track.positive)
+        polygon = narrow_after_miss_pair(polygon, track.positive, track.negative)
         if polygon is track.polygon:
             return None
         return optical_finish(position, polygon)
