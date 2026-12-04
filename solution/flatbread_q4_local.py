@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -23,6 +24,12 @@ class BearingFinish:
     worst_seconds: float
     radius_m: float
     negative_cut: tuple[Point, float] | None = None
+
+
+@dataclass(frozen=True)
+class TransectBound:
+    plan: BearingFinish
+    lower_seconds: float
 
 
 def optical_finish(start: Point, polygon: Sequence[Point], *, clearance_m: float = IDENTIFY_RADIUS - 1e-6
@@ -100,7 +107,7 @@ def horizontal_slice(points: Sequence[Point], height: float) -> tuple[float, flo
 
 def plan_bearing_finish(start: Point, polygon: Sequence[Point], positives: Sequence[Point], axis: Point,
                         radius_m: float, *, bearing_error: float = math.radians(1),
-                        switch_needed: bool = False) -> BearingFinish | None:
+                        switch_needed: bool = False, transect_m: float | None = None) -> BearingFinish | None:
     """Find the cheapest certified one- or two-probe plan on a fixed central transect."""
     if not polygon or not positives:
         return None
@@ -123,8 +130,10 @@ def plan_bearing_finish(start: Point, polygon: Sequence[Point], positives: Seque
     x_start, _ = frame(start)
     left, right = min(p[0] for p in vertices), max(p[0] for p in vertices)
     near, far = min(p[1] for p in vertices), max(p[1] for p in vertices)
-    width, depth = right - left, (far - near) / 2
-    height = near + depth
+    height = (near + far) / 2 if transect_m is None else transect_m
+    if not near <= height <= far:
+        return None
+    width, depth = right - left, max(height - near, far - height)
     # Leave room for both the beacon geometry and clipping roundoff. The
     # returned radius is the unrounded radius requested by the caller.
     margin = 1e-5
@@ -169,11 +178,14 @@ def plan_bearing_finish(start: Point, polygon: Sequence[Point], positives: Seque
                 plans.append(plan((world(min(max(x_start, a), b), height),)))
 
     section = horizontal_slice(vertices, height)
-    if section is not None and depth + margin <= allowed_height:
+    if section is not None:
         for x, y in known:
             if abs(y - height) <= margin:
                 continue
             sign = 1. if y < height else -1.
+            retained_depth = height - near if sign > 0. else far - height
+            if retained_depth + margin > allowed_height:
+                continue
             crossings = [*section, *(x + (u - x) * ((height - y) / (v - y))
                                      for u, v in vertices if sign * (v - height) > 0.)]
             a = min(left_limits[1], min(crossings) - margin)
@@ -183,6 +195,141 @@ def plan_bearing_finish(start: Point, polygon: Sequence[Point], positives: Seque
             points = tuple(sorted((world(a, height), world(b, height)), key=lambda p: math.dist(start, p)))
             plans.append(plan(points, ((sign * dx, sign * dy), sign * height)))
     return min(plans, key=lambda option: option.worst_seconds, default=None)
+
+
+def optimize_bearing_transect(start: Point, polygon: Sequence[Point], positives: Sequence[Point], axis: Point,
+                              radius_m: float, *, bearing_error: float = math.radians(1),
+                              switch_needed: bool = False, tolerance_s: float = .05,
+                              node_limit: int = 300) -> TransectBound | None:
+    """Bound the fastest certified plan over all cuts perpendicular to the given axis."""
+    if not polygon or not positives:
+        return None
+    axis_length = math.hypot(*axis)
+    if axis_length == 0. or radius_m <= STRONG_RADIUS or tolerance_s <= 0.:
+        raise ValueError("provide a direction, a radius above the strong range, and a positive tolerance")
+    dx, dy = axis[0] / axis_length, axis[1] / axis_length
+
+    def rotated(point: Point) -> Point:
+        x, y = point
+        return dy * x - dx * y, dx * x + dy * y
+
+    vertices, known = tuple(map(rotated, polygon)), tuple(map(rotated, positives))
+    start_x, start_y = rotated(start)
+    left, right = min(p[0] for p in vertices), max(p[0] for p in vertices)
+    near, far = min(p[1] for p in vertices), max(p[1] for p in vertices)
+    midpoint = (near + far) / 2
+    width = right - left
+    if width >= 2 * radius_m:
+        return None
+    allowed_height = math.sqrt((2 * radius_m - width) * (2 * radius_m + width))
+
+    def lateral_bands(lo: float, hi: float) -> tuple[tuple[float, float], ...]:
+        depth = max(far - hi, lo - near, (far - near) / 2)
+        gaps = bearing_gap_interval(width, depth, allowed_height, bearing_error)
+        if gaps is None:
+            return ()
+        low_gap, high_gap = gaps
+        reception = MIN_RECEPTION
+        reaches = []
+        for x, y in vertices:
+            distance = max(lo - y, y - hi, 0.)
+            if distance > reception:
+                return ()
+            reaches.append((x, math.sqrt((reception - distance) * (reception + distance))))
+        lo_x = max(x - reach for x, reach in reaches)
+        hi_x = min(x + reach for x, reach in reaches)
+        return ((max(lo_x, left - high_gap), min(hi_x, left - low_gap)),
+                (max(lo_x, right + low_gap), min(hi_x, right + high_gap)))
+
+    def distance_to_band(a: float, b: float, lo: float, hi: float) -> float:
+        return math.hypot(max(a - start_x, start_x - b, 0.), max(lo - start_y, start_y - hi, 0.))
+
+    def lower_cost(lo: float, hi: float) -> float:
+        nearby = lateral_bands(lo, hi)
+        if not nearby:
+            return math.inf
+        lower = math.inf
+        # Bound the common slice of all observation cones over this height band.
+        cone_slices = []
+        for vertex in vertices:
+            hull_points = (*known, vertex)
+            bounds = [x for x, y in hull_points if lo <= y <= hi]
+            for y in (lo, hi):
+                section = horizontal_slice(hull_points, y)
+                if section is not None:
+                    bounds.extend(section)
+            if not bounds:
+                break
+            cone_slices.append((min(bounds), max(bounds)))
+        else:
+            for a, b in nearby:
+                a = max(a, max(section[0] for section in cone_slices))
+                b = min(b, min(section[1] for section in cone_slices))
+                if a <= b:
+                    lower = min(lower, 5. + distance_to_band(a, b, lo, hi) / SPEED)
+
+        for q_x, q_y in known:
+            for sign in (-1, 1):
+                a, b = ((max(lo, q_y), min(hi, near + allowed_height)) if sign > 0 else
+                        (max(lo, far - allowed_height), min(hi, q_y)))
+                if a > b:
+                    continue
+                bands = lateral_bands(a, b)
+                if not bands:
+                    continue
+                (left_a, left_b), (right_a, right_b) = bands
+                crossing_bands = []
+                for x, y in vertices:
+                    if sign * (y - (b if sign > 0 else a)) < 0. or q_y == y:
+                        continue
+                    endpoints = [q_x + (x - q_x) * ((h - q_y) / (y - q_y)) for h in (a, b)]
+                    crossing_bands.append((min(endpoints), max(endpoints)))
+                for (x1, y1), (x2, y2) in combinations(vertices, 2):
+                    if y1 == y2 or not min(y1, y2) <= a <= b <= max(y1, y2):
+                        continue
+                    endpoints = [x1 + (x2 - x1) * ((h - y1) / (y2 - y1)) for h in (a, b)]
+                    crossing_bands.append((min(endpoints), max(endpoints)))
+                if crossing_bands:
+                    left_b = min(left_b, min(interval[1] for interval in crossing_bands))
+                    right_a = max(right_a, max(interval[0] for interval in crossing_bands))
+                if left_a > left_b or right_a > right_b:
+                    continue
+                approach = min(distance_to_band(left_a, left_b, a, b), distance_to_band(right_a, right_b, a, b))
+                lower = min(lower, 10. + (approach + right_a - left_b) / SPEED)
+        return lower + switch_needed - 1e-7
+
+    best = None
+
+    def try_height(height: float) -> None:
+        nonlocal best
+        option = plan_bearing_finish(start, polygon, positives, axis, radius_m, bearing_error=bearing_error,
+                                     switch_needed=switch_needed, transect_m=height)
+        if option is not None and (best is None or option.worst_seconds < best.worst_seconds):
+            best = option
+
+    for height in (near, midpoint, far):
+        try_height(height)
+    queue = [(lower_cost(near, far), near, far)]
+    unresolved = math.inf
+    for _ in range(node_limit):
+        if not queue or (best is not None and queue[0][0] >= best.worst_seconds - tolerance_s):
+            break
+        cost, lo, hi = heapq.heappop(queue)
+        if math.isinf(cost):
+            break
+        middle = (lo + hi) / 2
+        if middle == lo or middle == hi:
+            unresolved = min(unresolved, cost)
+            continue
+        try_height(middle)
+        for a, b in ((lo, middle), (middle, hi)):
+            estimate = lower_cost(a, b)
+            if math.isfinite(estimate):
+                heapq.heappush(queue, (estimate, a, b))
+    if best is None:
+        return None
+    frontier = queue[0][0] if queue else math.inf
+    return TransectBound(best, min(best.worst_seconds, frontier, unresolved))
 
 
 def smallest_bearing_disk(start: Point, polygon: Sequence[Point], positives: Sequence[Point], axis: Point,

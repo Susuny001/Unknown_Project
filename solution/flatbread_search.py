@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from flatbread_q4_local import optical_finish, smallest_bearing_disk
+from flatbread_q4_local import optical_finish, optimize_bearing_transect, smallest_bearing_disk
 from flatbread_route import plan_confirmation_route, route_order
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
@@ -589,7 +589,15 @@ class Search:
         for _ in range(3):
             plan = smallest_bearing_disk(position, track.polygon, track.positive, track.axis, radius - .01,
                                          budget, switch_needed=channel != self.robot.channel())
-            if plan is None or any(station in track.positive for station in plan.sites):
+            if plan is None:
+                return False
+            transect = optimize_bearing_transect(position, track.polygon, track.positive, track.axis, plan.radius_m,
+                                                switch_needed=channel != self.robot.channel())
+            if (transect is not None and transect.plan.worst_seconds - transect.lower_seconds <= .05
+                    and transect.plan.worst_seconds < plan.worst_seconds - .05
+                    and all(station not in track.positive for station in transect.plan.sites)):
+                plan = transect.plan
+            if any(station in track.positive for station in plan.sites):
                 return False
 
             hits = len(track.positive)
