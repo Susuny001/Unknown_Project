@@ -4,8 +4,8 @@ from dataclasses import asdict
 from itertools import permutations
 
 from flatbread_q3 import (
-    JointOmniSearch, OmniSearch, RangeIntegratedCover, Visit, field_covered,
-    guaranteed_bearing_radius, shared_second_bearings,
+    JointOmniSearch, OmniSearch, RangeIntegratedCover, SweepGap, Visit, field_covered,
+    guaranteed_bearing_radius, shared_second_bearings, short_confirmation,
 )
 from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
 from flatbread_route import precedence_route
@@ -99,6 +99,26 @@ class Question3Tests(unittest.TestCase):
         self.assertTrue(field_covered({origin} | stations))
         self.assertFalse(field_covered({origin} | (stations - {position})))
         self.assertEqual(search.scouted, {origin})
+
+    def test_sector_scan_uses_a_station_on_the_direct_route_if_possible(self):
+        gap = SweepGap(-math.pi / 6, math.pi / 6)
+        start, end = (1000., 0.), (1300., 0.)
+        station = gap.closest_on_route(start, end)
+        self.assertIsNotNone(station)
+        self.assertAlmostEqual(math.dist(start, station) + math.dist(station, end), math.dist(start, end))
+        for radius in (MIN_RECEPTION, ARENA_RADIUS):
+            for index in range(-15, 16):
+                angle = index * math.pi / 90
+                point = (radius * math.cos(angle), radius * math.sin(angle))
+                self.assertLess(math.dist(station, point), MIN_RECEPTION)
+
+    def test_two_new_scans_close_the_remaining_sector(self):
+        scanned = {(0., 0.), *ring(6, 1130.)[2:]}
+        route = short_confirmation((850., 30.), scanned)
+        self.assertEqual(len(route), 2)
+        self.assertTrue(field_covered(scanned | set(route)))
+        self.assertFalse(field_covered(scanned | {route[0]}))
+        self.assertFalse(field_covered(scanned | {route[1]}))
 
     def test_one_station_certifies_second_bearings_for_two_channels(self):
         origin = (0., 0.)
