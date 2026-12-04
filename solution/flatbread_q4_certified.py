@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from flatbread_q4_contact import contact_through
 from flatbread_q4_exact import TIME_BITS, ExactCoverageRoute
 from flatbread_q4_exact_model import ExactSnapshot, build_exact_snapshot
 from flatbread_search import Search, survey_anchors
@@ -48,13 +49,27 @@ class CertifiedDirectionalSearch(Search):
                 raise UnprovedRoute(snapshot, result)
             if not route.actions:
                 return
+            step = route.actions[0]
+            waypoint = snapshot.waypoints[step.index]
+            optical = None
+            onward = None
+            if waypoint.kind == "pickup" and len(route.actions) > 1:
+                onward = snapshot.waypoints[route.actions[1].index].point
+                contact = self.guaranteed_contact(self.tracks[waypoint.channel], snapshot.start)
+                if contact is not None:
+                    optical = contact_through(snapshot.start, onward, contact.polygon)
             if self.trace is not None:
                 low, high = route.time.bounds()
                 self.trace({
                     "position": snapshot.start,
                     "known_targets": sorted(self.tracks),
                     "eaten": sorted(self.eaten),
-                    "remaining_time_bounds_s": (low / (1 << TIME_BITS), high / (1 << TIME_BITS)),
+                    "assumed_route_time_bounds_s": (low / (1 << TIME_BITS), high / (1 << TIME_BITS)),
+                    "pickup_through_next": None if optical is None else {
+                        "identification_position": optical.point,
+                        "onward_position": onward,
+                        "worst_time_bounds_s": (optical.lower_seconds, optical.upper_seconds),
+                    },
                     "witness_count": len(result.witnesses),
                     "expanded_states": route.expanded_states,
                     "route": [{"position": snapshot.waypoints[step.index].point,
@@ -62,10 +77,11 @@ class CertifiedDirectionalSearch(Search):
                                "channel": snapshot.waypoints[step.index].channel,
                                "listening_order": step.channels} for step in route.actions],
                 })
-            step = route.actions[0]
-            waypoint = snapshot.waypoints[step.index]
             if waypoint.kind == "pickup":
-                self.collect(waypoint.channel)
+                if optical is None:
+                    self.collect(waypoint.channel)
+                elif not self.identify_and_eat(waypoint.channel, optical.point):
+                    raise ArithmeticError("a guaranteed one-stop pickup missed the tracked flatbread")
                 continue
             self.robot.move(waypoint.point)
             for channel in step.channels:
