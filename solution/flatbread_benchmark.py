@@ -15,7 +15,7 @@ from flatbread_simulator import TIME_LIMITS, Simulator, generate
 
 def evaluate(question: int, seed: int, rounds: int, log_dir: Path | None = None,
              *, stop_at_streak: bool = False, joint_q4: bool = False, exact_q4: bool = False,
-             state_limit: int | None = None, clock: Literal["last-bite", "stop"] = "last-bite") -> dict:
+             state_limit: int | None = None, clock: Literal["last-bite", "stop"] = "stop") -> dict:
     if rounds <= 0:
         raise ValueError("positive number of rounds required")
     if joint_q4 and exact_q4:
@@ -107,8 +107,8 @@ def main() -> None:
     parser.add_argument("--q4-joint", action="store_true", help="Use the joint directional development policy.")
     parser.add_argument("--q4-exact", action="store_true", help="Require a route proof before each Q4 action.")
     parser.add_argument("--state-limit", type=int, help="Optional total state limit per Q4 observation snapshot.")
-    parser.add_argument("--clock", choices=("last-bite", "stop"), default="last-bite",
-                        help="Cutoff used to evaluate each game.")
+    parser.add_argument("--clock", choices=("last-bite", "stop"), default="stop",
+                        help="Cutoff used to evaluate each game (default: strategy stop).")
     args = parser.parse_args()
     try:
         report = evaluate(args.question, args.seed, args.rounds, args.log_dir,
