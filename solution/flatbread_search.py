@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from flatbread_q4_local import (
-    OpticalFinish, OpticalTour, narrow_after_miss, optical_finish, optimize_bearing_transect, shortest_optical_tour,
-    smallest_bearing_disk, strip_optical_tour,
+    BearingFinish, OpticalFinish, OpticalTour, narrow_after_miss, optical_finish, optimize_bearing_transect,
+    shortest_optical_tour, smallest_bearing_disk, strip_optical_tour,
 )
 from flatbread_route import plan_confirmation_route, route_order
 from flatbread_simulator import (
@@ -668,6 +668,8 @@ class Search:
                 plan = transect.plan
             if any(station in track.positive for station in plan.sites):
                 return False
+            if len(plan.sites) == 2 and all(station not in track.negative for station in plan.sites):
+                plan = self.expected_probe_order(track, position, plan, budget, channel != self.robot.channel())
 
             hits = len(track.positive)
             for station in plan.sites:
@@ -699,6 +701,31 @@ class Search:
             budget = (sum(math.dist(a, b) for a, b in zip(path, path[1:])) / SPEED
                       + 3. * len(sites) + IDENTIFY_RADIUS / SPEED - 3.)
         return False
+
+    @staticmethod
+    def expected_probe_order(track: Track, position: Point, plan: BearingFinish, time_budget: float,
+                             switch_needed: bool) -> BearingFinish:
+        """Compare both orders using the extra trip only in worlds where the first misses."""
+        from flatbread_q4_belief import BearingBelief, BearingSite
+
+        belief = BearingBelief(track, position_grid=(9, 32))
+        if not belief.total:
+            return plan
+        first, second = (belief.site(point) for point in plan.sites)
+        next_stop = 5. + math.dist(first.point, second.point) / SPEED
+        reverse_worst = math.dist(position, second.point) / SPEED + 5. + switch_needed + next_stop
+        if reverse_worst > time_budget:
+            return plan
+
+        def expectation(a: BearingSite, b: BearingSite) -> float:
+            reached = a.hearing_mass
+            missed = np.maximum(0., belief.weights - reached)
+            continuation = reached @ (a.distance / SPEED) + missed @ (next_stop + b.distance / SPEED)
+            return math.dist(position, a.point) / SPEED + float(continuation / belief.total)
+
+        if expectation(second, first) < expectation(first, second) - .05:
+            return replace(plan, sites=plan.sites[::-1], worst_seconds=reverse_worst)
+        return plan
 
     @staticmethod
     def directional_miss_cost(track: Track, receiver: Point) -> float:

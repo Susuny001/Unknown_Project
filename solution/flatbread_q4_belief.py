@@ -7,10 +7,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from flatbread_search import ERROR, Track, intersect_half_circle
+from flatbread_search import ERROR, THREE_LOCAL_READS_RADIUS, Track, intersect_half_circle
 from flatbread_simulator import MAX_RECEPTION, MIN_RECEPTION, SPEED, STRONG_RADIUS, Point
 
-LOCALIZED_RADIUS = 160.
+LOCALIZED_RADIUS = THREE_LOCAL_READS_RADIUS
 
 
 @dataclass(frozen=True)
