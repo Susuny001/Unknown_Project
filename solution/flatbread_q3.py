@@ -57,6 +57,61 @@ def field_covered(stations: set[Point]) -> bool:
     return True
 
 
+class SurveyArcs:
+    """Coordinate compression of continuous radial coverage intervals."""
+
+    def __init__(self, surveyed: set[Point], candidates: Iterable[Point]) -> None:
+        intervals = {point: self.intervals(point) for point in set(candidates) | surveyed}
+        endpoints = sorted({0., math.tau, *(endpoint for ranges in intervals.values()
+                                            for interval in ranges for endpoint in interval)})
+        indices = {endpoint: index for index, endpoint in enumerate(endpoints)}
+        self.full = (1 << (len(endpoints) - 1)) - 1
+        self.bits = {}
+        for station, ranges in intervals.items():
+            bits = 0
+            for left, right in ranges:
+                start, stop = indices[left], indices[right]
+                bits |= ((1 << (stop - start)) - 1) << start
+            self.bits[station] = bits
+        self.scanned = self.union(surveyed)
+        self.origin_surveyed = (0., 0.) in surveyed
+
+    @staticmethod
+    def intervals(point: Point) -> list[tuple[float, float]]:
+        x, y = point
+        distance = math.hypot(x, y)
+        if not distance:
+            return []
+        cosine = max((distance**2 + radius**2 - MIN_RECEPTION**2) / (2 * distance * radius)
+                     for radius in (MIN_RECEPTION, ARENA_RADIUS))
+        if cosine >= 1:
+            return []
+        angle, spread = math.atan2(y, x) % math.tau, math.acos(cosine)
+        left, right = angle - spread, angle + spread
+        result = [(max(0., left), min(math.tau, right))]
+        if left < 0.:
+            result.append((left + math.tau, math.tau))
+        if right > math.tau:
+            result.append((0., right - math.tau))
+        return result
+
+    def union(self, stations: Iterable[Point]) -> int:
+        result = 0
+        for station in stations:
+            result |= self.bits[station]
+        return result
+
+    def missing_stations(self, position: Point, ring_stops: tuple[Point, ...]) -> list[Point]:
+        if not self.origin_surveyed:
+            return list(ring_stops)
+        needed = set(ring_stops)
+        for point in sorted(ring_stops, key=lambda p: math.dist(position, p), reverse=True):
+            remaining = needed - {point}
+            if self.scanned | self.union(remaining) == self.full:
+                needed = remaining
+        return [point for point in ring_stops if point in needed]
+
+
 def guaranteed_bearing_radius(track: Track, station: Point) -> float | None:
     """Bound the remaining bounding-box radius for any reading at a Q3 site."""
     first = track.first_station
@@ -117,6 +172,11 @@ def shared_second_bearings(tracks: dict[int, Track], stations: Iterable[Point],
 
 
 class OmniSearch(Search):
+    def __init__(self, robot: Robot, question: int) -> None:
+        super().__init__(robot, question)
+        self._coverage_plan: SurveyArcs | None = None
+        self._coverage_plan_key: tuple[frozenset[Point], tuple[tuple[Point, ...], ...]] | None = None
+
     def survey_near_origin(self) -> None:
         """Take one nearby bearing baseline for several tracks before the outer tour."""
         estimates = [(track, *track.location()) for track in self.tracks.values()]
@@ -212,16 +272,16 @@ class OmniSearch(Search):
 
     def plan_survey(self, position: Point, estimates: list[Point],
                     rings: list[tuple[Point, ...]]) -> tuple[int, Point]:
+        key = frozenset(self.scouted), tuple(rings)
+        if self._coverage_plan is None or self._coverage_plan_key != key:
+            self._coverage_plan = SurveyArcs(self.scouted, (station for stops in rings for station in stops))
+            self._coverage_plan_key = key
         plans = []
         for ring_stops in rings:
-            anchors = set(ring_stops)
             # Collection destinations need not receive a full channel sweep.
             # Only an actual survey can replace a planned coverage stop.
-            for point in sorted(ring_stops, key=lambda p: math.dist(position, p), reverse=True):
-                remaining = anchors - {point}
-                if covered_omni(self.scouted | remaining):
-                    anchors = remaining
-            stops = estimates + [point for point in ring_stops if point in anchors]
+            anchors = self._coverage_plan.missing_stations(position, ring_stops)
+            stops = estimates + anchors
             visit_order = route_order(position, stops)
             path = [position, *(stops[index] for index in visit_order)]
             distance = sum(math.dist(a, b) for a, b in zip(path, path[1:]))
