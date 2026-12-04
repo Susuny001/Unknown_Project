@@ -465,7 +465,7 @@ class JointOmniSearch(OmniSearch):
                 else:
                     sequence = [bearing, *self.ordered(site, base)]
                 if sequence[0] == bearing:
-                    candidates.append((self.forecast(position, sequence, radii, shared) + 10., bearing, surveys))
+                    candidates.append((self.forecast(position, sequence, radii, shared), bearing, surveys))
         _, first, surveys = min(candidates, key=lambda candidate: candidate[0])
         self.planned_surveys = tuple(survey.point for survey in surveys)
         return first
