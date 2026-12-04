@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import combinations
 
-from flatbread_simulator import IDENTIFY_RADIUS, MIN_RECEPTION, SPEED, STRONG_RADIUS, Point
+from flatbread_simulator import IDENTIFY_RADIUS, MAX_RECEPTION, MIN_RECEPTION, SPEED, STRONG_RADIUS, Point
+from question2_certify import clip
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,49 @@ class OpticalTour:
     sites: tuple[Point, ...]
     worst_seconds: float
     expected_seconds: float | None = None
+
+
+def convex_hull(points: set[Point]) -> list[Point]:
+    """Return the counterclockwise vertices of a convex enclosure."""
+    ordered = sorted(points)
+    if len(ordered) <= 2:
+        return ordered
+
+    def chain(points: Sequence[Point]) -> list[Point]:
+        hull: list[Point] = []
+        for x, y in points:
+            while len(hull) >= 2:
+                a, b = hull[-2:]
+                if (b[0] - a[0]) * (y - a[1]) > (b[1] - a[1]) * (x - a[0]):
+                    break
+                hull.pop()
+            hull.append((x, y))
+        return hull
+
+    return chain(ordered)[:-1] + chain(ordered[::-1])[:-1]
+
+
+def narrow_after_miss(polygon: list[Point], site: Point, positive_sites: Sequence[Point]) -> list[Point]:
+    """Exclude candidates where two earlier hits imply reception at this missed stop."""
+    margin = 1e-5
+    for first, second in combinations(dict.fromkeys(positive_sites), 2):
+        a = (site[0] - first[0], site[1] - first[1])
+        b = (site[0] - second[0], site[1] - second[1])
+        signed_area = a[0] * b[1] - a[1] * b[0]
+        if abs(signed_area) <= MAX_RECEPTION**2 * 1e-10:
+            continue
+        if signed_area < 0.:
+            a, b = b, a
+        a_length, b_length = math.hypot(*a), math.hypot(*b)
+        normals = ((a[1] / a_length, -a[0] / a_length), (-b[1] / b_length, b[0] / b_length))
+        cuts = [(nx, ny, site[0] * nx + site[1] * ny - margin) for nx, ny in normals]
+        if not any(all(nx * x + ny * y < cutoff for nx, ny, cutoff in cuts) for x, y in polygon):
+            continue
+        kept = {point for nx, ny, cutoff in cuts for point in clip(polygon, nx, ny, cutoff)}
+        enclosed = convex_hull(kept)
+        if len(enclosed) >= 3:
+            polygon = enclosed
+    return polygon
 
 
 def optical_finish(start: Point, polygon: Sequence[Point], *, clearance_m: float = IDENTIFY_RADIUS - 1e-6

@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from flatbread_q4_local import (
-    OpticalTour, optical_finish, optimize_bearing_transect, shortest_optical_tour, smallest_bearing_disk,
-    strip_optical_tour,
+    OpticalFinish, OpticalTour, narrow_after_miss, optical_finish, optimize_bearing_transect, shortest_optical_tour,
+    smallest_bearing_disk, strip_optical_tour,
 )
 from flatbread_route import plan_confirmation_route, route_order
 from flatbread_simulator import (
@@ -21,6 +21,7 @@ from question2_certify import clip
 ERROR = math.radians(1)
 OPTICAL_CLEARANCE = IDENTIFY_RADIUS - 0.001
 TRACK_RADIUS_SAMPLES = (MIN_RECEPTION + (np.arange(10) + 0.5) * ((MAX_RECEPTION - MIN_RECEPTION) / 10))**2
+THREE_LOCAL_READS_RADIUS = IDENTIFY_RADIUS * (2 * math.cos(ERROR))**3
 
 
 def offset(point: Point, axis: Point, distance: float) -> Point:
@@ -554,7 +555,7 @@ class Search:
                 self.observe(channel)
 
         if self.question == 4:
-            contact = optical_finish(self.robot.position(), track.polygon)
+            contact = self.guaranteed_contact(track, self.robot.position())
             if contact is not None and self.identify_and_eat(channel, contact.point):
                 return
         sites = track.identify_sites(self.robot.position()) if contact_sites is None else contact_sites
@@ -589,6 +590,19 @@ class Search:
             if self.identify_and_eat(channel, site):
                 return
         raise ArithmeticError("optical sites must cover the tracked flatbread")
+
+    @staticmethod
+    def guaranteed_contact(track: Track, position: Point) -> OpticalFinish | None:
+        """Only change optical plans when radio shadows enable a one-stop finish."""
+        direct = optical_finish(position, track.polygon)
+        if direct is not None or len(track.positive) < 2 or track.location()[1] > THREE_LOCAL_READS_RADIUS:
+            return direct
+        polygon = track.polygon
+        for previous_miss in track.negative:
+            polygon = narrow_after_miss(polygon, previous_miss, track.positive)
+        if polygon is track.polygon:
+            return None
+        return optical_finish(position, polygon)
 
     def choose_optical_tour(self, track: Track, sites: list[Point], checked: list[Point]) -> OpticalTour | None:
         from flatbread_q4_belief import BearingBelief
@@ -629,11 +643,11 @@ class Search:
     def collect_directional_local(self, channel: int, track: Track) -> bool:
         """Use certified probes when a likely miss makes a speculative bearing costly."""
         position = self.robot.position()
-        contact = optical_finish(position, track.polygon)
+        contact = self.guaranteed_contact(track, position)
         if contact is not None:
             return self.identify_and_eat(channel, contact.point)
         center, radius = track.location()
-        if len(track.positive) < 2 or radius > IDENTIFY_RADIUS * (2 * math.cos(ERROR))**3:
+        if len(track.positive) < 2 or radius > THREE_LOCAL_READS_RADIUS:
             return False
         ordinary = self.local_station(track, center, radius)
         if ordinary is None:
@@ -672,7 +686,7 @@ class Search:
                         track._expected_position = None
 
             position = self.robot.position()
-            contact = optical_finish(position, track.polygon)
+            contact = self.guaranteed_contact(track, position)
             if contact is not None:
                 return self.identify_and_eat(channel, contact.point)
             _, updated_radius = track.location()
