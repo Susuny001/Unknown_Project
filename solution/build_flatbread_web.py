@@ -13,6 +13,7 @@ MODULES = (
     "flatbread_route.py",
     "flatbread_search.py",
     "flatbread_q3.py",
+    "flatbread_q3_global.py",
     "question2_certify.py",
 )
 
