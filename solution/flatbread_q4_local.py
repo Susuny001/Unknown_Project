@@ -532,7 +532,10 @@ def optimize_bearing_transect(start: Point, polygon: Sequence[Point], positives:
                     right_a = max(right_a, max(interval[0] for interval in crossing_bands))
                 if left_a > left_b or right_a > right_b:
                     continue
-                approach = min(distance_to_band(left_a, left_b, a, b), distance_to_band(right_a, right_b, a, b))
+                # For either visit order, moving the endpoints inward
+                # cannot raise approach-plus-crossing distance. This sums
+                # both terms at the same relaxed endpoints.
+                approach = min(distance_to_band(left_b, left_b, a, b), distance_to_band(right_a, right_a, a, b))
                 lower = min(lower, 10. + (approach + right_a - left_b) / SPEED)
         return lower + switch_needed - 1e-7
 

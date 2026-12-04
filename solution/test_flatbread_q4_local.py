@@ -156,6 +156,14 @@ class BearingFinishTests(unittest.TestCase):
             if option is not None:
                 self.assertGreaterEqual(option.worst_seconds, result.lower_seconds)
 
+    def test_pair_approach_and_crossing_bound_use_the_same_inward_station(self):
+        polygon = ((-20., 400.), (20., 400.), (20., 1300.), (-20., 1300.))
+        result = optimize_bearing_transect((-450., 1180.), polygon, ((0., 0.),), (0., 1.), 275.,
+                                           node_limit=10)
+        self.assertIsNotNone(result)
+        self.assertLessEqual(result.plan.worst_seconds - result.lower_seconds, .05)
+        self.assertGreater(result.lower_seconds, 115.6)
+
     def test_a_directional_miss_can_exclude_the_shared_shadow_of_two_positive_stops(self):
         polygon = [(-8., 10.), (8., 10.), (8., 100.), (-8., 100.)]
         result = narrow_after_miss(polygon, (0., 20.), ((-4., 0.), (4., 0.)))
