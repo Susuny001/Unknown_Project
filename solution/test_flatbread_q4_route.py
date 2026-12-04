@@ -3,7 +3,7 @@ import unittest
 from flatbread_q4 import JointDirectionalSearch
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_local import plan_bearing_finish
-from flatbread_q4_route import JointRoute, Pickup, Trial
+from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
 from flatbread_search import Track
 from flatbread_simulator import Flatbread, Scenario, Simulator
 
@@ -36,6 +36,25 @@ class JointDirectionalRouteTests(unittest.TestCase):
         self.assertTrue(route[0].sweep)
         self.assertEqual(route[0].trials, trials[3])
         self.assertEqual(route[1].pickup, 3)
+
+    def test_proven_route_may_measure_only_some_of_the_channels_at_a_shared_stop(self):
+        start, shared, later, sweep = (0., 0.), (100., 0.), (180., 20.), (180., 0.)
+        left, right = (20., 0.), (185., 20.)
+        first = Trial(1, shared, 1., 1., 1., 0., None)
+        early_second = Trial(2, shared, .1, .1, .1, 35., None)
+        late_second = Trial(2, later, 1., 1., 1., 0., None)
+        forecast = SweepForecast()
+        forecast.add(start)
+        targets = {1: Pickup(left, 5.), 2: Pickup(right, 5.)}
+        trials = {1: (first,), 2: (early_second, late_second)}
+        planner = JointRoute(start, targets, trials, (sweep,), (), forecast,
+                             UnknownCount(15, forecast.remaining(forecast.actual)), 5)
+        route = planner.plan()
+        witness = [Stop(shared, trials=(first,)), Stop(left, pickup=1), Stop(later, trials=(late_second,)),
+                   Stop(right, pickup=2), Stop(sweep, True)]
+        self.assertTrue(planner.proved)
+        self.assertLessEqual(planner.score(route), planner.score(witness) + 1e-8)
+        self.assertEqual(route[0].trials, (first,))
 
     def test_certified_wide_bearing_cut_waits_for_both_misses(self):
         robot = Simulator(Scenario(4, 0, (Flatbread(1, (600., 0.), 1000., 180.),))).robot
