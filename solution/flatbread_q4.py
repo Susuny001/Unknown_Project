@@ -10,6 +10,7 @@ from flatbread_q4_exact_model import build_exact_snapshot
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_local import BearingFinish, plan_bearing_finish
 from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
+from flatbread_q4_segment import refine_confirmation_order
 from flatbread_search import DirectionalCover, Search, Track, dot, offset, ring, survey_anchors
 from flatbread_simulator import MAX_FLATBREADS, SPEED, Point, Robot
 from question2_certify import clip
@@ -298,7 +299,9 @@ class JointDirectionalSearch(Search):
         proof = snapshot.solve(state_limit=12_000)
         if not proof.field_covered or not proof.route.optimal:
             return None
-        plan = [Stop(snapshot.waypoints[action.index].point, sweep=True) for action in proof.route.actions]
+        stations = tuple(snapshot.waypoints[action.index].point for action in proof.route.actions)
+        stations = refine_confirmation_order(snapshot.start, stations, self.scouted)
+        plan = [Stop(point, sweep=True) for point in stations]
         self.required_sweeps = {stop.point for stop in plan}
         self.route_proved = True
         return plan
