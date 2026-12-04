@@ -259,27 +259,31 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
                  for bit in bits(explicit_goal & ~completed)}
     service_costs = tuple(action.service_seconds + 5 * len(action.channels) + max(0, len(action.channels) - 1)
                           for action in actions)
+    unique_providers = {bit: options[0] for bit, options in providers.items() if len(options) == 1}
+    unique_bits = sum(unique_providers)
+    shared_providers = [(bit, options) for bit, options in providers.items() if len(options) > 1]
+    capacity = list(service_costs)
+    charged: dict[int, int] = {}
+    for bit, options in sorted(shared_providers, key=lambda item: len(item[1])):
+        charge = min(capacity[index] for index in options)
+        if charge:
+            charged[charge] = charged.get(charge, 0) | bit
+            for index in options:
+                capacity[index] -= charge
 
     @lru_cache(maxsize=8192)
-    def obligations(mask: int) -> tuple[tuple[int, ...], tuple[int, ...], int]:
-        unique = {providers[bit][0] for bit in bits(mask) if len(providers[bit]) == 1}
+    def obligations(mask: int) -> tuple[tuple[int, ...], int, int]:
+        unique = {unique_providers[bit] for bit in bits(mask & unique_bits)}
         sites = tuple(sorted({locations[index] for index in unique}))
         visit_seconds = sum(service_costs[index] for index in unique)
         unforced = mask
         for index in unique:
             unforced &= ~actions[index].covers
-        ordinary = tuple(sorted(bits(unforced), key=lambda bit: len(providers[bit])))
-        used: dict[int, int] = {}
-        for bit in ordinary:
-            # Charge this obligation an amount that every eligible
-            # action can still pay. No action is charged above its cost.
-            options = providers[bit]
-            charge = min(service_costs[index] - used.get(index, 0) for index in options)
-            if charge:
-                visit_seconds += charge
-                for index in options:
-                    used[index] = used.get(index, 0) + charge
-        return sites, ordinary, visit_seconds
+        # The root charges never exceed an action's service cost. After
+        # accounting for forced visits, none of the residual bits has a
+        # forced provider, so the remaining obligations can share them.
+        visit_seconds += sum(charge * (unforced & group).bit_count() for charge, group in charged.items())
+        return sites, unforced, visit_seconds
 
     @lru_cache(maxsize=8192)
     def tree(sites: tuple[int, ...]) -> int:
@@ -295,11 +299,9 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
                 connections[site] = min(connections[site], distances[nearest][site])
         return total
 
-    def bound(state: _State) -> int:
-        missing = explicit_goal & ~state.visited
-        lower, _ = state.time.bounds()
-        sites, ordinary, service = obligations(missing)
-        approach = distances[state.place]
+    @lru_cache(maxsize=8192)
+    def mandatory_movement(place: int, sites: tuple[int, ...]) -> int:
+        approach = distances[place]
         entry = min((approach[site] for site in sites), default=0)
         mandatory = entry + tree(sites)
         if len(sites) > 1:
@@ -310,7 +312,23 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
                 incident += first + second
                 terminal_credit = max(terminal_credit, second)
             mandatory = max(mandatory, (incident - terminal_credit) // 2)
-        far = max((min(approach[locations[index]] for index in providers[bit]) for bit in ordinary), default=0)
+        return mandatory
+
+    @lru_cache(maxsize=256)
+    def approach_groups(place: int) -> tuple[tuple[int, int], ...]:
+        approach = distances[place]
+        groups: dict[int, int] = {}
+        for bit, options in shared_providers:
+            distance = min(approach[locations[index]] for index in options)
+            groups[distance] = groups.get(distance, 0) | bit
+        return tuple(sorted(groups.items(), reverse=True))
+
+    def bound(state: _State) -> int:
+        missing = explicit_goal & ~state.visited
+        lower, _ = state.time.bounds()
+        sites, ordinary, service = obligations(missing)
+        mandatory = mandatory_movement(state.place, sites)
+        far = next((distance for distance, group in approach_groups(state.place) if ordinary & group), 0) if ordinary else 0
         return lower + max(mandatory, far) + (service << TIME_BITS)
 
     signatures: dict[int, int] = {}
@@ -425,8 +443,11 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
             old = shortest.get(signature)
             if old is not None and next_state.time.compare(old) >= 0:
                 continue
+            next_lower = bound(next_state)
+            if best is not None and next_lower >= best.time.bounds()[1]:
+                continue
             shortest[signature] = next_state.time
-            heapq.heappush(queue, (bound(next_state), next(tickets), next_state))
+            heapq.heappush(queue, (next_lower, next(tickets), next_state))
 
     if best is None:
         return ExactRoute((), None, not halted, lower if halted else None, expanded)
