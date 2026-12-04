@@ -3,14 +3,60 @@ import unittest
 from dataclasses import asdict
 from itertools import permutations
 
-from flatbread_q3 import OmniSearch, field_covered, guaranteed_bearing_radius, shared_second_bearings
+import numpy as np
+
+from flatbread_q3 import (
+    JointOmniSearch, OmniSearch, RangeIntegratedCover, SweepGap, Visit, field_covered,
+    guaranteed_bearing_radius, shared_second_bearings, short_confirmation,
+)
 from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
+from flatbread_q3_heuristic import HeuristicOmniSearch, RouteEstimate
 from flatbread_route import precedence_route
 from flatbread_search import Track, covered_omni, ring
 from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Flatbread, Reading, Scenario, Simulator
 
 
 class Question3Tests(unittest.TestCase):
+    def test_joint_cost_order_matches_exhaustive_search(self):
+        origin = (0., 0.)
+        scenario = Scenario(3, 1, (Flatbread(2, (650., 30.), MIN_RECEPTION),
+                                   Flatbread(3, (120., 340.), MIN_RECEPTION),
+                                   Flatbread(4, (-400., 99.), MIN_RECEPTION)))
+        search = JointOmniSearch(Simulator(scenario).robot)
+        search.scout(origin)
+        radii = {2: 540., 3: 630., 4: 300.}
+        first_survey, second_survey, bearing = (980., -540.), (740., 830.), (-180., 40.)
+        visits = [Visit((680., 30.), pickup=2), Visit((90., 420.), pickup=3),
+                  Visit((-400., 85.), pickup=4), Visit(first_survey, survey=True),
+                  Visit(second_survey, survey=True), Visit(bearing, bearings=(2,))]
+        effects = {first_survey: {3: 100., 4: 120.}, second_survey: {3: 50.}, bearing: {2: 40.}}
+
+        def opening_penalty(first):
+            return 6. if first.survey else 0.
+
+        feasible = [list(order) for order in permutations(visits) if order.index(visits[5]) < order.index(visits[0])]
+        for integrate_range in (False, True):
+            def forecast(order):
+                return (search.forecast(origin, order, radii, effects, integrate_range=integrate_range)
+                        + opening_penalty(order[0]))
+
+            score, order = search.exact_forecast_route(
+                origin, visits, radii, effects, opening_penalty, integrate_range=integrate_range,
+            )
+            self.assertIn(order, feasible)
+            self.assertAlmostEqual(score, forecast(order))
+            self.assertAlmostEqual(score, min(map(forecast, feasible)))
+
+    def test_reception_radius_is_shared_by_negative_readings_at_different_stations(self):
+        cover = RangeIntegratedCover()
+        cover.x[0] = cover.y[0] = 0.
+        cover.add((1250., 0.))
+        self.assertAlmostEqual(cover.remaining[0], .50)
+        cover.add((0., 1100.))
+        self.assertAlmostEqual(cover.remaining[0], .20)
+        cover.add((-1450., 0.))
+        self.assertAlmostEqual(cover.remaining[0], .20)
+
     def test_joint_route_respects_only_required_precedence(self):
         start = (0., 0.)
         points = [(1., 0.), (3., 0.), (-2., 1.), (1., 2.), (-2., -1.)]
@@ -27,6 +73,19 @@ class Question3Tests(unittest.TestCase):
         self.assertAlmostEqual(cost(order), min(map(cost, feasible)))
         self.assertIsNone(precedence_route(start, points[:2], [2, 1]))
 
+    def test_heuristic_charges_a_shared_bearing_and_respects_its_dependencies(self):
+        origin, station = (0., 0.), (300., 300.)
+        position = (640., 100.)
+        scenario = Scenario(3, 0, (Flatbread(3, position, MIN_RECEPTION),))
+        search = HeuristicOmniSearch(Simulator(scenario).robot)
+        search.scout(origin)
+        visits = [Visit(station, bearings=(3,)), Visit(position, pickup=3)]
+        places = {3: np.broadcast_to(position, (9, 2))}
+        estimate = RouteEstimate(search, origin, visits, places, {3: 450.}, {station: {3: 80.}})
+        self.assertEqual(estimate.cost((1, 0)), math.inf)
+        cost = (math.dist(origin, station) + math.dist(station, position)) / 5 + 6 + search.service(80.)
+        self.assertAlmostEqual(estimate.cost((0, 1)), cost)
+
     def test_shifted_survey_can_cover_using_two_disks_on_a_ray(self):
         regular = ring(6, 1150.)
         shifted = ring(6, 1780.)[-1]
@@ -39,6 +98,43 @@ class Question3Tests(unittest.TestCase):
         stations = set(ring(6, 1500.))
         self.assertFalse(field_covered(stations))
         self.assertTrue(field_covered(stations | {(0., 0.)}))
+
+    def test_collection_stop_can_replace_a_survey_with_one_neighbor_shift(self):
+        origin = (0., 0.)
+        search = JointOmniSearch(Simulator(Scenario(3, 0, (Flatbread(1, origin, MIN_RECEPTION),))).robot)
+        search.scout(origin)
+        planned = set(ring(6, 1130.))
+        position = ring(6, 1130., math.radians(4))[0]
+        self.assertFalse(field_covered({origin, position} | (planned - {(1130., 0.)})))
+        candidates = list(search.survey_here(position, [Visit(point, survey=True) for point in sorted(planned)]))
+        self.assertEqual(len(candidates), 1)
+        stations = {visit.point for visit in candidates[0]}
+        self.assertEqual(len(stations), len(planned))
+        self.assertEqual(len(stations & planned), 4)
+        self.assertIn(position, stations)
+        self.assertTrue(field_covered({origin} | stations))
+        self.assertFalse(field_covered({origin} | (stations - {position})))
+        self.assertEqual(search.scouted, {origin})
+
+    def test_sector_scan_uses_a_station_on_the_direct_route_if_possible(self):
+        gap = SweepGap(-math.pi / 6, math.pi / 6)
+        start, end = (1000., 0.), (1300., 0.)
+        station = gap.closest_on_route(start, end)
+        self.assertIsNotNone(station)
+        self.assertAlmostEqual(math.dist(start, station) + math.dist(station, end), math.dist(start, end))
+        for radius in (MIN_RECEPTION, ARENA_RADIUS):
+            for index in range(-15, 16):
+                angle = index * math.pi / 90
+                point = (radius * math.cos(angle), radius * math.sin(angle))
+                self.assertLess(math.dist(station, point), MIN_RECEPTION)
+
+    def test_two_new_scans_close_the_remaining_sector(self):
+        scanned = {(0., 0.), *ring(6, 1130.)[2:]}
+        route = short_confirmation((850., 30.), scanned)
+        self.assertEqual(len(route), 2)
+        self.assertTrue(field_covered(scanned | set(route)))
+        self.assertFalse(field_covered(scanned | {route[0]}))
+        self.assertFalse(field_covered(scanned | {route[1]}))
 
     def test_one_station_certifies_second_bearings_for_two_channels(self):
         origin = (0., 0.)
