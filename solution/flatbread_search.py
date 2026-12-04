@@ -210,14 +210,6 @@ class Track:
         px, py = self.position_grid(5, 21)
         if not len(px):
             return fallback
-        weight, _ = self.directional_weights(px, py)
-        if not weight.any():
-            return fallback
-        return float(np.average(px, weights=weight)), float(np.average(py, weights=weight))
-
-    def directional_weights(self, px: np.ndarray, py: np.ndarray, receiver: Point | None = None
-                            ) -> tuple[np.ndarray, np.ndarray | None]:
-        """Weight the observed positions and, optionally, a future missed reception."""
         shape = (len(px), len(TRACK_RADIUS_SAMPLES))
         omni = np.ones(shape, dtype=bool)
         possible = omni.copy()
@@ -237,15 +229,10 @@ class Track:
                 low = np.where(in_range, new_low, low)
                 high = np.where(in_range, new_high, high)
                 unconstrained &= ~in_range
-        weight = omni + possible * np.maximum(0, high - low) / math.tau
-        if receiver is None:
-            return weight.sum(axis=1), None
-        dx, dy = receiver[0] - px, receiver[1] - py
-        in_range = (dx**2 + dy**2)[:, None] <= TRACK_RADIUS_SAMPLES
-        angle = np.arctan2(dy, dx)[:, None]
-        new_low, new_high = intersect_half_circle(low, high, unconstrained, angle)
-        hit_weight = in_range * (omni + possible * np.maximum(0, new_high - new_low) / math.tau)
-        return weight.sum(axis=1), np.maximum(0, weight - hit_weight).sum(axis=1)
+        weight = (omni + possible * np.maximum(0, high - low) / math.tau).sum(axis=1)
+        if not weight.any():
+            return fallback
+        return float(np.average(px, weights=weight)), float(np.average(py, weights=weight))
 
     def angular_span(self, station: Point, center: Point) -> float:
         if math.dist(station, center) < 0.01:
@@ -604,14 +591,17 @@ class Search:
         raise ArithmeticError("optical sites must cover the tracked flatbread")
 
     def choose_optical_tour(self, track: Track, sites: list[Point], checked: list[Point]) -> OpticalTour | None:
+        from flatbread_q4_belief import BearingBelief
+
         if len(sites) <= 1:
             return None
         position = self.robot.position()
         strip = strip_optical_tour(position, track.polygon, track.axis, checked)
         if strip is None and len(sites) > 9:
             return None
-        x, y = track.position_grid(9, 32)
-        weights, _ = track.directional_weights(x, y)
+        belief = BearingBelief(track, position_grid=(9, 32))
+        x, y = belief.points.T
+        weights = belief.weights.copy()
         for a, b in checked:
             weights[np.hypot(x - a, y - b) <= IDENTIFY_RADIUS] = 0.
         active = weights > 0
@@ -699,16 +689,21 @@ class Search:
     @staticmethod
     def directional_miss_cost(track: Track, receiver: Point) -> float:
         """Estimate extra optical work after a missed bearing from compatible worlds."""
-        x, y = track.position_grid(9, 32)
-        weight, misses = track.directional_weights(x, y, receiver)
-        if not weight.any() or misses is None or not misses.any():
+        from flatbread_q4_belief import BearingBelief
+
+        belief = BearingBelief(track, position_grid=(9, 32))
+        if not belief.total:
+            return 0.
+        x, y = belief.points.T
+        misses = np.maximum(0., belief.weights - belief.site(receiver).hearing_mass)
+        if not misses.any():
             return 0.
 
         sites = nearest_optical_order(receiver, track.identify_sites(receiver))
         times = optical_sample_times(receiver, sites, x, y)
         supported = (misses > 0) & np.isfinite(times)
         direct = np.hypot(x[supported] - receiver[0], y[supported] - receiver[1]) / SPEED + 5.
-        return float(misses[supported] @ (times[supported] - direct) / weight.sum())
+        return float(misses[supported] @ (times[supported] - direct) / belief.total)
 
     def contact_before_bearing(self, channel: int, track: Track, station: Point) -> list[Point] | None:
         return None

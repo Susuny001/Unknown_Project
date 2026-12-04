@@ -31,9 +31,9 @@ class BearingBelief:
     beacon. The direction distribution varies with both position and range.
     """
 
-    def __init__(self, track: Track) -> None:
+    def __init__(self, track: Track, *, position_grid: tuple[int, int] = (5, 27)) -> None:
         self.track = track
-        self.points = np.column_stack(track.position_grid(5, 27))
+        self.points = np.column_stack(track.position_grid(*position_grid))
         stations = np.asarray([*track.positive, *track.negative]).reshape(-1, 2)
         relative = stations - self.points[:, None, :]
         distances = np.linalg.norm(relative, axis=-1)
