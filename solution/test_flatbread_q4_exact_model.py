@@ -1,7 +1,9 @@
 import unittest
 
+from flatbread_q4_certified import CertifiedDirectionalSearch
 from flatbread_q4_exact_model import build_exact_snapshot
 from flatbread_search import Track, survey_anchors
+from flatbread_simulator import Flatbread, Scenario, Simulator
 
 
 class ExactSnapshotTests(unittest.TestCase):
@@ -23,3 +25,14 @@ class ExactSnapshotTests(unittest.TestCase):
         self.assertGreaterEqual(len(bearings), 2)
         self.assertTrue(all(index < pickup for index in bearings))
         self.assertEqual([step.point for step in route if step.kind == "sweep"], [anchors[0]])
+
+    def test_proved_routes_execute_through_the_simulator(self):
+        breads = tuple(Flatbread(channel, (channel / 5, 0.), 1000.) for channel in range(1, 17))
+        simulation = Simulator(Scenario(4, 0, breads), log=True)
+        certificates = []
+        search = CertifiedDirectionalSearch(simulation.robot, trace=certificates.append)
+        search.scout((0., 0.))
+        search.run()
+        self.assertTrue(simulation.result()["complete"])
+        self.assertEqual(len(certificates), 16)
+        self.assertTrue(all(decision["route"][0]["kind"] == "pickup" for decision in certificates))
