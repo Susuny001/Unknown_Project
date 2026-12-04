@@ -1,129 +1,179 @@
-"""Certified open order through a set of mandatory coordinates."""
+"""Integer lower bounds for an open route through mandatory coordinates."""
 
 from __future__ import annotations
 
 from fractions import Fraction
 from itertools import combinations
-from math import atan2, hypot
 
-from flatbread_q4_exact import ExactTime, TIME_BITS, root_bounds
+from flatbread_q4_exact import ExactTime, root_bounds
 from flatbread_simulator import SPEED, Point
 
 
 def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> tuple[int, ...] | None:
-    """Return a proved route through distinct points, starting at points[0].
+    """Certify a shortest path starting at points[0], with any endpoint.
 
-    The integer edge objective is rounded down. The integer lower bound
-    for all remaining circuits must exceed the radical upper bound of
-    the current route after its equal or close candidates are compared.
+    A zero-length dummy return closes a path to a tour. Removing the
+    dummy vertex leaves a spanning tree, so a minimum tree plus two
+    dummy edges is a lower bound. Integer vertex penalties favor degree
+    two and cancel in every tour, irrespective of how they were chosen.
     """
-    if len(points) < 2:
-        return tuple(range(len(points)))
-    try:
-        import numpy as np
-        from scipy.optimize import Bounds, LinearConstraint, milp
-        from scipy.sparse import csr_matrix
-    except ImportError:
-        return None
-
-    path_end = len(points)
-    edges = tuple(combinations(range(path_end + 1), 2))
-    indices = {edge: index for index, edge in enumerate(edges)}
-    integer_bits = 18
-    ratio = 1 << (TIME_BITS - integer_bits)
-    scale = Fraction(SPEED)**2
-    squares = tuple(Fraction(0) if b == path_end else
-                    sum((Fraction(x) - Fraction(y))**2 for x, y in zip(points[a], points[b])) / scale
+    end = len(points)
+    if end < 3:
+        return tuple(range(end))
+    bits = 44
+    edges = tuple(combinations(range(end + 1), 2))
+    edge_ids = {edge: index for index, edge in enumerate(edges)}
+    points_exact = tuple(tuple(map(Fraction, point)) for point in points)
+    squares = tuple(Fraction(0) if b == end else
+                    sum((x - y)**2 for x, y in zip(points_exact[a], points_exact[b])) / Fraction(SPEED)**2
                     for a, b in edges)
-    costs = np.array([root_bounds(square, integer_bits)[0] for square in squares], dtype=float)
-    if sum(costs) >= 2**50:
-        return None
-    lower_bounds = np.zeros(len(edges))
-    lower_bounds[indices[(0, path_end)]] = 1.
-    rows = [np.array([int(vertex in edge) for edge in edges]) for vertex in range(path_end + 1)]
-    lower = [2.] * len(rows)
-    upper = lower.copy()
-    options = {"mip_rel_gap": 0.}
-    if node_limit is not None:
-        options["node_limit"] = node_limit
+    costs = tuple(root_bounds(square, bits)[0] for square in squares)
+    incident = tuple(frozenset(index for index, edge in enumerate(edges) if vertex in edge)
+                     for vertex in range(end + 1))
 
-    def circuit(selected: tuple[tuple[int, int], ...]) -> tuple[int, ...] | None:
-        links: list[list[int]] = [[] for _ in range(path_end + 1)]
-        for a, b in selected:
-            links[a].append(b)
-            links[b].append(a)
-        if any(len(neighbors) != 2 for neighbors in links) or path_end not in links[0]:
-            raise ValueError("integer solver did not return a circuit")
-        remaining = set(range(path_end + 1))
-        parts = []
-        while remaining:
-            vertex = remaining.pop()
-            group = {vertex}
-            pending = links[vertex].copy()
-            while pending:
-                vertex = pending.pop()
-                if vertex in group:
-                    continue
-                group.add(vertex)
-                remaining.remove(vertex)
-                pending.extend(links[vertex])
-            parts.append(group)
-        if len(parts) > 1:
-            for group in parts:
-                rows.append(np.array([int((a in group) != (b in group)) for a, b in edges]))
-                lower.append(2.)
-                upper.append(np.inf)
-            return None
-        order = [0]
-        previous, vertex = 0, next(neighbor for neighbor in links[0] if neighbor != path_end)
-        while vertex != path_end:
-            order.append(vertex)
-            previous, vertex = vertex, next(neighbor for neighbor in links[vertex] if neighbor != previous)
-        return tuple(order)
+    def edge(a: int, b: int) -> int:
+        return edge_ids[min(a, b), max(a, b)]
 
-    # Rotating or reflecting rings produces other feasible routes through
-    # the same mandatory sites. Evaluate each exactly before excluding it.
-    circles: dict[int, list[int]] = {}
-    for index in range(1, path_end):
-        x, y = points[index]
-        circles.setdefault(round(hypot(x, y) * 1000), []).append(index)
-    rings = [sorted(group, key=lambda i: atan2(points[i][1], points[i][0])) for group in circles.values()]
-    rotations = max(map(len, rings), default=1)
-    seen = set()
-    best: tuple[ExactTime, tuple[int, ...]] | None = None
+    def order_cost(order: list[int]) -> ExactTime:
+        return ExactTime(0, tuple(squares[edge(a, b)] for a, b in zip(order, order[1:])))
+
+    best_order = [0]
+    waiting = set(range(1, end))
+    while waiting:
+        nearest = min(waiting, key=lambda point: costs[edge(best_order[-1], point)])
+        best_order.append(nearest)
+        waiting.remove(nearest)
+    best_order.append(end)
     while True:
-        answer = milp(costs, integrality=np.ones(len(edges)), bounds=Bounds(lower_bounds, np.ones(len(edges))),
-                      constraints=LinearConstraint(csr_matrix(np.asarray(rows)), lower, upper), options=options)
-        if answer.status == 2:
-            return None if best is None else best[1]
-        if answer.status != 0 or answer.x is None:
+        improvement = 0
+        for i, (a, b) in enumerate(zip(best_order, best_order[1:])):
+            for j in range(i + 2, end):
+                c, d = best_order[j], best_order[j + 1]
+                saved = costs[edge(a, b)] + costs[edge(c, d)] - costs[edge(a, c)] - costs[edge(b, d)]
+                if saved > improvement:
+                    improvement, left, right = saved, i, j
+        if improvement <= 0:
+            break
+        best_order[left + 1:right + 1] = reversed(best_order[left + 1:right + 1])
+    best_time = order_cost(best_order)
+    upper = best_time.bounds(bits)[1]
+
+    def propagate(forced: frozenset[int], excluded: frozenset[int]):
+        while True:
+            require, forbid = set(forced), set(excluded)
+            for connections in incident:
+                needed = connections & forced
+                allowed = connections - excluded
+                if len(needed) > 2 or len(allowed) < 2:
+                    return None
+                if len(needed) == 2:
+                    forbid.update(allowed - needed)
+                if len(allowed) == 2:
+                    require.update(allowed)
+            if require & forbid:
+                return None
+            if require == forced and forbid == excluded:
+                return forced, excluded
+            forced, excluded = frozenset(require), frozenset(forbid)
+
+    def minimum_tree(forced: frozenset[int], excluded: frozenset[int], penalties: tuple[int, ...]):
+        adjusted = tuple(cost + penalties[a] + penalties[b] for cost, (a, b) in zip(costs, edges))
+        parent = list(range(end))
+
+        def root(vertex: int) -> int:
+            while parent[vertex] != vertex:
+                parent[vertex] = parent[parent[vertex]]
+                vertex = parent[vertex]
+            return vertex
+
+        chosen = list(forced - incident[end])
+        for index in chosen:
+            a, b = edges[index]
+            left, right = root(a), root(b)
+            if left == right:
+                return None
+            parent[left] = right
+        for index in sorted(set(range(len(edges))) - forced - excluded - incident[end], key=adjusted.__getitem__):
+            if len(chosen) == end - 1:
+                break
+            a, b = edges[index]
+            left, right = root(a), root(b)
+            if left != right:
+                parent[left] = right
+                chosen.append(index)
+        if len(chosen) != end - 1:
             return None
-        dual = answer.mip_dual_bound
-        # Integer objectives below 2**50 are exactly representable. The
-        # extra unit prevents floating-point solver tolerance from raising
-        # the lower bound used for the radical comparison.
-        if best is not None and (int(dual) - 1) * ratio >= best[0].bounds()[1]:
-            return best[1]
-        selected = tuple(edge for edge, value in zip(edges, answer.x) if value > 0.5)
-        order = circuit(selected)
-        if order is None:
+        exits = forced & incident[end]
+        choices = sorted(incident[end] - excluded - exits, key=adjusted.__getitem__)
+        chosen.extend(exits)
+        chosen.extend(choices[:2 - len(exits)])
+        degree = [-2] * (end + 1)
+        for index in chosen:
+            a, b = edges[index]
+            degree[a] += 1
+            degree[b] += 1
+        lower = sum(adjusted[index] for index in chosen) - 2 * sum(penalties)
+        return lower, chosen, degree
+
+    def tour_order(chosen: list[int]) -> list[int]:
+        neighbors: list[list[int]] = [[] for _ in incident]
+        for index in chosen:
+            a, b = edges[index]
+            neighbors[a].append(b)
+            neighbors[b].append(a)
+        order = [0]
+        previous = end
+        while order[-1] != end:
+            vertex = order[-1]
+            left, right = neighbors[vertex]
+            order.append(right if left == previous else left)
+            previous = vertex
+        return order
+
+    pending = [(frozenset({edge(0, end)}), frozenset(), (0,) * (end + 1))]
+    expanded = 0
+    while pending:
+        forced, excluded, penalties = pending.pop()
+        constraints = propagate(forced, excluded)
+        if constraints is None:
             continue
-        for direction in (-1, 1):
-            for shift in range(rotations):
-                mapping = {0: 0, path_end: path_end}
-                for ring in rings:
-                    mapping.update((index, ring[(direction * offset + shift) % len(ring)])
-                                   for offset, index in enumerate(ring))
-                transformed = tuple(mapping[index] for index in order)
-                walk = (*transformed, path_end, 0)
-                candidate = tuple(sorted(tuple(sorted((a, b))) for a, b in zip(walk, walk[1:])))
-                if candidate in seen:
-                    continue
-                seen.add(candidate)
-                time = ExactTime(0, tuple(squares[indices[edge]] for edge in candidate if path_end not in edge))
-                if best is None or time.compare(best[0]) < 0:
-                    best = time, transformed
-                chosen = set(candidate)
-                rows.append(np.array([int(edge in chosen) for edge in edges]))
-                lower.append(-np.inf)
-                upper.append(float(len(candidate) - 1))
+        if node_limit is not None and expanded == node_limit:
+            return None
+        expanded += 1
+        forced, excluded = constraints
+        strongest = minimum_tree(forced, excluded, penalties), penalties
+        for iteration in range(64 if expanded == 1 else 18):
+            result = strongest[0] if iteration == 0 else minimum_tree(forced, excluded, penalties)
+            if result is None or result[0] >= upper or not any(result[2]):
+                strongest = result, penalties
+                break
+            lower, _, degree = result
+            if lower > strongest[0][0]:
+                strongest = result, penalties
+            factor = 3 if iteration < 12 else 1
+            step = max(1, factor * (upper - lower) // (2 * sum(error**2 for error in degree)))
+            penalties = tuple(value + step * error for value, error in zip(penalties, degree))
+        result, penalties = strongest
+        if result is None or result[0] >= upper:
+            continue
+        _, chosen, degree = result
+        if not any(degree):
+            order = tour_order(chosen)
+            time = order_cost(order)
+            if time.compare(best_time) < 0:
+                best_order, best_time = order, time
+                upper = time.bounds(bits)[1]
+            # Estimates rounded down can leave close alternatives. A
+            # different tour must omit at least one edge of this tour.
+            omit = [index for index in chosen if index not in forced]
+        else:
+            vertex = max(range(end), key=degree.__getitem__)
+            optional = (incident[vertex] & set(chosen)) - forced
+            needed = 3 - len(incident[vertex] & forced)
+            omit = sorted(optional, key=costs.__getitem__, reverse=True)[:needed]
+        # Partition by the first omitted edge. In the degree case no
+        # valid tour can keep all these edges at this vertex.
+        for index in omit:
+            pending.append((forced, excluded | {index}, penalties))
+            forced = forced | {index}
+    return tuple(best_order[:-1])
