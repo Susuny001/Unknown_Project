@@ -2,7 +2,8 @@ import math
 import unittest
 
 from flatbread_q4_local import (
-    bearing_gap_interval, narrow_after_miss, optical_finish, optimize_bearing_transect, plan_bearing_finish,
+    BearingFinish, bearing_gap_interval, narrow_after_miss, optical_finish, optimize_bearing_transect,
+    plan_bearing_finish,
     shortest_optical_tour, smallest_bearing_disk, strip_optical_tour,
 )
 from flatbread_search import Search, Track
@@ -184,6 +185,13 @@ class BearingFinishTests(unittest.TestCase):
         self.assertIsNotNone(finish)
         simulator.robot.move(finish.point)
         self.assertEqual(simulator.robot.identify(4), (7.5, 31.))
+
+    def test_expected_bearing_order_can_go_to_the_more_reliable_side_first(self):
+        track = Track(polygon=[(-2., -2.), (2., -2.), (2., 2.), (-2., 2.)], positive=[(100., 0.)])
+        position, west, east = (-1., 0.), (-10., 0.), (10., 0.)
+        plan = BearingFinish((west, east), 15.8, 20.)
+        self.assertEqual(Search.expected_probe_order(track, position, plan, 16.5, False).sites, (east, west))
+        self.assertEqual(Search.expected_probe_order(track, position, plan, 16., False).sites, plan.sites)
 
 
 if __name__ == "__main__":
