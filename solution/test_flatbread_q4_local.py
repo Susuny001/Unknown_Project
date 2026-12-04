@@ -2,9 +2,11 @@ import math
 import unittest
 
 from flatbread_q4_local import (
-    bearing_gap_interval, optical_finish, optimize_bearing_transect, plan_bearing_finish, shortest_optical_tour,
-    smallest_bearing_disk, strip_optical_tour,
+    bearing_gap_interval, narrow_after_miss, optical_finish, optimize_bearing_transect, plan_bearing_finish,
+    shortest_optical_tour, smallest_bearing_disk, strip_optical_tour,
 )
+from flatbread_search import Search, Track
+from flatbread_simulator import Flatbread, Scenario, Simulator
 
 
 class OpticalFinishTests(unittest.TestCase):
@@ -152,6 +154,36 @@ class BearingFinishTests(unittest.TestCase):
             option = plan_bearing_finish(*inputs, transect_m=height)
             if option is not None:
                 self.assertGreaterEqual(option.worst_seconds, result.lower_seconds)
+
+    def test_a_directional_miss_can_exclude_the_shared_shadow_of_two_positive_stops(self):
+        polygon = [(-8., 10.), (8., 10.), (8., 100.), (-8., 100.)]
+        result = narrow_after_miss(polygon, (0., 20.), ((-4., 0.), (4., 0.)))
+        self.assertLess(max(y for _, y in result), 60.001)
+        self.assertIn((8., 10.), result)
+        self.assertIn((-8., 10.), result)
+
+    def test_one_positive_or_collinear_stops_do_not_exclude_a_backside_miss(self):
+        polygon = [(-8., 10.), (8., 10.), (8., 100.), (-8., 100.)]
+        self.assertEqual(narrow_after_miss(polygon, (0., 20.), ((-4., 0.),)), polygon)
+        self.assertEqual(narrow_after_miss(polygon, (0., 20.), ((0., 0.), (0., -50.))), polygon)
+
+    def test_observed_beacon_shadow_can_enable_one_guaranteed_optical_action(self):
+        polygon = [(-8., 10.), (8., 10.), (8., 50.), (-8., 50.)]
+        positive = [(-12., 0.), (12., 0.)]
+        missed = (0., 20.)
+        direction = math.degrees(math.atan2(-.65, 1.)) % 360.
+        simulator = Simulator(Scenario(4, 0, (Flatbread(4, (7.5, 31.), 1000., direction),)))
+        for position in positive:
+            simulator.robot.move(position)
+            self.assertEqual(simulator.robot.listen(4).kind, "bearing")
+        simulator.robot.move(missed)
+        self.assertEqual(simulator.robot.listen(4).kind, "absent")
+        self.assertIsNone(optical_finish(missed, polygon))
+        track = Track(polygon=polygon, positive=positive, negative=[missed])
+        finish = Search.guaranteed_contact(track, missed)
+        self.assertIsNotNone(finish)
+        simulator.robot.move(finish.point)
+        self.assertEqual(simulator.robot.identify(4), (7.5, 31.))
 
 
 if __name__ == "__main__":
