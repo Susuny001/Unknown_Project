@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from argparse import ArgumentParser
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -13,8 +14,8 @@ from flatbread_q4_certified import CertifiedDirectionalSearch
 from flatbread_q4_exact import (TIME_BITS, Action, ExactTime, channel_orders, exact_movement_squares,
                                plan_exact_coverage_route, plan_exact_route)
 from flatbread_q4_exact_model import _localized, geometric_center
-from flatbread_q4_probability import detection_mass_bounds
-from flatbread_simulator import Simulator, generate
+from flatbread_q4_probability import detection_mass_bounds, shorter_discovery_wait_after
+from flatbread_simulator import MAX_FLATBREADS, Simulator, generate
 from reproduce_confirmation import restore_observations
 from reproduce_north_sweep import EarlyNorthSweep
 
@@ -165,9 +166,22 @@ def main() -> None:
         stations = tuple(baseline["position"]), tuple(proof["route"][0][1])
         bounds = detection_mass_bounds(tuple(sorted(search.scouted)), stations, depth=7, range_slabs=32)
         probabilities = bounds.conditional()
+        _, squares = exact_movement_squares((game.robot.position(), *stations))
+        channels = tuple(sorted(search.unknown))
+        read_time = min(cost for _, _, cost in channel_orders(channels, game.robot.channel()))
+        finish = [tuple(Fraction(bound, 1 << TIME_BITS) for bound in ExactTime(read_time, (square,)).bounds())
+                  for square in squares[0][1:]]
+        known = len(search.tracks) + len(search.eaten)
+        counts = range(max(0, 10 - known), MAX_FLATBREADS - known + 1)
+        deadline = (None if probabilities is None else
+                    shorter_discovery_wait_after(finish[0][1], finish[1][0],
+                                                 probabilities[0][0], probabilities[1][1], counts))
         print(json.dumps({"positions": stations, "unheard": bounds.unheard, "new_hits": bounds.new_hits,
                           "conditional_probabilities": (None if probabilities is None else
-                                                        [[str(x), str(y)] for x, y in probabilities])},
+                                                        [[str(x), str(y)] for x, y in probabilities]),
+                          "first_sweep_seconds": [[str(x), str(y)] for x, y in finish],
+                          "possible_remaining_counts": list(counts),
+                          "shorter_discovery_wait_after_s": None if deadline is None else str(deadline)},
                          separators=(",", ":")))
         return
     decisions = []
