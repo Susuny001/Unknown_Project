@@ -29,6 +29,11 @@ def plan_single_bearing(start: Point, active_channel: int, region: JointBearingR
     other_pickups = tuple(site for site in pickups if site != target)
     options = tuple(sorted({(band.low, band.high, sum(by_point.get(point, 0) for point in band.stops))
                             for band in region.bands}, key=lambda band: (-band[1], band[0], band[2])))
+    assigned = 0
+    disjoint = True
+    for _, _, reads in options:
+        disjoint &= not (assigned & reads)
+        assigned |= reads
     depth = region.high - region.low
     checkpoints = tuple(region.low + index * depth / 4 for index in range(1, 5))
     checkpoint_reads = tuple((point, tuple({reads for low, high, reads in options if low <= point <= high}))
@@ -92,6 +97,22 @@ def plan_single_bearing(start: Point, active_channel: int, region: JointBearingR
         return travel + (service(mask.bit_count()) << TIME_BITS)
 
     @lru_cache(maxsize=8192)
+    def extensions(previous: Fraction | None, frontier: Fraction) -> tuple[tuple[Fraction, int], ...]:
+        return tuple((high, reads) for low, high, reads in options
+                     if low <= frontier < high and (previous is None or previous < low))
+
+    @lru_cache(maxsize=8192)
+    def additional_reads(previous: Fraction | None, frontier: Fraction) -> int | None:
+        if frontier == region.high:
+            return 0
+        costs = []
+        for high, reads in extensions(previous, frontier):
+            downstream = additional_reads(frontier, high)
+            if downstream is not None:
+                costs.append(downstream + (reads.bit_count() if disjoint else 0))
+        return min(costs, default=None)
+
+    @lru_cache(maxsize=8192)
     def remaining_bound(frontier: Fraction, selected: int) -> int:
         future = max((min(lower_bound(selected | probe) for probe in providers)
                       for point, providers in checkpoint_reads if frontier < point), default=0)
@@ -107,7 +128,11 @@ def plan_single_bearing(start: Point, active_channel: int, region: JointBearingR
     while pending:
         previous, frontier, selected = pending.pop()
         state = previous, frontier, selected
-        if state in seen or upper is not None and remaining_bound(frontier, selected) >= upper:
+        reads_due = additional_reads(previous, frontier)
+        if state in seen or reads_due is None:
+            continue
+        guaranteed_reads = (service(selected.bit_count() + reads_due) - service(selected.bit_count())) << TIME_BITS
+        if upper is not None and max(remaining_bound(frontier, selected), lower_bound(selected) + guaranteed_reads) >= upper:
             continue
         if state_limit is not None and expanded == state_limit:
             proved = False
@@ -144,8 +169,7 @@ def plan_single_bearing(start: Point, active_channel: int, region: JointBearingR
         # In a minimal cover the newest band cannot start before the
         # second-most-recent endpoint. Such a band would make the
         # most-recent band redundant.
-        next_bands = {(frontier, high, selected | reads) for low, high, reads in options
-                      if low <= frontier < high and (previous is None or previous < low)}
+        next_bands = {(frontier, high, selected | reads) for high, reads in extensions(previous, frontier)}
         pending.extend(sorted(next_bands, key=lambda step: (-step[1], remaining_bound(step[1], step[2])),
                               reverse=True))
     lower = best.bounds()[0] if proved and best is not None else remaining_bound(region.low, 0)

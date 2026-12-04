@@ -108,3 +108,5 @@
 新回放 16/16，关机用时 4499.37 秒，比本组原路线的 4777.80 秒少 278.43 秒。逐局平均为 281.211 秒/枚，仍超门槛。压缩包中的 `64124-southeast-resolved.json` 记录取食、重排和第一步的精确时间界。
 
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_mixed.py --southeast --state-limit 220000
+
+也试过让二测使用首读给出的接收半径下界。对同一可能位置，首读成功意味着接收半径至少等于到首测站的距离。新停点若靠得更近，就能扩展左右互补组的可用纵深。在动作 356 的同一观测上，更宽的左右停点减少了覆盖纵深所需的最少组数，不过每次跨侧的路程也增长。精确路线上仍选用原停点，逐动作和全局用时完全相同。保留按段数给出的读频下界，撤回更宽的候选位置。压缩包中的 `rejected-first-read-range.patch` 和 `64124-southeast-wider-range.json` 保留该试验。
