@@ -85,7 +85,7 @@ class SurveyArcs:
         self.origin_surveyed = (0., 0.) in surveyed
 
     @staticmethod
-    def intervals(point: Point) -> list[tuple[float, float]]:
+    def intervals(point: Point, rotation: float = 0.) -> list[tuple[float, float]]:
         x, y = point
         distance = math.hypot(x, y)
         if not distance:
@@ -94,7 +94,7 @@ class SurveyArcs:
                      for radius in (MIN_RECEPTION, ARENA_RADIUS))
         if cosine >= 1:
             return []
-        angle, spread = math.atan2(y, x) % math.tau, math.acos(cosine)
+        angle, spread = (math.atan2(y, x) - rotation) % math.tau, math.acos(cosine)
         left, right = angle - spread, angle + spread
         result = [(max(0., left), min(math.tau, right))]
         if left < 0.:
@@ -118,6 +118,19 @@ class SurveyArcs:
             if self.scanned | self.union(remaining) == self.full:
                 needed = remaining
         return [point for point in ring_stops if point in needed]
+
+
+def survey_gaps(stations: set[Point], rotation: float) -> list[tuple[float, float]]:
+    covered = sorted(interval for point in stations for interval in SurveyArcs.intervals(point, rotation))
+    gaps = []
+    end = 0.
+    for left, right in covered:
+        if left > end:
+            gaps.append((end, left))
+        end = max(end, right)
+    if end < math.tau:
+        gaps.append((end, math.tau))
+    return gaps
 
 
 def guaranteed_bearing_radius(track: Track, station: Point) -> float | None:
@@ -452,6 +465,44 @@ class JointOmniSearch(OmniSearch):
             tail.insert(min(range(len(costs)), key=costs.__getitem__), pickup)
         return tail
 
+    def survey_here(self, position: Point, surveys: list[Visit]) -> Iterable[list[Visit]]:
+        """Reuse the current stop if it can replace a proposed survey."""
+        remaining = {visit.point for visit in surveys}
+        if position in self.scouted or position in remaining or not SurveyArcs.intervals(position):
+            return
+        actual = self.scouted | {position}
+        for site in sorted(remaining, key=lambda point: (-math.dist(position, point), point)):
+            if field_covered(actual | (remaining - {site})):
+                remaining.remove(site)
+        here = Visit(position, survey=True)
+        if len(remaining) < len(surveys):
+            yield [here, *(visit for visit in surveys if visit.point in remaining)]
+            return
+        if len(remaining) < 2 or (0., 0.) not in actual:
+            return
+
+        # The real stop can replace a nearby proposed station if its neighbor
+        # moves to cover the remaining angular gap. Retain all other stations.
+        replaced = min(remaining, key=lambda point: (math.dist(position, point), point))
+        neighbors = sorted(remaining - {replaced}, key=lambda point: (math.dist(replaced, point), point))
+        rotation = math.atan2(position[1], position[0])
+        radius = 1280.
+        cosine = (radius**2 + ARENA_RADIUS**2 - MIN_RECEPTION**2) / (2 * radius * ARENA_RADIUS)
+        spread = math.acos(cosine) - 1e-5
+        for neighbor in neighbors[:2]:
+            fixed = actual | (remaining - {replaced, neighbor})
+            gaps = survey_gaps(fixed, rotation)
+            if not gaps:
+                continue
+            left, right = gaps[-1][1] - spread, gaps[0][0] + spread
+            if left <= right:
+                old_angle = (math.atan2(neighbor[1], neighbor[0]) - rotation) % math.tau
+                angle = rotation + min(max(left, old_angle), right)
+                moved = (radius * math.cos(angle), radius * math.sin(angle))
+                if field_covered(fixed | {moved}):
+                    yield [here, Visit(moved, survey=True),
+                           *(visit for visit in surveys if visit.point not in (replaced, neighbor))]
+
     def place_on_route(self, position: Point, route: list[Visit], surveys: list[Visit]) -> list[Visit]:
         """Move one proposed sweep toward the pickup route while preserving coverage."""
         for index, visit in enumerate(route):
@@ -602,6 +653,14 @@ class JointOmniSearch(OmniSearch):
             cost = self.travel(position, following) + 6 * len(self.unknown) * len(surveys)
             ranked.append((cost, following, surveys))
         shortlisted = sorted(ranked, key=lambda row: row[0])[:3]
+        if needs_survey:
+            reused_routes = []
+            for _, _, surveys in ranked:
+                for reused in self.survey_here(position, surveys):
+                    route = self.ordered(position, pickups + reused)
+                    cost = self.travel(position, route) + 6 * len(self.unknown) * len(reused)
+                    reused_routes.append((cost, route, reused))
+            shortlisted.extend(sorted(reused_routes, key=lambda row: row[0])[:3])
         # Limit continuous relocations while keeping the finite coverage fallback.
         if pickups and needs_survey and len(self.scouted) < 7:
             _, route, surveys = shortlisted[0]

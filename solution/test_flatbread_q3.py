@@ -83,6 +83,23 @@ class Question3Tests(unittest.TestCase):
         self.assertFalse(field_covered(stations))
         self.assertTrue(field_covered(stations | {(0., 0.)}))
 
+    def test_collection_stop_can_replace_a_survey_with_one_neighbor_shift(self):
+        origin = (0., 0.)
+        search = JointOmniSearch(Simulator(Scenario(3, 0, (Flatbread(1, origin, MIN_RECEPTION),))).robot)
+        search.scout(origin)
+        planned = set(ring(6, 1130.))
+        position = ring(6, 1130., math.radians(4))[0]
+        self.assertFalse(field_covered({origin, position} | (planned - {(1130., 0.)})))
+        candidates = list(search.survey_here(position, [Visit(point, survey=True) for point in sorted(planned)]))
+        self.assertEqual(len(candidates), 1)
+        stations = {visit.point for visit in candidates[0]}
+        self.assertEqual(len(stations), len(planned))
+        self.assertEqual(len(stations & planned), 4)
+        self.assertIn(position, stations)
+        self.assertTrue(field_covered({origin} | stations))
+        self.assertFalse(field_covered({origin} | (stations - {position})))
+        self.assertEqual(search.scouted, {origin})
+
     def test_one_station_certifies_second_bearings_for_two_channels(self):
         origin = (0., 0.)
         station = (700., 500.)
