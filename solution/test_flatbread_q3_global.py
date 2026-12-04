@@ -2,7 +2,9 @@ import math
 import unittest
 from itertools import permutations
 
-from flatbread_q3_global import StopSite, plan_fixed_sites, plan_one_survey, plan_one_survey_sites, uncovered_point
+from flatbread_q3_global import (
+    StopSite, plan_fixed_sites, plan_one_survey, plan_one_survey_sites, plan_two_surveys, uncovered_point,
+)
 from flatbread_search import ring
 from flatbread_simulator import MIN_RECEPTION
 
@@ -60,6 +62,20 @@ class GlobalSurveyTests(unittest.TestCase):
         self.assertEqual(plan.choices, (1, 0, 0))
         self.assertLessEqual(plan.upper_m - plan.lower_m, 1.)
         self.assertIsNone(uncovered_point(self.already_scanned | {plan.station}, MIN_RECEPTION))
+
+    def test_joint_search_closes_two_opposite_coverage_gaps(self):
+        stations = ring(6, 1130.)
+        scanned = {(0., 0.), *(stations[index] for index in (1, 2, 4, 5))}
+        plan = plan_two_surveys((0., 0.), [], [], scanned, (stations[0], stations[3]))
+        self.assertIsNotNone(plan)
+        self.assertEqual(set(plan.order), {0, 1})
+        self.assertLess(plan.upper_m, 3390.)
+        self.assertLessEqual(plan.upper_m - plan.lower_m, 1.)
+        self.assertIsNone(uncovered_point(scanned | set(plan.stations), MIN_RECEPTION))
+
+    def test_two_surveys_require_evidence_that_one_cannot_suffice(self):
+        self.assertIsNone(plan_two_surveys((0., 0.), [], [], self.already_scanned,
+                                          (self.remaining_station, (0., 0.))))
 
 
 if __name__ == "__main__":
