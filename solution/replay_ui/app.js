@@ -12,7 +12,7 @@ const state = { game: null, steps: [], route: [], time: 0, end: 0, span: 2140, p
 const labels = { move: "直线行走", switch: "切换频道", listen: "停车测向", identify: "近距识别", eat: "接触取食" };
 const reception = { absent: "无信号", strong: "近场过强", bearing: "取得示向度" };
 const theme = getComputedStyle(document.documentElement);
-const stationColors = ["--empty", "--first", "--second", "--repeat"].map((name) => theme.getPropertyValue(name).trim());
+const breadColors = ["--food", "--first", "--second", "--repeat", "--eaten"].map((name) => theme.getPropertyValue(name).trim());
 
 function formatTime(seconds) {
   const whole = Math.max(0, Math.floor(seconds));
@@ -103,13 +103,12 @@ function stateAt(time) {
       motion = [current[0] - step.from[0], current[1] - step.from[1]];
     } else if (step.action === "listen") {
       const key = current.join(",");
-      if (!visits.has(key)) visits.set(key, { point: current, stages: new Set() });
+      visits.set(key, current);
       if (step.result === "bearing" || step.result === "strong") {
-        if (!channelStations.has(step.channel)) channelStations.set(step.channel, new Map());
+        if (!channelStations.has(step.channel)) channelStations.set(step.channel, new Set());
         const stations = channelStations.get(step.channel);
-        if (!stations.has(key)) stations.set(key, Math.min(3, stations.size + 1));
-        const stage = stations.get(key);
-        visits.get(key).stages.add(stage);
+        stations.add(key);
+        const stage = Math.min(3, stations.size);
         signals.set(step.channel, { point: current, bearing: step.bearing_deg, stage });
       }
     } else if (step.action === "identify" && Array.isArray(step.result)) {
@@ -149,22 +148,34 @@ function draw(playback) {
     points.forEach(([x, y], i) => { if (i) ctx.lineTo(xp(x), yp(y)); else ctx.moveTo(xp(x), yp(y)); });
     ctx.strokeStyle = color; ctx.lineWidth = widthValue; ctx.stroke();
   };
-  const labelBoxes = [];
-  const channelLabel = (channel, x, y, color = "#2e4439") => {
-    ctx.font = "700 11px system-ui";
-    const text = String(channel);
-    const size = ctx.measureText(text).width;
-    const options = [[7, -6], [-size - 7, -6], [7, 13], [-size - 7, 13]];
-    const anchors = options.map(([dx, dy]) => [xp(x) + dx, yp(y) + dy]);
-    const [left, bottom] = anchors.find(([lx, by]) => labelBoxes.every(([a, b, w]) => (
-      lx + size + 2 < a || a + w + 2 < lx || by + 2 < b - 11 || b + 2 < by - 11
-    ))) ?? anchors[0];
-    labelBoxes.push([left, bottom, size]);
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = "#f8fcf8";
-    ctx.strokeText(text, left, bottom);
-    ctx.fillStyle = color;
-    ctx.fillText(text, left, bottom);
+  const markers = [[xp(playback.current[0]), yp(playback.current[1])]];
+  const breadMarker = (channel, x, y, kind, bearingOnly = false) => {
+    const px = xp(x);
+    const py = yp(y);
+    const color = breadColors[kind];
+    const shifts = [[0, 0], [18, 0], [-18, 0], [0, -18], [0, 18], [14, -14], [-14, 14], [-14, -14], [14, 14]];
+    const [dx, dy] = shifts.find(([a, b]) => markers.every(([mx, my]) => Math.hypot(px + a - mx, py + b - my) >= 17)) ?? shifts[0];
+    const [cx, cy] = [px + dx, py + dy];
+    markers.push([cx, cy]);
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.1;
+    if (dx || dy) {
+      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(cx, cy); ctx.stroke();
+      ctx.beginPath(); ctx.arc(px, py, 1.8, 0, 2 * Math.PI); ctx.fillStyle = color; ctx.fill();
+    }
+    ctx.beginPath(); ctx.arc(cx, cy, 8.3, 0, 2 * Math.PI);
+    ctx.fillStyle = bearingOnly ? "#fcfefa" : color;
+    ctx.fill();
+    if (bearingOnly) ctx.setLineDash([2, 2]);
+    else ctx.strokeStyle = "#fcfefa";
+    ctx.stroke();
+    ctx.font = "750 9.5px system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = bearingOnly ? color : kind ? "#ffffff" : "#302615";
+    ctx.fillText(String(channel), cx, cy + 0.25);
+    ctx.restore();
   };
   ctx.lineWidth = 1.4;
   circle(0, 0, 1800 * scale, "#e6f1e9", "#9cb8a6");
@@ -203,11 +214,12 @@ function draw(playback) {
   if (!state.robotView && $("show-route").checked) {
     ctx.setLineDash([4, 6]); line(state.route, "#60978391", 1.2); ctx.setLineDash([]);
   }
+  const pendingMarkers = [];
   if (state.robotView && showFood) {
     for (const [channel, signal] of playback.signals) {
       if (playback.located.has(channel)) continue;
       const [x, y] = signal.point;
-      const color = stationColors[signal.stage];
+      const color = breadColors[signal.stage];
       if (Number.isFinite(signal.bearing)) {
         const angle = signal.bearing * Math.PI / 180;
         const dx = Math.cos(angle);
@@ -217,38 +229,23 @@ function draw(playback) {
         ctx.setLineDash([5, 4]);
         line([[x, y], [x + reach * dx, y + reach * dy]], color, 1.1);
         ctx.setLineDash([]);
-        channelLabel(channel, x + reach * 0.56 * dx, y + reach * 0.56 * dy, color);
+        pendingMarkers.push([channel, x + reach * 0.56 * dx, y + reach * 0.56 * dy, signal.stage]);
       } else {
-        ctx.lineWidth = 1;
-        circle(x, y, 7, null, color);
-        channelLabel(channel, x, y, color);
+        pendingMarkers.push([channel, x, y, signal.stage]);
       }
     }
   }
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   line(playback.trace, "#227b61", 2.3);
-  for (const { point: [x, y], stages } of playback.visits.values()) {
-    const recorded = stages.size ? [...stages].sort() : [0];
-    ctx.lineWidth = 1.3;
-    circle(x, y, 4.4, "#f8fcf8", "#f8fcf8");
-    ctx.lineCap = "butt";
-    for (let i = 0; i < recorded.length; i++) {
-      const spread = 2 * Math.PI / recorded.length;
-      ctx.beginPath();
-      ctx.moveTo(xp(x), yp(y));
-      ctx.arc(xp(x), yp(y), 3.65, i * spread, (i + 1) * spread);
-      ctx.fillStyle = stationColors[recorded[i]];
-      ctx.fill();
-    }
-    ctx.lineCap = "round";
+  for (const [x, y] of playback.visits.values()) {
+    ctx.lineWidth = 1;
+    circle(x, y, 3, "#84998d", "#fcfefa");
   }
   for (const bread of breads) {
     const collected = playback.eaten.has(bread.channel);
     if (!collected && !showFood) continue;
     const [x, y] = bread.position;
-    ctx.lineWidth = 1.2;
-    circle(x, y, collected ? 4.5 : 5.4, collected ? "#2a8966" : "#efb55f", "#ffffff");
     if (!collected && bread.direction_deg !== null) {
       const theta = bread.direction_deg * Math.PI / 180;
       const tip = [x + 185 * Math.cos(theta), y + 185 * Math.sin(theta)];
@@ -256,7 +253,10 @@ function draw(playback) {
       line([[tip[0] - 56 * Math.cos(theta - 0.45), tip[1] - 56 * Math.sin(theta - 0.45)], tip,
         [tip[0] - 56 * Math.cos(theta + 0.45), tip[1] - 56 * Math.sin(theta + 0.45)]], "#9a5835", 1.6);
     }
-    channelLabel(bread.channel, x, y);
+    breadMarker(bread.channel, x, y, collected ? 4 : playback.signals.get(bread.channel)?.stage ?? 0);
+  }
+  for (const [channel, x, y, stage] of pendingMarkers) {
+    breadMarker(channel, x, y, stage, true);
   }
   const [rx, ry] = playback.current;
   ctx.lineWidth = 2;
