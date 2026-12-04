@@ -273,11 +273,28 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
                 by_signature[signature] = ending, order, duration
         return tuple(by_signature.values())
 
+    order_independent = not implications and all(
+        not action.requires and action.channels == actions[0].channels for action in actions)
+
+    @lru_cache(maxsize=32768)
+    def side(first: int, second: int, point: int) -> int:
+        x, y = coordinates[first]
+        a, b = coordinates[second]
+        u, v = coordinates[point]
+        determinant = (a - x) * (v - y) - (b - y) * (u - x)
+        return (determinant > 0) - (determinant < 0)
+
     def children(state: _State):
+        path = (0, *(locations[step.index] for step in state.route)) if order_independent else ()
         for index, action in enumerate(actions):
             if not action.covers & ~state.visited or action.requires & ~state.visited:
                 continue
             place = locations[index]
+            # A proper crossing can be shortened by reversing the middle
+            # segment when visits have no dependence on their order.
+            if any(side(a, b, state.place) * side(a, b, place) < 0 and
+                   side(state.place, place, a) * side(state.place, place, b) < 0 for a, b in zip(path, path[1:])):
+                continue
             visited = closure(state.visited | action.covers)
             for ending, order, duration in tuned_orders(action.channels, state.channel):
                 time = state.time.plus(action.service_seconds + duration, squares[state.place][place])
@@ -353,6 +370,26 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
                          *(a.requires.bit_length() for a in actions), *(r.covers.bit_length() for r in implications),
                          *(r.requires.bit_length() for r in implications)])
     witnesses: list[CoverageWitness] = []
+
+    def add_requirement(witness: CoverageWitness) -> None:
+        nonlocal goal, next_bit
+        witnesses.append(witness)
+        for index in by_point:
+            if witness.receives_at(actions[index].point):
+                actions[index] = replace(actions[index], covers=actions[index].covers | next_bit)
+        goal |= next_bit
+        next_bit <<= 1
+
+    by_point = tuple(sorted(sweeps))
+    possible_points = tuple(dict.fromkeys(candidates[index].point for index in by_point))
+    if len(possible_points) <= 32:
+        for omitted in possible_points:
+            if witness_limit is not None and len(witnesses) >= witness_limit:
+                break
+            remaining = (*surveyed, *(site for site in possible_points if site != omitted))
+            witness = uncovered_heading(remaining)
+            if witness is not None and witness not in witnesses:
+                add_requirement(witness)
     while True:
         active = [index for index, action in enumerate(actions) if action.covers]
         result = plan_exact_route(start, tuple(actions[index] for index in active), goal,
@@ -367,10 +404,4 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
             return ExactCoverageRoute(result, tuple(witnesses), True)
         if witness is None or witness_limit is not None and len(witnesses) >= witness_limit:
             return ExactCoverageRoute(replace(result, optimal=False), tuple(witnesses), False)
-        witnesses.append(witness)
-        for index in sweeps:
-            action = actions[index]
-            if witness.receives_at(action.point):
-                actions[index] = replace(action, covers=action.covers | next_bit)
-        goal |= next_bit
-        next_bit <<= 1
+        add_requirement(witness)
