@@ -5,12 +5,15 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, permutations
+
+import numpy as np
 
 from flatbread_route import precedence_route
 from flatbread_search import ERROR, Search, Track, covered_omni, dot, offset, ring, route_order
 from flatbread_simulator import (
-    ARENA_RADIUS, MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION, SPEED, STRONG_RADIUS, Point, Robot,
+    ARENA_RADIUS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION,
+    SPEED, STRONG_RADIUS, Point, Robot,
 )
 
 
@@ -222,15 +225,18 @@ class OmniSearch(Search):
                     and track.angular_span(station, center) >= 4 * ERROR):
                 self.observe(channel)
 
-    def opportunistic_scout(self, station: Point) -> None:
+    def should_scout_on_approach(self, station: Point) -> bool:
         found = len(self.tracks) + len(self.eaten)
         if found >= MAX_FLATBREADS or station in self.scouted:
-            return
+            return False
         unexplored = max(1e-8, float(self.cover.remaining.mean()))
         expected = self.cover.gain(station) / unexplored * self.cover.remaining_count(found)
+        return expected >= 3.0
+
+    def opportunistic_scout(self, station: Point) -> None:
         # A sweep of all unknown channels is expensive. Mandatory sweeps in
         # run() still close any coverage gaps when its expected yield is low.
-        if expected >= 3.0:
+        if self.should_scout_on_approach(station):
             self.scout(station)
 
     def local_station(self, track: Track, center: Point, radius: float) -> Point | None:
@@ -324,6 +330,47 @@ class JointOmniSearch(OmniSearch):
     def __init__(self, robot: Robot) -> None:
         super().__init__(robot, 3)
         self.planned_surveys: tuple[Point, ...] = ()
+
+    def contact_before_bearing(self, channel: int, track: Track, station: Point) -> list[Point] | None:
+        """Prefer a short, complete optical route when a bearing would cost more."""
+        current = self.robot.position()
+        sites = track.identify_sites(current)
+        if not 1 <= len(sites) <= 4 or self.should_scout_on_approach(station):
+            return None
+
+        x, y, weights = track.omnidirectional_samples(11, 48)
+        if not weights.any():
+            return None
+        positions = np.column_stack((x, y))
+        distances = np.linalg.norm(np.asarray(sites)[:, None, :] - positions[None, :, :], axis=2)
+        visible = distances <= IDENTIFY_RADIUS
+        if not visible.any(axis=0)[weights > 0].all():
+            return None
+
+        # This estimate gives the bearing route the exact target position as
+        # soon as it listens, favoring it when comparing close alternatives.
+        onward = float(np.average(np.linalg.norm(positions - station, axis=1), weights=weights))
+        bearing_time = ((math.dist(current, station) + onward) / SPEED
+                        + 5 + 3 + 2 + (channel != self.robot.channel()))
+        total_weight = weights.sum()
+
+        def optical_time(order: tuple[int, ...]) -> float:
+            pending = weights > 0
+            previous = current
+            elapsed = expected = 0.
+            for index in order:
+                site = sites[index]
+                elapsed += math.dist(previous, site) / SPEED + 3
+                detected = pending & visible[index]
+                expected += weights[detected] @ (elapsed + distances[index, detected] / SPEED + 2)
+                pending &= ~detected
+                previous = site
+            return float(expected / total_weight)
+
+        order = min(permutations(range(len(sites))), key=optical_time)
+        if optical_time(order) + 0.5 < bearing_time:
+            return [sites[index] for index in order]
+        return None
 
     @staticmethod
     def service(radius: float) -> float:

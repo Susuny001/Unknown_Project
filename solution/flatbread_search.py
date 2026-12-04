@@ -165,17 +165,20 @@ class Track:
 
     def omnidirectional_estimate(self, fallback: Point) -> Point:
         """Weight positions by the length of the compatible reception-radius interval."""
-        px, py = self.position_grid(7, 28)
+        px, py, weight = self.omnidirectional_samples(7, 28)
+        if not weight.any():
+            return fallback
+        return float(np.average(px, weights=weight)), float(np.average(py, weights=weight))
+
+    def omnidirectional_samples(self, columns: int, rows: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        px, py = self.position_grid(columns, rows)
         low = np.full_like(px, MIN_RECEPTION)
         high = np.full_like(px, MAX_RECEPTION)
         for x, y in self.positive:
             low = np.maximum(low, np.hypot(px - x, py - y))
         for x, y in self.negative:
             high = np.minimum(high, np.hypot(px - x, py - y))
-        weight = np.maximum(0, high - low)
-        if not weight.any():
-            return fallback
-        return float(np.average(px, weights=weight)), float(np.average(py, weights=weight))
+        return px, py, np.maximum(0, high - low)
 
     def directional_estimate(self, fallback: Point) -> Point:
         """Weight candidate positions using the same reception radius and heading at every stop."""
@@ -495,12 +498,16 @@ class Search:
                 if len(track.positive) > 1 or track.location()[1] <= 65:
                     break
         probed_on_way = False
+        contact_sites = None
         for _ in range(2):
             center, radius = track.location()
             if radius <= 29:
                 break
             station = self.local_station(track, center, radius)
             if station is None:
+                break
+            contact_sites = self.contact_before_bearing(channel, track, station)
+            if contact_sites is not None:
                 break
             if self.question == 4 and not probed_on_way and radius <= 60 and len(track.positive) >= 2:
                 probe = self.contact_on_segment(track.route_estimate(center, radius), station)
@@ -513,7 +520,7 @@ class Search:
             if station not in track.observed:
                 self.observe(channel)
 
-        sites = track.identify_sites(self.robot.position())
+        sites = track.identify_sites(self.robot.position()) if contact_sites is None else contact_sites
         if self.question == 4 and len(sites) > 14 and self.has_weak_bearing_baseline(track):
             checked: set[Point] = set()
             if len(sites) <= 40:
@@ -534,11 +541,14 @@ class Search:
             sites = [site for site in track.identify_sites(self.robot.position()) if site not in checked]
         while sites:
             position = self.robot.position()
-            site = min(sites, key=lambda point: math.dist(position, point))
+            site = min(sites, key=lambda point: math.dist(position, point)) if contact_sites is None else sites[0]
             sites.remove(site)
             if self.identify_and_eat(channel, site):
                 return
         raise ArithmeticError("optical sites must cover the tracked flatbread")
+
+    def contact_before_bearing(self, channel: int, track: Track, station: Point) -> list[Point] | None:
+        return None
 
     @staticmethod
     def has_weak_bearing_baseline(track: Track) -> bool:
