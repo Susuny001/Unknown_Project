@@ -11,8 +11,13 @@ from flatbread_q4_coverage import CoverageWitness
 from flatbread_q4_exact import Action, ExactCoverageRoute, Implication, plan_exact_coverage_route, plan_exact_route
 from flatbread_q4_single import plan_single_bearing
 from flatbread_search import Track
-from flatbread_simulator import Point
+from flatbread_simulator import IDENTIFY_RADIUS, Point
 from minimum_disk import minimum_disk
+
+
+# pi < 355/113 and cos(x) >= 1 - x*x/2 give a radius below
+# IDENTIFY_RADIUS * (2*cos(1 degree))**3 without rounding it upward.
+HANDOFF_RADIUS = Fraction(IDENTIFY_RADIUS) * (2 - Fraction(355, 113 * 180)**2)**3
 
 
 @dataclass(frozen=True)
@@ -68,11 +73,11 @@ def geometric_center(polygon: list[Point]) -> Point:
 
 def _localized(track: Track) -> bool:
     _, upper = track.location()
-    if upper < 159.999999:
+    if upper < float(HANDOFF_RADIUS) - 0.000001:
         return True
     # A certified circle may be smaller than the bounding rectangle.
     disk = minimum_disk(tuple(tuple(map(Fraction, point)) for point in track.polygon))
-    return disk is not None and disk[1] < 160**2
+    return disk is not None and disk[1] <= HANDOFF_RADIUS**2
 
 
 def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int, Track],
@@ -88,7 +93,7 @@ def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int,
         requires = 0
         if not _localized(track):
             first = track.first_station
-            region = None if first is None else bearing_bands(first, track.axis, track.polygon)
+            region = None if first is None else bearing_bands(first, track.axis, track.polygon, HANDOFF_RADIUS)
             if region is None:
                 raise ValueError(f"channel {channel} has no certified joint bearing region")
             if len(tracks) == 1 and region.low < region.high:

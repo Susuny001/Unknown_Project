@@ -2,12 +2,18 @@ import unittest
 
 from flatbread_q4_certified import CertifiedDirectionalSearch
 from flatbread_q4_exact import plan_exact_route
-from flatbread_q4_exact_model import build_exact_snapshot
+from flatbread_q4_exact_model import _localized, build_exact_snapshot
 from flatbread_search import Track, survey_anchors
 from flatbread_simulator import Flatbread, Scenario, Simulator
 
 
 class ExactSnapshotTests(unittest.TestCase):
+    def test_handoff_uses_the_proved_three_read_radius(self):
+        inside = Track(polygon=[(-159.92, -.01), (159.92, -.01), (159.92, .01), (-159.92, .01)])
+        outside = Track(polygon=[(-159.95, -.01), (159.95, -.01), (159.95, .01), (-159.95, .01)])
+        self.assertTrue(_localized(inside))
+        self.assertFalse(_localized(outside))
+
     def test_full_route_proves_coverage_and_joint_bearings_from_observations(self):
         position = (650., 10.)
         origin = (0., 0.)
