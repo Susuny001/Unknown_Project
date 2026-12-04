@@ -149,6 +149,9 @@
 
 从当前停点起，走到南侧并扫完未知频道需约 344.14 秒，东缘约 223.50 秒。已发现八枚，实际还剩两到八枚。逐个剩余枚数用概率界检查，观察窗口长于 385.13 秒时，南侧的首轮发现期望等待更短。这个界已计移动、读频和切频，原始分数在 `64127-discovery-window.json`。
 
+固定第一步在南侧 `(652,-249)` 补扫，按同一「未知频道都可能扫不到」的假设，从该站重新优化其余全部动作。最短名义用时为 5425.55 秒，比不限定首步的东缘解多 139.98 秒。其中 72 秒来自多扫一站，其余 67.98 秒来自移动。南侧解在首站测 4、9，之后经 `(128,-815)` 测 15、20。取食 15 须在这次二测之后进行，所以排程仍会回到首站取食。真实回放里，南侧遇到新信号后即重排，走的是另一条余程。南侧限制的精确路线存于 `64127-south-first-proof.json`。
+
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --choose-sweeps
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --detection-bounds
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --south-first-proof
