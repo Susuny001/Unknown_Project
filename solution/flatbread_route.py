@@ -71,6 +71,49 @@ def open_route_costs(distances: np.ndarray) -> np.ndarray:
     return costs
 
 
+def precedence_route(start: Point, points: list[Point], prerequisites: list[int]) -> list[int] | None:
+    """Return the shortest open order through fixed stops with prerequisite masks."""
+    count = len(points)
+    if len(prerequisites) != count or any(mask < 0 or mask >> count for mask in prerequisites):
+        raise ValueError("a prerequisite mask must refer only to the supplied stops")
+    if not points:
+        return []
+    distances = np.array([[math.dist(a, b) for b in points] for a in [*points, start]])
+    bits = 1 << np.arange(count)
+    costs = np.full((1 << count, count), np.inf)
+    previous_stop = np.full((1 << count, count), -1, dtype=np.int32)
+    for index, bit in enumerate(bits):
+        if not prerequisites[index]:
+            costs[bit, index] = distances[-1, index]
+
+    by_size = [[] for _ in range(count + 1)]
+    for mask in range(1, 1 << count):
+        by_size[mask.bit_count()].append(mask)
+    for masks in by_size[2:]:
+        all_subsets = np.array(masks)
+        for last, bit in enumerate(bits):
+            before = all_subsets ^ bit
+            allowed = ((all_subsets & bit) != 0) & ((before & prerequisites[last]) == prerequisites[last])
+            subsets = all_subsets[allowed]
+            choices = costs[before[allowed]] + distances[:-1, last]
+            if len(subsets):
+                previous = np.argmin(choices, axis=1)
+                costs[subsets, last] = choices[np.arange(len(subsets)), previous]
+                previous_stop[subsets, last] = previous
+
+    last = int(np.argmin(costs[-1]))
+    if math.isinf(costs[-1, last]):
+        return None
+    order = []
+    remaining = (1 << count) - 1
+    while remaining:
+        order.append(last)
+        old = int(previous_stop[remaining, last])
+        remaining ^= 1 << last
+        last = old
+    return list(reversed(order))
+
+
 def plan_confirmation_route(start: Point, stations: list[Point]) -> tuple[list[Point], bool]:
     """Minimize an open route over the given stations, using floor-millimetre edges.
 
