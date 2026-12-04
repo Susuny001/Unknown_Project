@@ -86,8 +86,9 @@ def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int,
             if region is None:
                 raise ValueError(f"channel {channel} has no certified joint bearing region")
             rule_set = _append_bearings(region, channel, track.observed, bit_indices, actions, waypoints)
-            parts, observed, band_rules = rule_set
+            parts, necessary_reads, observed, band_rules = rule_set
             requires |= parts
+            required |= necessary_reads
             completed |= observed
             rules.extend(band_rules)
         point = geometric_center(track.polygon)
@@ -109,28 +110,42 @@ def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int,
 
 
 def _append_bearings(region: JointBearingRegion, channel: int, observed: set[Point], bit_indices,
-                     actions: list[Action], waypoints: list[Waypoint]) -> tuple[int, int, list[Implication]]:
-    intervals = [(low, high, 1 << next(bit_indices)) for low, high in elementary_intervals(region)]
+                     actions: list[Action], waypoints: list[Waypoint]) -> tuple[int, int, int, list[Implication]]:
+    intervals = [(low, high, 1 << next(bit_indices), 1 << next(bit_indices), 1 << next(bit_indices))
+                 for low, high in elementary_intervals(region)]
     positions: dict[Point, int] = {}
+    read_effects: dict[Point, int] = {}
     rules = []
-    covered = completed = 0
+    covered = 0
     for band in region.bands:
+        included = [(whole, left, right) for low, high, whole, left, right in intervals
+                    if band.low <= low and band.high >= high]
+        if not included:
+            continue
         required = 0
-        for point in band.stops:
+        for side, point in enumerate(band.stops, 1):
             if point not in positions:
-                bit = 1 << next(bit_indices)
-                positions[point] = bit
-                if point in observed:
-                    completed |= bit
-                else:
-                    actions.append(Action(point, bit, channels=(channel,)))
-                    waypoints.append(Waypoint("bearing", point, channel))
+                positions[point] = 1 << next(bit_indices)
+                read_effects[point] = 0
             required |= positions[point]
-        effects = sum(bit for low, high, bit in intervals if band.low <= low and band.high >= high)
-        if effects:
-            rules.append(Implication(required, effects))
-            covered |= effects
-    goal = sum(bit for _, _, bit in intervals)
+            read_effects[point] |= sum(bits[side] for bits in included)
+        effects = sum(bits[0] for bits in included)
+        rules.append(Implication(required, effects))
+        covered |= effects
+    goal = sum(bit for _, _, bit, _, _ in intervals)
     if goal != covered:
         raise ValueError(f"channel {channel} has an interval without a certified probe pair")
-    return goal, completed, rules
+
+    # Finishing the interval needs both sides of one pair. The separate
+    # side bits expose necessary reads to the bound, while the actual
+    # prerequisite still demands that a matching pair was measured.
+    necessary_reads = sum(left | right for _, _, _, left, right in intervals)
+    completed = 0
+    for point, bit in positions.items():
+        progress = bit | read_effects[point]
+        if point in observed:
+            completed |= progress
+        else:
+            actions.append(Action(point, progress, channels=(channel,)))
+            waypoints.append(Waypoint("bearing", point, channel))
+    return goal, necessary_reads, completed, rules
