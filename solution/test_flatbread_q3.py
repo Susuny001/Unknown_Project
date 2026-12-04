@@ -3,7 +3,7 @@ import unittest
 from dataclasses import asdict
 from itertools import permutations
 
-from flatbread_q3 import OmniSearch, field_covered, guaranteed_bearing_radius, shared_second_bearings
+from flatbread_q3 import OmniSearch, RangeIntegratedCover, field_covered, guaranteed_bearing_radius, shared_second_bearings
 from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
 from flatbread_route import precedence_route
 from flatbread_search import Track, covered_omni, ring
@@ -11,6 +11,16 @@ from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Flatbread, Reading,
 
 
 class Question3Tests(unittest.TestCase):
+    def test_reception_radius_is_shared_by_negative_readings_at_different_stations(self):
+        cover = RangeIntegratedCover()
+        cover.x[0] = cover.y[0] = 0.
+        cover.add((1250., 0.))
+        self.assertAlmostEqual(cover.remaining[0], .50)
+        cover.add((0., 1100.))
+        self.assertAlmostEqual(cover.remaining[0], .20)
+        cover.add((-1450., 0.))
+        self.assertAlmostEqual(cover.remaining[0], .20)
+
     def test_joint_route_respects_only_required_precedence(self):
         start = (0., 0.)
         points = [(1., 0.), (3., 0.), (-2., 1.), (1., 2.), (-2., -1.)]
