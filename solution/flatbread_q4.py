@@ -109,14 +109,19 @@ class JointDirectionalSearch(Search):
     def _bearings(self, channel: int, track: Track, belief: BearingBelief, position: Point,
                   receivers: tuple[Point, ...], pickup: Point, neighbors: list[Point]) -> tuple[Trial, ...]:
         first = track.first_station
-        if first is None or belief.total <= 0. or self.stalled_trials.get(channel, 0) >= 2:
+        if first is None:
             return ()
+        stalled = belief.total <= 0. or self.stalled_trials.get(channel, 0) >= 2
+        sparse = len(self.tracks) <= 2 and self.forecast.remaining(self.forecast.actual) <= 0.20
+        fallback_seconds = 24. + min(120., belief.radius / 7.)
+        safe = self._safe_bearing(channel, track, belief, position, fallback_seconds) if sparse or stalled else None
+        if stalled:
+            return () if safe is None else (safe,)
         along = dot((pickup[0] - first[0], pickup[1] - first[1]), track.axis)
         candidates = [position, *receivers, *neighbors]
         alternate_from_miss = self.pending_sides.get(channel)
         if alternate_from_miss is not None:
             candidates.append(alternate_from_miss)
-        sparse = len(self.tracks) <= 2 and self.forecast.remaining(self.forecast.actual) <= 0.20
         if sparse:
             for fraction in (0.22, 0.42):
                 center = offset(first, track.axis, along * fraction)
@@ -144,7 +149,6 @@ class JointDirectionalSearch(Search):
             scored.append((merit, probability, reduction, site))
         scored.sort(key=lambda row: -row[0])
         trials = []
-        fallback_seconds = 24. + min(120., belief.radius / 7.)
         options = scored[:5]
         if sparse and scored:
             nearest = min(scored, key=lambda row: math.dist(position, row[3].point))
@@ -164,37 +168,40 @@ class JointDirectionalSearch(Search):
                     if cost < followup:
                         joint, alternate, followup = union, other.point, cost
             trials.append(Trial(channel, site.point, probability, joint, reduction, followup, alternate))
-        if sparse:
-            safe = self._safe_bearing(channel, track, belief, position, fallback_seconds)
-            if safe is not None:
-                # Retain one candidate per channel and position. Where the
-                # site coincides, keep the better-ranked continuation.
-                trials = [trial for trial in trials if trial.point != safe.point or
-                          trial.followup_seconds < safe.followup_seconds]
-                if all(trial.point != safe.point for trial in trials):
-                    trials.append(safe)
+        if safe is not None:
+            # Retain one candidate per channel and position. Where the
+            # site coincides, keep the better-ranked continuation.
+            trials = [trial for trial in trials if trial.point != safe.point or
+                      trial.followup_seconds < safe.followup_seconds]
+            if all(trial.point != safe.point for trial in trials):
+                trials.append(safe)
         return tuple(trials)
 
     def _safe_bearing(self, channel: int, track: Track, belief: BearingBelief, position: Point,
                       fallback_seconds: float) -> Trial | None:
         target = max(LOCALIZED_RADIUS - 1e-5, 0.60 * belief.radius)
-        plan = plan_bearing_finish(position, track.polygon, track.positive, track.axis, target)
-        if plan is None or any(point in track.positive for point in plan.sites):
-            return None
-        pending = tuple(point for point in plan.sites if point not in track.observed)
-        if not pending:
-            return None
-        first = belief.site(pending[0])
-        second = belief.site(pending[1]) if len(pending) == 2 else None
-        probability = belief.good_union(first)
-        union = belief.good_union(first, second)
-        reduction = math.log(belief.radius / max(target, LOCALIZED_RADIUS))
-        remaining_fraction = max(0., target - LOCALIZED_RADIUS) / max(1., belief.radius - LOCALIZED_RADIUS)
-        followup = (1 - union) * fallback_seconds * min(1., remaining_fraction)
-        if second is not None:
-            followup += belief.expected_switch(first, second)
-        return Trial(channel, first.point, probability, union, reduction, followup,
-                     None if second is None else second.point, plan)
+        candidates = (self.bearing_cuts.get(channel),
+                      plan_bearing_finish(position, track.polygon, track.positive, track.axis, target))
+        trials = []
+        for plan in candidates:
+            if plan is None or plan.radius_m >= belief.radius or any(point in track.positive for point in plan.sites):
+                continue
+            pending = tuple(point for point in plan.sites if point not in track.observed)
+            if not pending:
+                continue
+            first = belief.site(pending[0])
+            second = belief.site(pending[1]) if len(pending) == 2 else None
+            probability = belief.good_union(first)
+            union = belief.good_union(first, second)
+            reduction = math.log(belief.radius / max(plan.radius_m, LOCALIZED_RADIUS))
+            remaining = max(0., plan.radius_m - LOCALIZED_RADIUS) / max(1., belief.radius - LOCALIZED_RADIUS)
+            followup = (1 - union) * fallback_seconds * min(1., remaining)
+            if second is not None:
+                followup += belief.expected_switch(first, second)
+            trials.append(Trial(channel, first.point, probability, union, reduction, followup,
+                                None if second is None else second.point, plan))
+        return min(trials, key=lambda trial: math.dist(position, trial.point) / SPEED + trial.followup_seconds,
+                   default=None)
 
     def _apply_negative_cut(self, channel: int, track: Track) -> None:
         certificate = self.bearing_cuts.get(channel)
