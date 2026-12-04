@@ -1,5 +1,6 @@
 """Create one replay with the shared simulator and search policy."""
 
+import math
 from dataclasses import asdict
 from datetime import datetime, timezone
 from time import perf_counter
@@ -18,6 +19,14 @@ from flatbread_simulator import (
     Simulator,
     generate,
 )
+
+# The editor clamps a dragged marker to the 1800 m boundary.  Multiplication
+# and hypot round differently in the browser and in Python, so a point that
+# looks exactly on the edge can arrive a little outside.  Accept that
+# rounding (and a hand-entered metre of slack), then move the point a
+# micrometre inward before the simulator's strict check.
+EDGE_SLACK = 1.0
+EDGE_INSET = 1e-6
 
 
 def scenario_from_dict(data: dict) -> Scenario:
@@ -54,9 +63,16 @@ def scenario_from_dict(data: dict) -> Scenario:
             raise ValueError("烧饼字段不完整或不是数字") from None
         if channel not in CHANNELS:
             raise ValueError("频道必须是 1–20 的整数")
-        if not (-ARENA_RADIUS <= x <= ARENA_RADIUS and -ARENA_RADIUS <= y <= ARENA_RADIUS):
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise ValueError("烧饼坐标必须是有限数字")
+        distance = math.hypot(x, y)
+        if distance > ARENA_RADIUS + EDGE_SLACK:
             raise ValueError("烧饼位置超出场地")
-        if (x * x + y * y) ** 0.5 > ARENA_RADIUS:
+        limit = ARENA_RADIUS - EDGE_INSET
+        if distance > limit or abs(x) > limit or abs(y) > limit:
+            scale = limit / max(distance, abs(x), abs(y))
+            x, y = x * scale, y * scale
+        if not (-ARENA_RADIUS <= x <= ARENA_RADIUS and -ARENA_RADIUS <= y <= ARENA_RADIUS):
             raise ValueError("烧饼位置超出场地")
         if not MIN_RECEPTION <= radius <= MAX_RECEPTION:
             raise ValueError("接收半径必须在 1000–1500 米")

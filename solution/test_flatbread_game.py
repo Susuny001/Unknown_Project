@@ -1,3 +1,4 @@
+import math
 import unittest
 
 from flatbread_game import play_custom, scenario_from_dict
@@ -29,13 +30,30 @@ class ScenarioFromDictTests(unittest.TestCase):
         duplicate = sample()
         duplicate["flatbreads"][1]["channel"] = 5
         outside = sample()
-        outside["flatbreads"][0]["position"] = [1801.0, 0.0]
+        outside["flatbreads"][0]["position"] = [1802.0, 0.0]
         directional_q3 = sample(3)
         directional_q3["flatbreads"][0]["direction_deg"] = 0.0
         for data in (duplicate, outside, directional_q3, {"question": 3, "flatbreads": []}):
             with self.subTest(data=data):
                 with self.assertRaises(ValueError):
                     scenario_from_dict(data)
+
+    def test_accepts_edge_points_and_browser_rounding(self):
+        edge = math.nextafter(1800.0, math.inf)
+        data = {"question": 3, "seed": 11, "flatbreads": [
+            {"channel": 1, "position": [edge, 0.0], "reception_radius": 1200.0},
+            {"channel": 2, "position": [0.0, 1800.0], "reception_radius": 1200.0},
+            {"channel": 3, "position": [-1800.0, 0.0], "reception_radius": 1200.0},
+            {"channel": 4, "position": [0.0, -1800.0], "reception_radius": 1200.0},
+            {"channel": 5, "position": [1272.7921038313202, 1272.7921038313202],
+             "reception_radius": 1200.0},
+        ]}
+        scenario = scenario_from_dict(data)
+        for bread in scenario.flatbreads:
+            self.assertLessEqual(math.hypot(*bread.position), 1800.0)
+        game = play_custom(data)
+        self.assertTrue(game["result"]["complete"])
+        self.assertEqual(game["result"]["eaten"], 5)
 
     def test_play_custom_marks_the_map_and_finishes(self):
         game = play_custom({"question": 3, "seed": 3, "flatbreads": [
