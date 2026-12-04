@@ -1,7 +1,9 @@
 import math
 import unittest
 
-from flatbread_q4_local import bearing_gap_interval, optical_finish, plan_bearing_finish, smallest_bearing_disk
+from flatbread_q4_local import (
+    bearing_gap_interval, optical_finish, optimize_bearing_transect, plan_bearing_finish, smallest_bearing_disk,
+)
 
 
 class OpticalFinishTests(unittest.TestCase):
@@ -77,6 +79,18 @@ class BearingFinishTests(unittest.TestCase):
         smallest = math.hypot(8., 40.) / 2
         self.assertGreaterEqual(plan.radius_m, smallest)
         self.assertLessEqual(plan.radius_m - smallest, .01)
+
+    def test_continuous_cut_has_a_global_bound_and_can_beat_the_midpoint(self):
+        inputs = ((0., 40.), self.polygon, ((0., 0.),), (0., 1.), 25.)
+        fixed = plan_bearing_finish(*inputs)
+        result = optimize_bearing_transect(*inputs)
+        self.assertIsNotNone(result)
+        self.assertLessEqual(result.plan.worst_seconds - result.lower_seconds, .05)
+        self.assertLess(result.plan.worst_seconds, fixed.worst_seconds - 3.)
+        for height in range(40, 121):
+            option = plan_bearing_finish(*inputs, transect_m=height)
+            if option is not None:
+                self.assertGreaterEqual(option.worst_seconds, result.lower_seconds)
 
 
 if __name__ == "__main__":
