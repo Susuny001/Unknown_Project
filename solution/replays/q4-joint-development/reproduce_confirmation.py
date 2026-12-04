@@ -11,17 +11,11 @@ from zipfile import ZipFile
 from flatbread_q4 import JointDirectionalSearch
 from flatbread_q4_coverage import certifies_arena_exact
 from flatbread_search import Track, survey_anchors
-from flatbread_simulator import CHANNELS, Reading, Simulator, generate
+from flatbread_simulator import Reading, Simulator, generate
 
 
-def main() -> None:
-    archive = Path(__file__).with_name("deadline-replays.zip")
-    with ZipFile(archive) as replays:
-        old = json.loads(replays.read("conditional-late/64120-late.json"))["result"]
-    prefix = old["actions"][:351]
-    simulation = Simulator(generate(4, 64120), log=True)
+def restore_observations(simulation, search, prefix):
     robot = simulation.robot
-    search = JointDirectionalSearch(robot)
     heard = defaultdict(set)
     first_readings = {}
     for action in prefix:
@@ -30,7 +24,7 @@ def main() -> None:
         if kind == "move":
             robot.move(location)
         elif kind == "listen":
-            robot.listen(channel)
+            search.observe(channel)
             heard[location].add(channel)
             if action["result"] != "absent" and location == (0., 0.) and channel not in first_readings:
                 track = Track()
@@ -40,18 +34,26 @@ def main() -> None:
             robot.identify(channel)
         elif kind == "eat" and robot.eat(channel):
             search.eaten.add(channel)
+            del search.tracks[channel]
     if json.loads(json.dumps(simulation.result()["actions"])) != prefix:
         raise ArithmeticError("the original simulator actions changed")
-
-    detected = {action["channel"] for action in prefix
-                if action["action"] == "listen" and action["result"] != "absent"}
-    if detected != search.eaten:
-        raise ArithmeticError("there should be no pending pickup at the checkpoint")
-    search.unknown = set(CHANNELS) - detected
     search.scouted = {point for point, channels in heard.items() if search.unknown <= channels}
     first = min(first_readings.values(), key=lambda track: sum(value**2 for value in track.location()[0]))
     x, y = first.location()[0]
-    plan = search._confirmation_route(survey_anchors(4, atan2(y, x)))
+    return survey_anchors(4, atan2(y, x))
+
+
+def main() -> None:
+    archive = Path(__file__).with_name("deadline-replays.zip")
+    with ZipFile(archive) as replays:
+        old = json.loads(replays.read("conditional-late/64120-late.json"))["result"]
+    prefix = old["actions"][:351]
+    simulation = Simulator(generate(4, 64120), log=True)
+    search = JointDirectionalSearch(simulation.robot)
+    anchors = restore_observations(simulation, search, prefix)
+    if search.tracks:
+        raise ArithmeticError("there should be no pending pickup at the checkpoint")
+    plan = search._confirmation_route(anchors)
     if plan is None:
         raise ArithmeticError("no certified confirmation route")
     for step in plan:
