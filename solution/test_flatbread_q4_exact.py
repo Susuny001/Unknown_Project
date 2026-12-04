@@ -1,0 +1,40 @@
+import unittest
+from fractions import Fraction
+
+from flatbread_q4_exact import Action, ExactTime, plan_exact_route
+
+
+class ExactRouteTests(unittest.TestCase):
+    def test_compare_equal_radicals_and_distinguish_close_times(self):
+        self.assertEqual(ExactTime(0, (Fraction(18),)).compare(ExactTime(0, (Fraction(2), Fraction(8)))), 0)
+        slower = ExactTime(0, (Fraction(25, 9) + Fraction(1, 10**100),))
+        faster = ExactTime(1, (Fraction(4, 9),))
+        self.assertGreater(slower.compare(faster), 0)
+        self.assertLess(faster.compare(slower), 0)
+
+    def test_choose_sweep_site_and_legal_open_order_together(self):
+        actions = (
+            Action((20., 0.), 1, channels=(5, 6)),
+            Action((0., 15.), 1, channels=(5, 6)),
+            Action((18., 0.), 2, channels=(6, 7)),
+            Action((17., 0.), 4, requires=2, service_seconds=5),
+        )
+        proof = plan_exact_route((0., 0.), actions, 7)
+        self.assertTrue(proof.optimal)
+        self.assertEqual(tuple(action.index for action in proof.actions), (2, 3, 0))
+        self.assertEqual(proof.actions[0].channels, (7, 6))
+        self.assertEqual(proof.actions[2].channels, (6, 5))
+        expected = ExactTime(32, (Fraction(4, 25),))
+        self.assertEqual(proof.time.compare(expected), 0)
+
+    def test_limited_search_distinguishes_incomplete_and_impossible_routes(self):
+        actions = (
+            Action((20., 0.), 1, channels=(5, 6)),
+            Action((0., 15.), 2, requires=1, service_seconds=5),
+        )
+        attempt = plan_exact_route((0., 0.), actions, 3, state_limit=1)
+        self.assertFalse(attempt.optimal)
+        self.assertIsNotNone(attempt.lower_units)
+        impossible = plan_exact_route((0., 0.), actions, 7)
+        self.assertTrue(impossible.optimal)
+        self.assertIsNone(impossible.time)
