@@ -1,0 +1,120 @@
+"""Prove the joint bearing and visit order for a single remaining channel."""
+
+from __future__ import annotations
+
+from fractions import Fraction
+from functools import lru_cache
+
+from flatbread_q4_bands import JointBearingRegion
+from flatbread_q4_exact import TIME_BITS, Action, ExactRoute, ExactTime, ScheduledAction, root_bounds
+from flatbread_q4_path import mandatory_open_path
+from flatbread_simulator import SPEED, Point
+
+
+def plan_single_bearing(start: Point, active_channel: int, region: JointBearingRegion,
+                        actions: tuple[Action, ...], state_limit: int | None) -> ExactRoute:
+    """Select interval-covering probe pairs and order all their distinct reads.
+
+    The input consists of one channel's unused probe sites and its final
+    pickup. A route that completes localization contains a chain of fully
+    measured bands from the near end of the bearing polygon to the far
+    end. Any reads outside such a chain can be omitted without increasing
+    the cost of a route that reads just this channel.
+    """
+    pickup = actions[-1]
+    channel = actions[0].channels[0] if len(actions) > 1 else active_channel
+    by_point = {action.point: 1 << index for index, action in enumerate(actions[:-1])}
+    options = tuple(sorted({(band.low, band.high, sum(by_point.get(point, 0) for point in band.stops))
+                            for band in region.bands}, key=lambda band: (-band[1], band[0], band[2])))
+    depth = region.high - region.low
+    checkpoints = tuple(region.low + index * depth / 4 for index in range(1, 5))
+    checkpoint_reads = tuple((point, tuple({reads for low, high, reads in options if low <= point <= high}))
+                             for point in checkpoints)
+    points = (start, *(action.point for action in actions))
+    coordinates = tuple(tuple(map(Fraction, point)) for point in points)
+    speed_squared = Fraction(SPEED)**2
+    squares = tuple(tuple(sum((x - y)**2 for x, y in zip(a, b)) / speed_squared for b in coordinates)
+                    for a in coordinates)
+    distances = tuple(tuple(root_bounds(square, TIME_BITS)[0] for square in row) for row in squares)
+
+    def indices(mask: int) -> tuple[int, ...]:
+        result = []
+        while mask:
+            bit = mask & -mask
+            result.append(bit.bit_length())
+            mask ^= bit
+        return tuple(result)
+
+    def service(reads: int) -> int:
+        return pickup.service_seconds + 5 * reads + (reads > 0 and channel != active_channel)
+
+    @lru_cache(maxsize=8192)
+    def lower_bound(mask: int) -> int:
+        sites = (*indices(mask), len(points) - 1)
+        connections = {site: distances[0][site] for site in sites}
+        tree = 0
+        while connections:
+            near = min(connections, key=connections.__getitem__)
+            tree += connections.pop(near)
+            for site in connections:
+                connections[site] = min(connections[site], distances[near][site])
+        all_sites = (0, *sites)
+        incident = 0
+        for offset, site in enumerate(all_sites):
+            degree = 1 if offset in (0, len(all_sites) - 1) else 2
+            legs = sorted(distances[site][other] for other in all_sites if other != site)
+            incident += sum(legs[:degree])
+        return max(tree, incident // 2) + (service(mask.bit_count()) << TIME_BITS)
+
+    @lru_cache(maxsize=8192)
+    def remaining_bound(frontier: Fraction, selected: int) -> int:
+        future = max((min(lower_bound(selected | probe) for probe in providers)
+                      for point, providers in checkpoint_reads if frontier < point), default=0)
+        return max(lower_bound(selected), future)
+
+    pending = [(None, region.low, 0)]
+    seen = set()
+    finished = set()
+    upper = None
+    best = None
+    schedule = ()
+    expanded = 0
+    proved = True
+    while pending:
+        previous, frontier, selected = pending.pop()
+        state = previous, frontier, selected
+        if state in seen or upper is not None and remaining_bound(frontier, selected) >= upper:
+            continue
+        if state_limit is not None and expanded == state_limit:
+            proved = False
+            break
+        seen.add(state)
+        expanded += 1
+        if frontier == region.high:
+            if selected in finished:
+                continue
+            finished.add(selected)
+            sites = (0, *indices(selected), len(points) - 1)
+            remaining = None if state_limit is None else state_limit - expanded
+            tour = mandatory_open_path(tuple(points[index] for index in sites), remaining, last_index=len(sites)-1)
+            expanded += tour.expanded
+            order = tuple(sites[index] for index in tour.order)
+            time = ExactTime(service(selected.bit_count()), tuple(squares[a][b] for a, b in zip(order, order[1:])))
+            if best is None or time.compare(best) < 0:
+                schedule = (*[ScheduledAction(site - 1, (channel,)) for site in order[1:-1]],
+                            ScheduledAction(len(actions) - 1, ()))
+                best = time
+                upper = time.bounds()[1]
+            if not tour.proved:
+                proved = False
+                break
+            continue
+        # In a minimal cover the newest band cannot start before the
+        # second-most-recent endpoint. Such a band would make the
+        # most-recent band redundant.
+        next_bands = {(frontier, high, selected | reads) for low, high, reads in options
+                      if low <= frontier < high and (previous is None or previous < low)}
+        pending.extend(sorted(next_bands, key=lambda step: (-step[1], remaining_bound(step[1], step[2])),
+                              reverse=True))
+    lower = best.bounds()[0] if proved and best is not None else remaining_bound(region.low, 0)
+    return ExactRoute(schedule, best, proved, lower, expanded)

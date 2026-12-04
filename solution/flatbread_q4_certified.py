@@ -35,15 +35,16 @@ class CertifiedDirectionalSearch(Search):
     def refine_at_contact(self, station: Point) -> None:
         return
 
-    def run(self) -> None:
-        anchors = survey_anchors(4, 0.)
+    def run(self, survey_options: tuple[Point, ...] | None = None) -> None:
+        if survey_options is None:
+            survey_options = ((0., 0.), *survey_anchors(4, 0.))
         witnesses: tuple[CoverageWitness, ...] = ()
         while True:
             found = len(self.eaten) + len(self.tracks)
             need_sweep = found < MAX_FLATBREADS
             snapshot = build_exact_snapshot(
                 self.robot.position(), self.robot.channel(), self.tracks, tuple(sorted(self.unknown)),
-                self.scouted, ((0., 0.), *anchors), require_survey=need_sweep,
+                self.scouted, survey_options, require_survey=need_sweep,
             )
             result = snapshot.solve(state_limit=self.state_limit, witness_limit=self.witness_limit,
                                     prior_witnesses=witnesses)

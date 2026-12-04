@@ -1,6 +1,7 @@
 import unittest
 
 from flatbread_q4_certified import CertifiedDirectionalSearch
+from flatbread_q4_exact import plan_exact_route
 from flatbread_q4_exact_model import build_exact_snapshot
 from flatbread_search import Track, survey_anchors
 from flatbread_simulator import Flatbread, Scenario, Simulator
@@ -45,3 +46,15 @@ class ExactSnapshotTests(unittest.TestCase):
         self.assertEqual(len(identifications), 16)
         for decision, action in zip(certificates[:-1], identifications):
             self.assertEqual(action["position_m"], decision["pickup_through_next"]["identification_position"])
+
+    def test_final_channel_band_chain_matches_the_general_route_proof(self):
+        origin, position = (0., 0.), (650., 10.)
+        track = Track(polygon=[(600., -15.), (950., -15.), (950., 15.), (600., 15.)],
+                      first_station=origin, axis=(1., 0.), positive=[origin], observed={origin})
+        snapshot = build_exact_snapshot(position, 1, {5: track}, (), {origin}, (), require_survey=False)
+        specialized = snapshot.solve().route
+        general = plan_exact_route(position, snapshot.actions, snapshot.required, current_channel=1,
+                                   implications=snapshot.implications, completed=snapshot.completed)
+        self.assertTrue(specialized.optimal)
+        self.assertEqual(specialized.time.compare(general.time), 0)
+        self.assertEqual(snapshot.waypoints[specialized.actions[-1].index].kind, "pickup")
