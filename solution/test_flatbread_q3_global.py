@@ -2,7 +2,7 @@ import math
 import unittest
 from itertools import permutations
 
-from flatbread_q3_global import plan_one_survey, uncovered_point
+from flatbread_q3_global import StopSite, plan_fixed_sites, plan_one_survey, plan_one_survey_sites, uncovered_point
 from flatbread_search import ring
 from flatbread_simulator import MIN_RECEPTION
 
@@ -40,6 +40,26 @@ class GlobalSurveyTests(unittest.TestCase):
 
     def test_infeasible_incumbent_is_not_returned_as_a_certificate(self):
         self.assertIsNone(plan_one_survey((0., 0.), [], [0], self.already_scanned, (0., 0.)))
+
+    def test_joint_order_chooses_a_farther_bearing_site_that_lies_on_the_route(self):
+        tasks = [[StopSite((75., 20.), 6.), StopSite((180., 0.), 6.)],
+                 [StopSite((200., 0.), 5.)], [StopSite((60., 0.), 5.)]]
+        plan = plan_fixed_sites((0., 0.), tasks, [0, 1, 0])
+        self.assertIsNotNone(plan)
+        seconds, order = plan
+        self.assertEqual(order, ((2, 0), (0, 1), (1, 0)))
+        self.assertAlmostEqual(seconds, 56.)
+
+    def test_selects_bearing_site_jointly_with_a_continuous_survey(self):
+        tasks = [[(700., 200.), (1000., 0.)], [(1450., 0.)]]
+        plan = plan_one_survey_sites(
+            (0., 0.), tasks, [0, 1, 0], self.already_scanned, self.remaining_station,
+        )
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan.order, (0, 2, 1))
+        self.assertEqual(plan.choices, (1, 0, 0))
+        self.assertLessEqual(plan.upper_m - plan.lower_m, 1.)
+        self.assertIsNone(uncovered_point(self.already_scanned | {plan.station}, MIN_RECEPTION))
 
 
 if __name__ == "__main__":

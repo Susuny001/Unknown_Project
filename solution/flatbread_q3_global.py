@@ -5,13 +5,16 @@ from __future__ import annotations
 import heapq
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import combinations, count, permutations
 
-from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Point
+from flatbread_route import precedence_route
+from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, SPEED, Point
 
 EPS = 1e-7
 Box = tuple[float, float, float, float]
-RouteGaps = dict[tuple[Point, Point | None], tuple[float, tuple[int, ...]]]
+PickedSites = tuple[tuple[int, int], ...]
+RouteGaps = dict[tuple[Point, Point | None], tuple[float, PickedSites]]
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,62 @@ class SurveyRoute:
     lower_m: float
     upper_m: float
     fixed_only_m: float
+    choices: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class StopSite:
+    point: Point
+    seconds: float = 0.
+
+
+def plan_fixed_sites(start: Point, tasks: list[list[StopSite]],
+                     prerequisites: list[int]) -> tuple[float, tuple[tuple[int, int], ...]] | None:
+    """Jointly choose one site per task and the globally cheapest legal order."""
+    size = len(tasks)
+    if not tasks:
+        return 0., ()
+    if len(prerequisites) != size or any(mask < 0 or mask >> size for mask in prerequisites):
+        raise ValueError("each prerequisite mask must refer to the supplied tasks")
+    if any(not sites for sites in tasks):
+        return None
+    if all(len(sites) == 1 for sites in tasks):
+        order = precedence_route(start, [sites[0].point for sites in tasks], prerequisites)
+        if order is None:
+            return None
+        route = [tasks[index][0] for index in order]
+        points = [start, *(site.point for site in route)]
+        length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+        return length / SPEED + sum(site.seconds for site in route), tuple((index, 0) for index in order)
+
+    full = (1 << size) - 1
+    sites = [site for task in tasks for site in task]
+    options = []
+    first = 0
+    for task in tasks:
+        options.append(range(first, first + len(task)))
+        first += len(task)
+    travel = [[math.dist(point, site.point) / SPEED for site in sites]
+              for point in [*(site.point for site in sites), start]]
+
+    @lru_cache(maxsize=None)
+    def remaining(visited: int, previous: int) -> tuple[float, tuple[tuple[int, int], ...]]:
+        if visited == full:
+            return 0., ()
+        best = math.inf, ()
+        for task, candidates in enumerate(options):
+            bit = 1 << task
+            if visited & bit or prerequisites[task] & ~visited:
+                continue
+            for index, site in enumerate(candidates):
+                tail, order = remaining(visited | bit, site)
+                value = travel[previous][site] + sites[site].seconds + tail
+                if value < best[0]:
+                    best = value, ((task, index), *order)
+        return best
+
+    result = remaining(0, len(sites))
+    return result if math.isfinite(result[0]) else None
 
 
 def uncovered_arcs(stations: set[Point], radius: float) -> list[tuple[float, float]]:
@@ -84,11 +143,39 @@ def distance_to_box(point: Point, box: Box) -> float:
     return math.hypot(max(left - x, 0., x - right), max(bottom - y, 0., y - top))
 
 
-def route_gaps(start: Point, stops: list[Point], prerequisites: list[int]) -> tuple[RouteGaps, float]:
+def route_gaps(start: Point, stops: list[list[Point]], prerequisites: list[int]) -> tuple[RouteGaps, float]:
     """Collapse feasible orders with the same open-route neighbors of the survey."""
     survey = len(stops)
     gaps: RouteGaps = {}
     fixed_only = math.inf
+
+    @lru_cache(maxsize=None)
+    def prefix(tasks: tuple[int, ...]) -> tuple[tuple[Point, float, PickedSites], ...]:
+        if not tasks:
+            return ((start, 0., ()),)
+        last = tasks[-1]
+        preceding = prefix(tasks[:-1])
+        result = []
+        for index, point in enumerate(stops[last]):
+            distance, order = min((cost + math.dist(previous, point), path) for previous, cost, path in preceding)
+            result.append((point, distance, (*order, (last, index))))
+        return tuple(result)
+
+    @lru_cache(maxsize=None)
+    def suffix(tasks: tuple[int, ...]) -> tuple[tuple[Point | None, float, PickedSites], ...]:
+        if not tasks:
+            return ((None, 0., ()),)
+        first = tasks[0]
+        following = suffix(tasks[1:])
+        result = []
+        for index, point in enumerate(stops[first]):
+            distance, order = min(
+                (cost + (0. if successor is None else math.dist(point, successor)), path)
+                for successor, cost, path in following
+            )
+            result.append((point, distance, ((first, index), *order)))
+        return tuple(result)
+
     for order in permutations(range(survey + 1)):
         visited = 0
         for index in order:
@@ -97,21 +184,27 @@ def route_gaps(start: Point, stops: list[Point], prerequisites: list[int]) -> tu
             visited |= 1 << index
         else:
             gap_index = order.index(survey)
-            previous = start if gap_index == 0 else stops[order[gap_index - 1]]
-            following = None if gap_index == survey else stops[order[gap_index + 1]]
-            chain = [start, *(stops[index] if index != survey else None for index in order)]
-            length = sum(math.dist(a, b) for a, b in zip(chain, chain[1:]) if a is not None and b is not None)
-            gap = previous, following
-            if gap not in gaps or length < gaps[gap][0]:
-                gaps[gap] = length, order
-            direct = 0. if following is None else math.dist(previous, following)
-            fixed_only = min(fixed_only, length + direct)
+            for previous, left_length, left_order in prefix(order[:gap_index]):
+                for following, right_length, right_order in suffix(order[gap_index + 1:]):
+                    length = left_length + right_length
+                    gap = previous, following
+                    if gap not in gaps or length < gaps[gap][0]:
+                        gaps[gap] = length, (*left_order, (survey, 0), *right_order)
+                    direct = 0. if following is None else math.dist(previous, following)
+                    fixed_only = min(fixed_only, length + direct)
     return gaps, fixed_only
 
 
 def plan_one_survey(start: Point, stops: list[Point], prerequisites: list[int], scanned: set[Point],
                     feasible_station: Point, *, tolerance_m: float = 1.,
                     node_limit: int = 3000) -> SurveyRoute | None:
+    return plan_one_survey_sites(start, [[point] for point in stops], prerequisites, scanned, feasible_station,
+                                 tolerance_m=tolerance_m, node_limit=node_limit)
+
+
+def plan_one_survey_sites(start: Point, stops: list[list[Point]], prerequisites: list[int], scanned: set[Point],
+                          feasible_station: Point, *, tolerance_m: float = 1.,
+                          node_limit: int = 3000) -> SurveyRoute | None:
     """Bound the best feasible order and continuous location for one new survey.
 
     Stop index len(stops) denotes the movable survey. The other stops and
@@ -120,6 +213,8 @@ def plan_one_survey(start: Point, stops: list[Point], prerequisites: list[int], 
     if (len(stops) > 6 or len(prerequisites) != len(stops) + 1 or tolerance_m <= 0.
             or prerequisites[-1] or any(mask < 0 or mask >> len(stops) for mask in prerequisites)):
         raise ValueError("provide at most six fixed stops and one prerequisite mask per stop")
+    if any(not sites for sites in stops):
+        return None
     witness = uncovered_point(scanned, MIN_RECEPTION + EPS)
     if witness is None or not all(math.dist(witness, site) > MIN_RECEPTION for site in scanned):
         return None
@@ -131,7 +226,7 @@ def plan_one_survey(start: Point, stops: list[Point], prerequisites: list[int], 
     if not gaps:
         return None
 
-    def exact_cost(point: Point) -> tuple[float, tuple[int, ...]]:
+    def exact_cost(point: Point) -> tuple[float, PickedSites]:
         return min((base + math.dist(previous, point)
                     + (0. if following is None else math.dist(point, following)), order)
                    for (previous, following), (base, order) in gaps.items())
@@ -206,4 +301,5 @@ def plan_one_survey(start: Point, stops: list[Point], prerequisites: list[int], 
                 removed_lower = min(removed_lower, estimate)
 
     frontier = queue[0][0] if queue else math.inf
-    return SurveyRoute(best, order, min(upper, removed_lower, frontier), upper, fixed_only)
+    indexes, choices = zip(*order)
+    return SurveyRoute(best, indexes, min(upper, removed_lower, frontier), upper, fixed_only, choices)
