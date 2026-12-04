@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import heapq
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import combinations
 
-from flatbread_q4_local import optical_cover_witnesses
+from flatbread_q3_global import Box
+from flatbread_q4_local import optical_cover_witnesses, optical_finish
 from flatbread_route import distance_floor_units
 from flatbread_simulator import IDENTIFY_RADIUS, SPEED, Point
 
@@ -21,6 +23,106 @@ class ContactPolicy:
     lower_seconds: float
     upper_seconds: float
     optimal_order_proved: bool
+
+
+@dataclass(frozen=True)
+class ContactThrough:
+    point: Point
+    lower_seconds: float
+    upper_seconds: float
+
+
+def contact_through(start: Point, onward: Point, polygon: Sequence[Point], *,
+                    tolerance_seconds: float = .01, node_limit: int = 1600) -> ContactThrough | None:
+    """Jointly bound a guaranteed identification, pickup, and trip to the next point."""
+    if tolerance_seconds <= 0. or node_limit < 0:
+        raise ValueError("use a positive tolerance and a nonnegative search budget")
+    entry = optical_finish(start, polygon)
+    if entry is None:
+        return None
+    clearance = IDENTIFY_RADIUS - MARGIN_M
+    vertices = tuple(dict.fromkeys(polygon))
+    tail = [math.dist(point, onward) for point in vertices]
+    scale = 1_000_000_000
+    radius_units = round(IDENTIFY_RADIUS * scale)
+
+    def distance(a: Point, b: Point) -> int:
+        return distance_floor_units(a, b, scale)
+
+    tails = [distance(vertex, onward) for vertex in vertices]
+    direct_lower = max(distance(start, vertex) + remaining for vertex, remaining in zip(vertices, tails))
+
+    def cost(point: Point) -> float:
+        return math.dist(start, point) + max(math.dist(point, vertex) + remaining
+                                             for vertex, remaining in zip(vertices, tail))
+
+    def distance_to_box(point: Point, box: Box) -> int:
+        left, right, low, high = box
+        x, y = point
+        return distance(point, (min(right, max(left, x)), min(high, max(low, y))))
+
+    def add_box(queue: list[tuple[int, Box]], box: Box, parent_bound: int) -> None:
+        vertex_bounds = [distance_to_box(vertex, box) for vertex in vertices]
+        if max(vertex_bounds) <= radius_units:
+            via = max(length + remaining for length, remaining in zip(vertex_bounds, tails))
+            heapq.heappush(queue, (max(parent_bound, distance_to_box(start, box) + via), box))
+
+    def fits(point: Point) -> bool:
+        return all(math.dist(point, vertex) <= clearance for vertex in vertices)
+
+    best = entry.point
+    upper = cost(best)
+    initial = (math.nextafter(max(x - IDENTIFY_RADIUS for x, _ in vertices), -math.inf),
+               math.nextafter(min(x + IDENTIFY_RADIUS for x, _ in vertices), math.inf),
+               math.nextafter(max(y - IDENTIFY_RADIUS for _, y in vertices), -math.inf),
+               math.nextafter(min(y + IDENTIFY_RADIUS for _, y in vertices), math.inf))
+    queue: list[tuple[int, Box]] = []
+    add_box(queue, initial, direct_lower)
+    unresolved = math.inf
+    tolerance_units = tolerance_seconds * SPEED * scale
+    for _ in range(node_limit):
+        if not queue or queue[0][0] >= upper * scale - tolerance_units:
+            break
+        bound, box = heapq.heappop(queue)
+        left, right, low, high = box
+        mid = ((left + right) / 2, (low + high) / 2)
+        if cost(mid) < upper:
+            candidate = mid
+            if not fits(candidate):
+                # The allowable optical locations form a convex intersection
+                # of disks. Step toward this box without leaving that set.
+                a, b = 0., 1.
+                for _ in range(24):
+                    step = (a + b) / 2
+                    candidate = (best[0] + step * (mid[0] - best[0]), best[1] + step * (mid[1] - best[1]))
+                    if fits(candidate):
+                        a = step
+                    else:
+                        b = step
+                candidate = (best[0] + a * (mid[0] - best[0]), best[1] + a * (mid[1] - best[1]))
+            length = cost(candidate)
+            if fits(candidate) and length < upper:
+                best, upper = candidate, length
+
+        if right - left >= high - low:
+            children = ((left, mid[0], low, high), (mid[0], right, low, high))
+        else:
+            children = ((left, right, low, mid[1]), (left, right, mid[1], high))
+        for child in children:
+            if child == box:
+                unresolved = min(unresolved, bound)
+            else:
+                add_box(queue, child, bound)
+
+    frontier = queue[0][0] if queue else math.inf
+    legs = [distance(best, vertex) for vertex in vertices]
+    if max(legs) >= radius_units:
+        return None
+    upper_units = distance(start, best) + max(length + remaining for length, remaining in zip(legs, tails)) + 3
+    lower_units = min(upper_units, frontier, unresolved)
+    denominator = scale * SPEED
+    return ContactThrough(best, math.nextafter((lower_units + 5 * denominator) / denominator, -math.inf),
+                          math.nextafter((upper_units + 5 * denominator) / denominator, math.inf))
 
 
 def circle_crossings(a: Point, r: float, b: Point, s: float) -> tuple[Point, ...]:
