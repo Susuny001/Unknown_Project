@@ -5,18 +5,20 @@ from flatbread_simulator import ARENA_RADIUS, SPEED, TIME_LIMITS, Flatbread, Sce
 
 
 class SimulatorTests(unittest.TestCase):
-    def test_revised_acceptance_limits_include_equality(self):
-        self.assertEqual(TIME_LIMITS, {3: 200, 4: 300})
+    def test_acceptance_requires_full_collection_strictly_below_the_limit(self):
+        self.assertEqual(TIME_LIMITS, {3: 150, 4: 250})
         for question, limit in TIME_LIMITS.items():
-            with self.subTest(question=question):
-                simulation = Simulator(Scenario(question, 0, (Flatbread(1, (0., 0.), 1000.),)))
-                robot = simulation.robot
-                robot.move(((limit - 5) * SPEED / 2, 0.))
-                robot.move((0., 0.))
-                robot.identify(1)
-                self.assertTrue(robot.eat(1))
-                self.assertEqual(simulation.result()["seconds_per_flatbread"], limit)
-                self.assertTrue(simulation.result()["passes"])
+            for seconds in (limit - 0.5, limit, limit + 0.5):
+                with self.subTest(question=question, seconds=seconds):
+                    simulation = Simulator(Scenario(question, 0, (Flatbread(1, (0., 0.), 1000.),)))
+                    robot = simulation.robot
+                    robot.move(((seconds - 5) * SPEED / 2, 0.))
+                    robot.move((0., 0.))
+                    self.assertFalse(simulation.result()["passes"])
+                    robot.identify(1)
+                    self.assertTrue(robot.eat(1))
+                    self.assertEqual(simulation.result()["seconds_per_flatbread"], seconds)
+                    self.assertEqual(simulation.result()["passes"], seconds < limit)
 
     def test_random_cases_are_reproducible_and_uniform_by_area(self):
         fractions = []

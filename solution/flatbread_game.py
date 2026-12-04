@@ -93,8 +93,7 @@ def play_scenario(scenario: Scenario, *, custom: bool = False) -> dict:
     solve(simulation.robot, scenario.question)
     elapsed = perf_counter() - started
     result = simulation.result()
-    result.update(seed=scenario.seed, program_wall_time_s=elapsed,
-                  threshold_seconds=TIME_LIMITS[scenario.question])
+    result.update(seed=scenario.seed, program_wall_time_s=elapsed)
     game = {
         "id": uuid4().hex,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),

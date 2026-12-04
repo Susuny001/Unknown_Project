@@ -71,7 +71,7 @@ def replay_deadline(game: dict) -> dict:
             "position_m": position, "move_m": distance, "remaining_count": count,
             "known_uneaten": sorted(channel for channel, bit in bits.items() if bit & remaining & heard),
             "remaining_travel_lower_bound_mm": travel, "margin_upper_bound_ms": margin_ms,
-            "cannot_pass": margin < 0,
+            "cannot_pass": margin <= 0,
         }
 
     initial = state(None, "start", (0., 0.), 0, 0)
@@ -113,7 +113,7 @@ def main() -> None:
     source.add_argument("--replay", nargs="+", type=Path, help="Replay JSON files to audit action by action.")
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--historical-limit", action="store_true",
-                        help="Use the original strict threshold of 150 seconds per flatbread.")
+                        help="Use the historical strict 150-second threshold, also the current limit.")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
@@ -138,8 +138,8 @@ def main() -> None:
             "seconds_per_flatbread_lower_bound": microseconds / 10**6,
             "seconds_per_flatbread_lower_bound_exact": str(lower_bound),
             "threshold_seconds": limit,
-            "threshold_inclusive": not args.historical_limit,
-            "cannot_pass": lower_bound >= limit if args.historical_limit else lower_bound > limit,
+            "threshold_inclusive": False,
+            "cannot_pass": lower_bound >= limit,
         })
     print(json.dumps(records, indent=2))
 

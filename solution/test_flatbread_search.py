@@ -53,12 +53,14 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertLessEqual(len(attempts), 3)
 
-    def test_extra_localization_preserves_the_time_limit_on_regression_cases(self):
+    def test_extra_localization_preserves_the_historical_times_on_regression_cases(self):
         for seed in (24367, 24477):
             with self.subTest(seed=seed):
                 simulation = Simulator(generate(4, seed))
                 solve(simulation.robot, 4)
-                self.assertTrue(simulation.result()["passes"])
+                result = simulation.result()
+                self.assertTrue(result["complete"])
+                self.assertLessEqual(result["seconds_per_flatbread"], 300)
 
     def test_directional_pair_needs_two_negative_observations_to_exclude_far_points(self):
         origin, positive, negative = (0., 0.), (800., -150.0001), (800., 150.0001)

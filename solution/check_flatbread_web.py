@@ -30,7 +30,8 @@ def check(url: str, executable: str | None) -> None:
         page.locator("#finish").click()
         game = download_replay(page)
         assert game["scenario"]["question"] == 4 and game["scenario"]["seed"] == directional_seed
-        assert game["result"]["threshold_seconds"] == 300
+        assert game["result"]["threshold_seconds"] == 250
+        assert game["result"]["threshold_inclusive"] is False
         assert game["result"]["eaten"] == game["result"]["total"] == 15
         optical_attempts = [action for action in game["result"]["actions"]
                             if action["action"] == "identify" and action["channel"] == 6]
@@ -82,7 +83,7 @@ def check(url: str, executable: str | None) -> None:
         )
         rows.nth(6).click()
         replay = download_replay(page)
-        assert replay["scenario"]["seed"] == 6 and replay["result"]["threshold_seconds"] == 200
+        assert replay["scenario"]["seed"] == 6 and replay["result"]["threshold_seconds"] == 150
         assert replay["algorithm_commit"] == updated_commit
 
         page.reload(wait_until="domcontentloaded")
