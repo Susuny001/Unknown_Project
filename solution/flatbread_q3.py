@@ -316,8 +316,7 @@ class OmniSearch(Search):
                 self.observe(channel)
         return pending
 
-    def survey_near_origin(self) -> None:
-        """Take one nearby bearing baseline for several tracks before the outer tour."""
+    def near_origin_station(self) -> Point:
         estimates = [(track, *track.location()) for track in self.tracks.values()]
         stations = [point for radius in (220, 420, 620) for point in ring(12, radius)]
 
@@ -330,7 +329,11 @@ class OmniSearch(Search):
             new_signals = 1.2 * self.cover.gain(point) * len(self.unknown)
             return (improvement + new_signals) / (1 + math.hypot(*point) / 420)
 
-        station = max(stations, key=value)
+        return max(stations, key=value)
+
+    def survey_near_origin(self) -> None:
+        """Take one nearby bearing baseline for several tracks before the outer tour."""
+        station = self.near_origin_station()
         remaining_area = max(1e-8, float(self.cover.remaining.mean()))
         expected = self.cover.gain(station) / remaining_area * self.cover.remaining_count(len(self.tracks))
         if expected >= 1.5:

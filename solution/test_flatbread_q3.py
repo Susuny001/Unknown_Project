@@ -3,11 +3,14 @@ import unittest
 from dataclasses import asdict
 from itertools import permutations
 
+import numpy as np
+
 from flatbread_q3 import (
     JointOmniSearch, OmniSearch, RangeIntegratedCover, SweepGap, Visit, field_covered,
     guaranteed_bearing_radius, shared_second_bearings, short_confirmation,
 )
 from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
+from flatbread_q3_heuristic import HeuristicOmniSearch, RouteEstimate
 from flatbread_route import precedence_route
 from flatbread_search import Track, covered_omni, ring
 from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Flatbread, Reading, Scenario, Simulator
@@ -69,6 +72,19 @@ class Question3Tests(unittest.TestCase):
         self.assertIn(tuple(order), feasible)
         self.assertAlmostEqual(cost(order), min(map(cost, feasible)))
         self.assertIsNone(precedence_route(start, points[:2], [2, 1]))
+
+    def test_heuristic_charges_a_shared_bearing_and_respects_its_dependencies(self):
+        origin, station = (0., 0.), (300., 300.)
+        position = (640., 100.)
+        scenario = Scenario(3, 0, (Flatbread(3, position, MIN_RECEPTION),))
+        search = HeuristicOmniSearch(Simulator(scenario).robot)
+        search.scout(origin)
+        visits = [Visit(station, bearings=(3,)), Visit(position, pickup=3)]
+        places = {3: np.broadcast_to(position, (9, 2))}
+        estimate = RouteEstimate(search, origin, visits, places, {3: 450.}, {station: {3: 80.}})
+        self.assertEqual(estimate.cost((1, 0)), math.inf)
+        cost = (math.dist(origin, station) + math.dist(station, position)) / 5 + 6 + search.service(80.)
+        self.assertAlmostEqual(estimate.cost((0, 1)), cost)
 
     def test_shifted_survey_can_cover_using_two_disks_on_a_ray(self):
         regular = ring(6, 1150.)

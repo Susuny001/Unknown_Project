@@ -44,6 +44,8 @@ python3 -m http.server 18010 --bind 127.0.0.1 --directory /tmp/flatbread-web
 
 实际取食停点也可参加扫站选址。规划器先验证这个位置和剩余候选站的接收圆能全场覆盖，必要时挪动一处相邻扫站，再按路线耗时比较。32302 两次利用取食停点扫频，14 个全部取食，`t` 从 203.338 降至 197.764 秒/个。规划器也直接求覆盖缺口的站位，让测站尽量靠近相邻行走路线。[取食停点回放](solution/replays/q3/shared-pickup-station-review.md) · [连续缺口回放](solution/replays/q3/sweep-gap-review.md)
 
+第三问也提供整条路线启发式的单局入口。它用读数允许的多个烧饼位置估算行走，将新发现目标插入后续路线的代价与覆盖、补测、取食一并计价。[命令与开发对照回放](solution/replays/q3/whole-route-heuristic.md)
+
 第三问已复核两段独立连续验收。冻结版 `03d0322` 的 60000–60009 全部取食，四局达标，最长连续三局。冻结版 `ede3c65` 的 60010–60019 全部取食，十局均超时。[第一段逐局回放](solution/replays/q3/acceptance-60000-60009.md) · [第二段逐局回放](solution/replays/q3/acceptance-60010-60019.md)
 
 我们用保守几何条件找出能给多个频道二测的共用站，并用实际读数更新候选域。160 米是二测后的规划精度，最终识别范围为 20 米。在保证接收的候选圆心补测时，保守半径每次最多保留 `1/(2 cos 1°)`，从 160 米出发四次可降到 20 米以内。[共享二测判据与同局回放](solution/replays/q3/joint-bearing-review.md)
