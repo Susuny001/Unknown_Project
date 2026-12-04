@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from flatbread_q3_global import StopSite, plan_fixed_sites
 from flatbread_q4_forecast import Footprint, SweepForecast, UnknownCount
 from flatbread_route import route_order
-from flatbread_simulator import SPEED, Point
+from flatbread_simulator import SPEED, TIME_LIMITS, Point
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,7 @@ class JointRoute:
 
     def __init__(self, position: Point, pickups: dict[int, Pickup], trials: dict[int, tuple[Trial, ...]],
                  required: tuple[Point, ...], optional: tuple[Point, ...], forecast: SweepForecast,
-                 unknown: UnknownCount, unheard_channels: int) -> None:
+                 unknown: UnknownCount, unheard_channels: int, elapsed: float = 0.) -> None:
         self.position = position
         self.pickups = pickups
         self.trials = trials
@@ -50,6 +50,7 @@ class JointRoute:
         self.forecast = forecast
         self.unknown = unknown
         self.unheard_channels = unheard_channels
+        self.elapsed = elapsed
         self.discoveries: dict[Point, Point] = {}
         self.proved = False
         available = dict.fromkeys((*required, *optional))
@@ -68,15 +69,18 @@ class JointRoute:
         already_detected = self.unknown.expected_between(self.unknown.remaining, remaining)
         return max(5., 6 * (self.unheard_channels - already_detected))
 
-    def _step_cost(self, position: Point, stop: Stop, remaining: float, pending: bool) -> float:
+    def _step_seconds(self, position: Point, stop: Stop, remaining: float) -> float:
         seconds = math.dist(position, stop.point) / SPEED
         if stop.sweep:
             seconds += self._sweep_cost(remaining)
         seconds += sum(6 + trial.followup_seconds for trial in stop.trials)
         if stop.pickup is not None:
             seconds += self.pickups[stop.pickup].seconds
+        return seconds
+
+    def _step_fraction(self, remaining: float, pending: bool) -> float:
         probability = 1. if pending else self.unknown.survival(remaining)
-        return (0.015 + 0.985 * probability) * seconds
+        return 0.015 + 0.985 * probability
 
     def _actions(self, position: Point, pending: set[int], awaiting: set[int],
                  required: set[Point], optional: set[Point], covered: Footprint, appetite: float):
@@ -148,8 +152,13 @@ class JointRoute:
         surveyed = 0
         covered, remaining = self._coverage[0]
         detections = []
+        nominal = 0.
+        known_done_at = 0.
+        timeline: list[tuple[float, float]] = [(0., remaining)]
         for index, stop in enumerate(route):
-            seconds += self._step_cost(position, stop, remaining, pending > 0)
+            step = self._step_seconds(position, stop, remaining)
+            nominal += step
+            seconds += step * self._step_fraction(remaining, pending > 0)
             if stop.sweep:
                 surveyed |= self._sweep_bits[stop.point]
                 if surveyed not in self._coverage:
@@ -160,7 +169,10 @@ class JointRoute:
                 covered, remaining = revised, after
                 if discovered > 0.005:
                     detections.append((index, discovered))
+                timeline.append((nominal, remaining))
             pending -= stop.pickup is not None
+            if stop.pickup is not None and not pending:
+                known_done_at = nominal
             position = stop.point
 
         for index, discovered in detections:
@@ -173,6 +185,20 @@ class JointRoute:
                 extra_distance = min(extra_distance, math.dist(before.point, center) + math.dist(center, after.point)
                                      - math.dist(before.point, after.point))
             seconds += discovered * (18. + max(0., extra_distance) / SPEED)
+        if self.required:
+            # The prize depends on the whole round meeting its own limit.
+            # For each possible count, estimate all unheard beacons being
+            # found before the remaining allowance for their collection.
+            success = 0.
+            for count, weight in self.unknown.weights:
+                limit = (TIME_LIMITS[4] * (self.unknown.found + count) - self.elapsed
+                         - 45. * count)
+                if known_done_at >= limit:
+                    continue
+                residual = next(mass for time, mass in reversed(timeline) if time < limit)
+                cleared = max(0., 1 - residual / self.unknown.remaining)
+                success += weight * cleared**count
+            seconds += 260. * (1 - success)
         return seconds
 
     def _legal(self, route: list[Stop]) -> bool:
@@ -257,8 +283,8 @@ class JointRoute:
                 waiting = awaiting.difference(trial.channel for trial in stop.trials)
                 left = pending - {stop.pickup}
                 prefix.append(stop)
-                finished = visit(point, left, waiting, surveys, available, visited, added,
-                                 lower + self._step_cost(position, stop, unseen, bool(pending)))
+                step = self._step_seconds(position, stop, unseen) * self._step_fraction(unseen, bool(pending))
+                finished = visit(point, left, waiting, surveys, available, visited, added, lower + step)
                 prefix.pop()
                 if not finished:
                     return False

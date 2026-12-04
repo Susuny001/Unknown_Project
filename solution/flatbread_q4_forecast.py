@@ -128,6 +128,7 @@ class UnknownCount:
     """Posterior over totals from the count prior and the unobserved mass."""
 
     def __init__(self, found: int, remaining: float) -> None:
+        self.found = found
         self.remaining = max(1e-12, remaining)
         counts = range(max(10, found), MAX_FLATBREADS + 1)
         weights = [math.comb(n, found) * self.remaining**(n - found) for n in counts]
