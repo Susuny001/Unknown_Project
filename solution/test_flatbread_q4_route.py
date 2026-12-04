@@ -1,0 +1,32 @@
+import unittest
+
+from flatbread_q4_forecast import SweepForecast, UnknownCount
+from flatbread_q4_route import JointRoute, Pickup, Trial
+
+
+class JointDirectionalRouteTests(unittest.TestCase):
+    def test_pickup_requires_its_own_earlier_bearing(self):
+        start = (0., 0.)
+        measure = (70., 40.)
+        targets = {3: Pickup((10., 0.), 5.), 4: Pickup((5., 0.), 5.)}
+        trials = {3: (Trial(3, measure, 0.8, 0.9, 0.1),)}
+        planner = JointRoute(start, targets, trials, (), (), SweepForecast(), UnknownCount(16, 0.), 0)
+        route = planner.plan()
+        self.assertEqual(route[0].pickup, 4)
+        self.assertEqual(route[1].trials, trials[3])
+        self.assertEqual(route[2].pickup, 3)
+
+    def test_sweep_and_bearing_can_use_one_stop(self):
+        start = (0., 0.)
+        measure = (700., 0.)
+        forecast = SweepForecast()
+        forecast.add(start)
+        targets = {3: Pickup((720., -30.), 5.)}
+        trials = {3: (Trial(3, measure, 0.8, 0.9, 0.1),)}
+        planner = JointRoute(start, targets, trials, (measure,), (), forecast,
+                             UnknownCount(1, forecast.remaining(forecast.actual)), 19)
+        route = planner.plan()
+        self.assertEqual(route[0].point, measure)
+        self.assertTrue(route[0].sweep)
+        self.assertEqual(route[0].trials, trials[3])
+        self.assertEqual(route[1].pickup, 3)
