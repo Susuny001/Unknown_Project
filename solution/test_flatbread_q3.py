@@ -173,6 +173,16 @@ class Question3Tests(unittest.TestCase):
                     track.add(station, Reading("bearing", (bearing + error) % 360))
                     self.assertLessEqual(track.location()[1], bound)
 
+    def test_good_region_figure_sites(self):
+        track = Track(omnidirectional=True)
+        track.add((0., 0.), Reading("bearing", 90.))
+        good = guaranteed_bearing_radius(track, (450., 750.))
+        bad = guaranteed_bearing_radius(track, (0., 750.))
+        self.assertIsNotNone(good)
+        self.assertIsNotNone(bad)
+        self.assertLess(good, 160.)
+        self.assertGreater(bad, 160.)
+
     def test_shared_station_skips_previously_observed_channels(self):
         origin, station = (0., 0.), (700., 500.)
         scenario = Scenario(3, 1, (Flatbread(3, (600., 0.), MIN_RECEPTION),
