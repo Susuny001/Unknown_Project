@@ -36,3 +36,12 @@ class ExactSnapshotTests(unittest.TestCase):
         self.assertTrue(simulation.result()["complete"])
         self.assertEqual(len(certificates), 16)
         self.assertTrue(all(decision["route"][0]["kind"] == "pickup" for decision in certificates))
+        for decision in certificates[:-1]:
+            pickup = decision["pickup_through_next"]
+            self.assertIsNotNone(pickup)
+            self.assertEqual(pickup["onward_position"], decision["route"][1]["position"])
+        self.assertIsNone(certificates[-1]["pickup_through_next"])
+        identifications = [step for step in simulation.result()["actions"] if step["action"] == "identify"]
+        self.assertEqual(len(identifications), 16)
+        for decision, action in zip(certificates[:-1], identifications):
+            self.assertEqual(action["position_m"], decision["pickup_through_next"]["identification_position"])
