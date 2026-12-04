@@ -32,6 +32,10 @@ def check(url: str, executable: str | None) -> None:
         assert game["scenario"]["question"] == 4 and game["scenario"]["seed"] == directional_seed
         assert game["result"]["threshold_seconds"] == 250
         assert game["result"]["threshold_inclusive"] is False
+        result = game["result"]
+        assert abs(result["seconds_per_flatbread"]
+                   - result["time_until_strategy_stops_s"] / result["total"]) < 1e-9
+        assert result["seconds_per_flatbread"] >= result["seconds_per_flatbread_to_last_bite"]
         assert game["result"]["eaten"] == game["result"]["total"] == 15
         optical_attempts = [action for action in game["result"]["actions"]
                             if action["action"] == "identify" and action["channel"] == 6]

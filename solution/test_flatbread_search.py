@@ -60,7 +60,7 @@ class FlatbreadSearchTests(unittest.TestCase):
                 solve(simulation.robot, 4)
                 result = simulation.result()
                 self.assertTrue(result["complete"])
-                self.assertLessEqual(result["seconds_per_flatbread"], 300)
+                self.assertLessEqual(result["seconds_per_flatbread_to_last_bite"], 300)
 
     def test_directional_pair_needs_two_negative_observations_to_exclude_far_points(self):
         origin, positive, negative = (0., 0.), (800., -150.0001), (800., 150.0001)

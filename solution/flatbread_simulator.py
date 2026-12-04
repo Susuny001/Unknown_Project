@@ -185,14 +185,19 @@ class Simulator:
     def result(self) -> dict:
         total, eaten = len(self._breads), len(self._eaten)
         complete = eaten == total
-        elapsed = self._last_bite if complete else self._seconds
-        mean = elapsed / total
+        last_bite = self._last_bite if complete else self._seconds
+        # 单局平均用时以“策略主动结束测量”的时刻为准，而不是最后一口的时刻。
+        # 最后一口之后的覆盖确认仍是完成本局所花的时间，必须计入。
+        mean = self._seconds / total
+        mean_to_last_bite = last_bite / total
         report = {
             "question": self._question, "eaten": eaten, "total": total,
             "fraction_eaten": eaten / total, "complete": complete,
-            "collection_time_s": elapsed, "time_until_strategy_stops_s": self._seconds,
-            "seconds_per_flatbread": mean, "practice_seconds_per_eaten": elapsed / eaten if eaten else None,
-            "seconds_per_flatbread_until_stop": self._seconds / total,
+            "collection_time_s": last_bite, "time_until_strategy_stops_s": self._seconds,
+            "seconds_per_flatbread": mean,
+            "seconds_per_flatbread_to_last_bite": mean_to_last_bite,
+            "seconds_per_flatbread_until_stop": mean,
+            "practice_seconds_per_eaten": self._seconds / eaten if eaten else None,
             "action_seconds": self._time_at_last_bite if complete else self._times.copy(),
             "threshold_seconds": TIME_LIMITS[self._question],
             "threshold_inclusive": False,
