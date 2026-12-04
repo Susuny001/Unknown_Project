@@ -16,11 +16,16 @@ from reproduce_confirmation import restore_observations
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--state-limit", type=int, default=12_000)
+    parser.add_argument("--southeast", action="store_true", help="Resume after the southeast scan discovers channel 13.")
     args = parser.parse_args()
-    archive = Path(__file__).with_name("deadline-replays.zip")
-    with ZipFile(archive) as replays:
-        old = json.loads(replays.read("fresh/64124-joint.json"))["result"]
-    prefix = old["actions"][:365]
+    if args.southeast:
+        with ZipFile(Path(__file__).with_name("mixed-64124-replays.zip")) as replays:
+            old = json.loads(replays.read("64124-southeast-original.json"))["result"]
+            prefix = json.loads(replays.read("64124-southeast-proof-limit.json"))["result"]["actions"]
+    else:
+        with ZipFile(Path(__file__).with_name("deadline-replays.zip")) as replays:
+            old = json.loads(replays.read("fresh/64124-joint.json"))["result"]
+        prefix = old["actions"][:365]
     simulation = Simulator(generate(4, 64124), log=True)
     decisions = []
     search = CertifiedDirectionalSearch(simulation.robot, state_limit=args.state_limit, trace=decisions.append)

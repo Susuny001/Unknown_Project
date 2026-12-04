@@ -1,4 +1,4 @@
-"""Prove the joint bearing and visit order for a single remaining channel."""
+"""Prove visit order when only one remaining channel needs second bearings."""
 
 from __future__ import annotations
 
@@ -12,18 +12,21 @@ from flatbread_simulator import SPEED, Point
 
 
 def plan_single_bearing(start: Point, active_channel: int, region: JointBearingRegion,
-                        actions: tuple[Action, ...], state_limit: int | None) -> ExactRoute:
+                        actions: tuple[Action, ...], pickup_index: int, state_limit: int | None) -> ExactRoute:
     """Select interval-covering probe pairs and order all their distinct reads.
 
-    The input consists of one channel's unused probe sites and its final
-    pickup. A route that completes localization contains a chain of fully
+    The input consists of one channel's unused probes and the mandatory
+    pickups. A route that completes localization contains a chain of
     measured bands from the near end of the bearing polygon to the far
-    end. Any reads outside such a chain can be omitted without increasing
-    the cost of a route that reads just this channel.
+    end. Reads outside such a chain can be omitted. Other pickups may
+    appear anywhere among the selected reads.
     """
-    pickup = actions[-1]
-    channel = actions[0].channels[0] if len(actions) > 1 else active_channel
-    by_point = {action.point: 1 << index for index, action in enumerate(actions[:-1])}
+    channel = next((action.channels[0] for action in actions if action.channels), active_channel)
+    by_point = {action.point: 1 << index for index, action in enumerate(actions) if action.channels}
+    pickups = tuple(index + 1 for index, action in enumerate(actions) if not action.channels)
+    pickup_service = sum(actions[index - 1].service_seconds for index in pickups)
+    target = pickup_index + 1
+    other_pickups = tuple(site for site in pickups if site != target)
     options = tuple(sorted({(band.low, band.high, sum(by_point.get(point, 0) for point in band.stops))
                             for band in region.bands}, key=lambda band: (-band[1], band[0], band[2])))
     depth = region.high - region.low
@@ -46,11 +49,28 @@ def plan_single_bearing(start: Point, active_channel: int, region: JointBearingR
         return tuple(result)
 
     def service(reads: int) -> int:
-        return pickup.service_seconds + 5 * reads + (reads > 0 and channel != active_channel)
+        return pickup_service + 5 * reads + (reads > 0 and channel != active_channel)
+
+    expanded = 0
+    splits = []
+    for mask in range(1 << len(other_pickups)):
+        # All bearing reads precede the target. Each other pickup can be
+        # assigned to either side. Once that assignment is made, the two
+        # pieces meet at a fixed point and their optimal times add.
+        before = tuple(site for index, site in enumerate(other_pickups) if mask & (1 << index))
+        after = (target, *(site for site in other_pickups if site not in before))
+        remaining = None if state_limit is None else state_limit - expanded
+        suffix = mandatory_open_path(tuple(points[site] for site in after), remaining)
+        expanded += suffix.expanded
+        if not suffix.proved:
+            return ExactRoute((), None, False, distances[0][target] + (pickup_service << TIME_BITS), expanded)
+        tail = tuple(after[index] for index in suffix.order)
+        tail_time = ExactTime(0, tuple(squares[a][b] for a, b in zip(tail, tail[1:])))
+        splits.append((before, tail[1:], tail_time.bounds()[0]))
 
     @lru_cache(maxsize=8192)
-    def lower_bound(mask: int) -> int:
-        sites = (*indices(mask), len(points) - 1)
+    def prefix_lower(mask: int, before: tuple[int, ...]) -> int:
+        sites = (*indices(mask), *before, target)
         connections = {site: distances[0][site] for site in sites}
         tree = 0
         while connections:
@@ -64,7 +84,12 @@ def plan_single_bearing(start: Point, active_channel: int, region: JointBearingR
             degree = 1 if offset in (0, len(all_sites) - 1) else 2
             legs = sorted(distances[site][other] for other in all_sites if other != site)
             incident += sum(legs[:degree])
-        return max(tree, incident // 2) + (service(mask.bit_count()) << TIME_BITS)
+        return max(tree, incident // 2)
+
+    @lru_cache(maxsize=8192)
+    def lower_bound(mask: int) -> int:
+        travel = min(prefix_lower(mask, before) + suffix for before, _, suffix in splits)
+        return travel + (service(mask.bit_count()) << TIME_BITS)
 
     @lru_cache(maxsize=8192)
     def remaining_bound(frontier: Fraction, selected: int) -> int:
@@ -78,7 +103,6 @@ def plan_single_bearing(start: Point, active_channel: int, region: JointBearingR
     upper = None
     best = None
     schedule = ()
-    expanded = 0
     proved = True
     while pending:
         previous, frontier, selected = pending.pop()
@@ -94,19 +118,27 @@ def plan_single_bearing(start: Point, active_channel: int, region: JointBearingR
             if selected in finished:
                 continue
             finished.add(selected)
-            sites = (0, *indices(selected), len(points) - 1)
-            remaining = None if state_limit is None else state_limit - expanded
-            tour = mandatory_open_path(tuple(points[index] for index in sites), remaining, last_index=len(sites)-1)
-            expanded += tour.expanded
-            order = tuple(sites[index] for index in tour.order)
-            time = ExactTime(service(selected.bit_count()), tuple(squares[a][b] for a, b in zip(order, order[1:])))
-            if best is None or time.compare(best) < 0:
-                schedule = (*[ScheduledAction(site - 1, (channel,)) for site in order[1:-1]],
-                            ScheduledAction(len(actions) - 1, ()))
-                best = time
-                upper = time.bounds()[1]
-            if not tour.proved:
-                proved = False
+            probes = indices(selected)
+            service_seconds = service(selected.bit_count())
+            choices = sorted(splits, key=lambda split: prefix_lower(selected, split[0]) + split[2])
+            for before, after, suffix_lower in choices:
+                lower = prefix_lower(selected, before) + suffix_lower + (service_seconds << TIME_BITS)
+                if upper is not None and lower >= upper:
+                    break
+                sites = (0, *probes, *before, target)
+                remaining = None if state_limit is None else state_limit - expanded
+                tour = mandatory_open_path(tuple(points[index] for index in sites), remaining, last_index=len(sites) - 1)
+                expanded += tour.expanded
+                order = (*(sites[index] for index in tour.order), *after)
+                time = ExactTime(service_seconds, tuple(squares[a][b] for a, b in zip(order, order[1:])))
+                if best is None or time.compare(best) < 0:
+                    schedule = tuple(ScheduledAction(site - 1, actions[site - 1].channels) for site in order[1:])
+                    best = time
+                    upper = time.bounds()[1]
+                if not tour.proved:
+                    proved = False
+                    break
+            if not proved:
                 break
             continue
         # In a minimal cover the newest band cannot start before the
