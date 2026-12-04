@@ -20,7 +20,7 @@ CORNERS = np.array([[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]])
 class SweepCoverage:
     """Track one-degree facing sectors at planning points in the arena."""
 
-    def __init__(self, points: np.ndarray | None = None):
+    def __init__(self, points: np.ndarray | None = None, radius: float | np.ndarray = MIN_RECEPTION):
         if points is None:
             i = np.arange(512) + 0.5
             angles = math.tau * (i * 0.6180339887498949 % 1)
@@ -31,6 +31,7 @@ class SweepCoverage:
             radii = np.r_[radii, np.full(180, ARENA_RADIUS)]
             points = radii[:, None] * np.column_stack((np.cos(angles), np.sin(angles)))
         self.points = np.asarray(points, dtype=float)
+        self.radius = radius
         self.swept = np.zeros((len(self.points), len(SECTOR_CENTERS) // 8), dtype=np.uint8)
         self._masks: dict[Point, np.ndarray] = {}
 
@@ -41,7 +42,7 @@ class SweepCoverage:
             separation = np.abs((SECTOR_CENTERS - angle + math.pi) % math.tau - math.pi)
             within_beam = separation + HALF_SECTOR <= math.pi / 2 - 1e-12
             within_beam |= ((dx == 0.) & (dy == 0.))[:, None]
-            within_beam &= (np.hypot(dx, dy) <= MIN_RECEPTION - 1e-7)[:, None]
+            within_beam &= (np.hypot(dx, dy) <= self.radius - 1e-7)[:, None]
             self._masks[station] = np.packbits(within_beam, axis=1)
         return self._masks[station]
 
