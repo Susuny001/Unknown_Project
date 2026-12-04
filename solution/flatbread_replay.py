@@ -14,7 +14,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from flatbread_game import play_game
+from flatbread_game import play_custom, play_game
 from flatbread_simulator import TIME_LIMITS
 
 ASSETS = Path(__file__).resolve().parent / "replay_ui"
@@ -43,7 +43,12 @@ class ReplayStore:
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def save_game(self, question: int, seed: int) -> dict:
-        game = play_game(question, seed)
+        return self._save(play_game(question, seed))
+
+    def save_custom(self, payload: dict) -> dict:
+        return self._save(play_custom(payload))
+
+    def _save(self, game: dict) -> dict:
         game_id = game["id"]
         temporary = self.directory / f"{game_id}.tmp"
         destination = self.directory / f"{game_id}.json"
@@ -137,9 +142,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 1024:
+            if not 0 < size <= 262144:
                 raise ValueError
             request = json.loads(self.rfile.read(size))
+            if not isinstance(request, dict):
+                raise ValueError
+        except (ValueError, TypeError, json.JSONDecodeError):
+            self.send_json(HTTPStatus.BAD_REQUEST, {"error": "请选择题号，种子可留空或填整数；或提供有效的地图数据"})
+            return
+        if request.get("custom") is not None:
+            try:
+                game = self.server.store.save_custom(request["custom"])
+            except (ArithmeticError, OSError, ValueError, TypeError) as error:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": f"地图无效或本局未能生成：{error}"})
+                return
+            self.send_json(HTTPStatus.CREATED, game)
+            return
+        try:
             question, seed = request["question"], request.get("seed")
             if type(question) is not int or question not in TIME_LIMITS:
                 raise ValueError
@@ -148,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
             if type(seed) is not int or abs(seed) > MAX_JS_INTEGER:
                 raise ValueError
         except (KeyError, ValueError, TypeError, AttributeError):
-            self.send_json(HTTPStatus.BAD_REQUEST, {"error": "请选择题号，种子可留空或填整数"})
+            self.send_json(HTTPStatus.BAD_REQUEST, {"error": "请选择题号，种子可留空或填整数；或提供有效的地图数据"})
             return
         try:
             self.send_json(HTTPStatus.CREATED, self.server.store.save_game(question, seed))

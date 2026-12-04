@@ -70,7 +70,7 @@
     return release;
   }
 
-  async function createGame(question, seed, release) {
+  async function createGame(question, seed, release, custom) {
     let modules;
     if (!worker || workerCommit !== release.commit) {
       if (worker) worker.terminate();
@@ -81,7 +81,9 @@
     const game = await new Promise((resolve, reject) => {
       const id = ++nextRequest;
       pending.set(id, { resolve, reject });
-      worker.postMessage({ id, question, seed, modules });
+      worker.postMessage(custom
+        ? { id, custom, modules }
+        : { id, question, seed, modules });
     });
     game.algorithm_commit = release.commit;
     await historyOperation("readwrite", (store) => store.put(game));
@@ -100,7 +102,11 @@
 
   async function request(path, body) {
     if (path === "/api/games" && body) {
-      return createGame(body.question, body.seed ?? randomSeed(), await loadRelease());
+      const release = await loadRelease();
+      if (body.custom) {
+        return createGame(body.custom.question, body.custom.seed, release, body.custom);
+      }
+      return createGame(body.question, body.seed ?? randomSeed(), release);
     }
     if (path === "/api/history") {
       const games = await historyOperation("readonly", (store) => store.getAll());

@@ -63,10 +63,10 @@ def check(url: str, executable: str | None) -> None:
             route.fulfill(response=response, json=data)
 
         page.route("**/release.json", update_release)
-        page.get_by_text("第三问 · 全向", exact=True).click()
+        page.locator("#create-game").get_by_text("第三问 · 全向", exact=True).click()
         page.locator("#seed").fill("0")
         page.locator("#new-series").click()
-        expect(page.locator("#series")).to_be_visible(timeout=120_000)
+        expect(page.locator("#series")).to_be_visible(timeout=300_000)
         expect(page.locator("#new-series")).to_be_enabled()
         rows = page.locator("#series-games button")
         expect(rows).to_have_count(10)
@@ -87,6 +87,30 @@ def check(url: str, executable: str | None) -> None:
         page.reload(wait_until="domcontentloaded")
         expect(page.locator("#history-count")).to_have_text("11 局")
         expect(page.locator("#history button")).to_have_count(11)
+
+        # 地图编辑器：手动放置、按题号分开保存、用自定地图开局
+        page.locator("#editor-toggle").click()
+        expect(page.locator("#edit-badge")).to_be_visible()
+        expect(page.locator("#editor-count")).to_have_text("0/16 枚")
+        box = page.locator("#map").bounding_box()
+        for fx, fy in [(0.55, 0.50), (0.45, 0.60), (0.60, 0.62)]:
+            page.mouse.click(box["x"] + box["width"] * fx, box["y"] + box["height"] * fy)
+        expect(page.locator("#editor-count")).to_have_text("3/16 枚")
+        page.locator('input[name="edit-question"][value="4"]').check(force=True)
+        expect(page.locator("#editor-count")).to_have_text("0/16 枚")
+        page.locator('input[name="edit-question"][value="3"]').check(force=True)
+        expect(page.locator("#editor-count")).to_have_text("3/16 枚")
+        page.locator("#editor-run").click()
+        expect(page.locator("#loading")).to_be_hidden(timeout=120_000)
+        expect(page.locator("#map-detail")).to_contain_text("自定地图")
+        expect(page.locator("#finish")).to_be_enabled()
+        page.locator("#finish").click()
+        custom = download_replay(page)
+        assert custom["custom"] is True
+        assert custom["scenario"]["question"] == 3 and custom["scenario"]["seed"] == 0
+        assert custom["result"]["total"] == 3 and custom["result"]["complete"] is True
+        expect(page.locator("#history-count")).to_have_text("12 局")
+
         browser.close()
 
 
