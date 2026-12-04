@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from flatbread_q4_contact import certified_contact_policy, contact_dominates, contact_through
 from flatbread_q4_local import (
-    BearingFinish, bearing_gap_interval, narrow_after_miss, optical_finish, optimize_bearing_transect,
+    BearingFinish, bearing_gap_interval, narrow_after_miss, narrow_after_miss_pair, optical_finish, optimize_bearing_transect,
     plan_bearing_finish,
     shortest_optical_tour, smallest_bearing_disk, strip_optical_tour,
 )
@@ -196,6 +196,24 @@ class BearingFinishTests(unittest.TestCase):
         self.assertIsNotNone(finish)
         simulator.robot.move(finish.point)
         self.assertEqual(simulator.robot.identify(4), (7.5, 31.))
+
+    def test_two_in_range_misses_can_exclude_a_far_side_after_one_hit(self):
+        polygon = [(-12., 35.), (12., 35.), (12., 82.), (-12., 82.)]
+        hit, misses = (0., -100.), ((-18., 60.), (18., 60.))
+        simulator = Simulator(Scenario(4, 0, (Flatbread(4, (9., 46.), 1000., 270.),)))
+        simulator.robot.move(hit)
+        self.assertEqual(simulator.robot.listen(4).kind, "bearing")
+        for position in misses:
+            simulator.robot.move(position)
+            self.assertEqual(simulator.robot.listen(4).kind, "absent")
+        self.assertIsNone(optical_finish(misses[-1], polygon))
+        self.assertIs(narrow_after_miss_pair(polygon, [hit], misses[:1]), polygon)
+        out_of_range = ((-1000., 60.), (1000., 60.))
+        self.assertIs(narrow_after_miss_pair(polygon, [hit], out_of_range), polygon)
+        finish = Search.guaranteed_contact(Track(polygon=polygon, positive=[hit], negative=list(misses)), misses[-1])
+        self.assertIsNotNone(finish)
+        simulator.robot.move(finish.point)
+        self.assertEqual(simulator.robot.identify(4), (9., 46.))
 
     def test_expected_bearing_order_can_go_to_the_more_reliable_side_first(self):
         track = Track(polygon=[(-2., -2.), (2., -2.), (2., 2.), (-2., 2.)], positive=[(100., 0.)])

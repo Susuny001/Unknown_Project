@@ -84,6 +84,40 @@ def narrow_after_miss(polygon: list[Point], site: Point, positive_sites: Sequenc
     return polygon
 
 
+def narrow_after_miss_pair(polygon: list[Point], positive_sites: Sequence[Point],
+                           negative_sites: Sequence[Point]) -> list[Point]:
+    """Remove the shadow of two in-range misses as seen from an earlier hit."""
+    margin = 1e-5
+    in_range = [site for site in dict.fromkeys(negative_sites)
+                if all(math.dist(site, vertex) < MIN_RECEPTION - margin for vertex in polygon)]
+    for hit in dict.fromkeys(positive_sites):
+        for first, second in combinations(in_range, 2):
+            a = (first[0] - hit[0], first[1] - hit[1])
+            b = (second[0] - hit[0], second[1] - hit[1])
+            side = a[0] * b[1] - a[1] * b[0]
+            if abs(side) < margin:
+                continue
+            if side < 0.:
+                a, b = b, a
+                first, second = second, first
+            edge = (first[0] - second[0], first[1] - second[1])
+            # Keep the union of the three shadow exteriors. Strictly inside
+            # the shadow, the segment from the hit to the bread crosses the
+            # segment between the misses. Their half-plane signs forbid it.
+            cuts = []
+            for (dx, dy), (x, y) in ((a, hit), ((-b[0], -b[1]), hit), (edge, first)):
+                norm = math.hypot(dx, dy)
+                nx, ny = dy / norm, -dx / norm
+                cuts.append((nx, ny, nx * x + ny * y - margin))
+            if not any(all(nx * x + ny * y < cutoff for nx, ny, cutoff in cuts) for x, y in polygon):
+                continue
+            kept = {point for nx, ny, cutoff in cuts for point in clip(polygon, nx, ny, cutoff)}
+            enclosed = convex_hull(kept)
+            if len(enclosed) >= 3:
+                polygon = enclosed
+    return polygon
+
+
 def optical_finish(start: Point, polygon: Sequence[Point], *, clearance_m: float = IDENTIFY_RADIUS - 1e-6
                    ) -> OpticalFinish | None:
     """Minimize worst-case move, one guaranteed identification, and pickup time."""
