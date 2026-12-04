@@ -1,3 +1,4 @@
+import json
 import unittest
 from dataclasses import asdict
 from pathlib import Path
@@ -9,6 +10,23 @@ from flatbread_simulator import Flatbread, Scenario, Simulator
 
 
 class ReplayTests(unittest.TestCase):
+    def test_old_history_uses_stop_mean_without_rewriting_the_saved_game(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            game_id = "a" * 32
+            path = directory / f"{game_id}.json"
+            saved = {"id": game_id, "created_at": "2026-06-01T00:00:00+00:00", "result": {
+                "question": 4, "seed": 7, "eaten": 10, "total": 10, "collection_time_s": 2000.,
+                "time_until_strategy_stops_s": 3500., "seconds_per_flatbread": 200.,
+                "passes": True, "threshold_seconds": 250, "threshold_inclusive": False,
+            }}
+            raw = json.dumps(saved)
+            path.write_text(raw, encoding="utf-8")
+            store = ReplayStore(directory)
+            self.assertEqual(store.history()[0]["seconds_per_flatbread"], 350.)
+            self.assertEqual(store.load(game_id), saved)
+            self.assertEqual(path.read_text(encoding="utf-8"), raw)
+
     def test_a_generated_game_is_available_on_reopening(self):
         with TemporaryDirectory() as folder:
             directory = Path(folder)
