@@ -1,7 +1,9 @@
 import unittest
 from fractions import Fraction
+from itertools import permutations
 
 from flatbread_q4_exact import Action, ExactTime, Implication, plan_exact_coverage_route, plan_exact_route
+from flatbread_q4_path import mandatory_open_path
 from flatbread_search import survey_anchors
 
 
@@ -78,3 +80,17 @@ class ExactRouteTests(unittest.TestCase):
         self.assertTrue(result.optimal)
         self.assertEqual(tuple(step.index for step in result.actions), tuple(range(len(actions))))
         self.assertEqual(result.time.compare(ExactTime(145, (Fraction(9, 25),))), 0)
+
+    def test_integer_tree_certificate_matches_all_open_orders(self):
+        points = ((2, 1), (5, 16), (-1, 0), (0, 3), (-1, -7), (6, 7), (8, -3))
+        order = mandatory_open_path(points, None)
+        self.assertEqual(set(order), set(range(len(points))))
+
+        def travel(order):
+            squares = tuple(Fraction(sum((x-y)**2 for x, y in zip(points[a], points[b])), 25)
+                            for a, b in zip(order, order[1:]))
+            return ExactTime(0, squares)
+
+        result = travel(order)
+        self.assertEqual(order[0], 0)
+        self.assertTrue(all(result.compare(travel((0, *end))) <= 0 for end in permutations(range(1, len(points)))))
