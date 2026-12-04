@@ -59,6 +59,18 @@ class OpticalFinishTests(unittest.TestCase):
         self.assertAlmostEqual(cover.expected_seconds, 11.5)
         self.assertAlmostEqual(cover.worst_seconds, 21.)
 
+    def test_visit_limit_is_part_of_the_optimization(self):
+        polygon = ((-35., -4.), (35., -4.), (35., 4.), (-35., 4.))
+        west, center, east = (-18., 0.), (0., 0.), (18., 0.)
+        sites = (west, center, east)
+        weights = (((0., 0.), .9), ((34., 0.), .1))
+        free = shortest_optical_tour(center, polygon, sites, posterior=weights)
+        limited = shortest_optical_tour(center, polygon, sites, posterior=weights, visit_limit=2)
+        self.assertIsNotNone(free)
+        self.assertIsNotNone(limited)
+        self.assertEqual(free.sites[0], center)
+        self.assertEqual(limited.sites, (east, west))
+
     def test_a_known_optical_miss_allows_jumping_over_the_middle_of_a_strip(self):
         polygon = ((-4., 0.), (4., 0.), (4., 100.), (-4., 100.))
         checked = ((0., 51.),)

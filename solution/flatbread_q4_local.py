@@ -122,7 +122,7 @@ def optical_cover_witnesses(polygon: Sequence[Point], stations: tuple[Point, ...
 def shortest_optical_tour(start: Point, polygon: Sequence[Point], sites: Sequence[Point],
                           already_checked: Sequence[Point] = (), *,
                           posterior: Sequence[tuple[Point, float]] = (),
-                          budget_seconds: float = math.inf) -> OpticalTour | None:
+                          budget_seconds: float = math.inf, visit_limit: int | None = None) -> OpticalTour | None:
     """Optimize an optical tour on fixed sites, optionally trading time bound for expected time."""
     if not polygon or not 1 <= len(sites) <= 9:
         return None
@@ -171,6 +171,8 @@ def shortest_optical_tour(start: Point, polygon: Sequence[Point], sites: Sequenc
         remaining = [mask for mask in requirements if not mask & visited]
         if not remaining:
             return ((0., 0., ()),)
+        if visit_limit is not None and visited.bit_count() >= visit_limit:
+            return ()
         probability_masks = [mask for mask in mass if not mask & visited]
         left_weight = sum(mass[mask] for mask in probability_masks)
         useful = 0

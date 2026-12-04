@@ -631,9 +631,8 @@ class Search:
         improved = []
         for catalog in dict.fromkeys(catalogs):
             tour = shortest_optical_tour(position, track.polygon, catalog, checked, posterior=posterior,
-                                         budget_seconds=budget)
-            if (tour is not None and len(tour.sites) < len(ordinary) and tour.expected_seconds is not None
-                    and tour.expected_seconds < baseline - .05):
+                                         budget_seconds=budget, visit_limit=len(ordinary) - 1)
+            if tour is not None and tour.expected_seconds is not None and tour.expected_seconds < baseline - .05:
                 improved.append(tour)
         return min(improved, key=lambda tour: (tour.expected_seconds, tour.worst_seconds), default=None)
 
