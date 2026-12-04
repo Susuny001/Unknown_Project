@@ -239,6 +239,21 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
         possible |= action.covers
     if goal & ~closure(possible):
         return ExactRoute((), None, True, None, 0)
+
+    prerequisites = tuple((rule.covers, rule.requires) for rule in implications)
+    prerequisites += tuple((action.covers, action.requires) for action in actions if action.requires)
+
+    @lru_cache(maxsize=8192)
+    def remaining_needs(visited: int) -> int:
+        needed = goal & ~visited
+        while True:
+            previous = needed
+            for provides, requires in prerequisites:
+                if provides & needed:
+                    needed |= requires & ~visited
+            if needed == previous:
+                return needed
+
     explicit_goal = goal & ~derived
     providers = {bit: tuple(index for index, action in enumerate(actions) if action.covers & bit)
                  for bit in bits(explicit_goal & ~completed)}
@@ -351,8 +366,9 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
 
     def children(state: _State):
         path = (0, *(locations[step.index] for step in state.route)) if order_independent else ()
+        needed = remaining_needs(state.visited)
         for index, action in enumerate(actions):
-            if not action.covers & ~state.visited or action.requires & ~state.visited:
+            if not action.covers & needed or action.requires & ~state.visited:
                 continue
             place = locations[index]
             # A proper crossing can be shortened by reversing the middle
@@ -379,15 +395,20 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
 
     tickets = count()
     queue = [(bound(initial), next(tickets), initial)]
-    initial_key = completed, 0, signatures.get(current_channel, 0)
+    # Once a bit cannot contribute to a remaining task, doing more work
+    # to set it cannot improve a route. Equal remaining needs also imply
+    # the same unmet prerequisites for every still useful action.
+    def key(state: _State) -> tuple[int, int, int]:
+        return remaining_needs(state.visited), state.place, signatures.get(state.channel, 0)
+
+    initial_key = key(initial)
     shortest: dict[tuple[int, int, int], ExactTime] = {initial_key: initial.time}
     best = greedy_upper(initial)
     expanded = 0
     halted = False
     while queue:
         lower, _, state = heapq.heappop(queue)
-        key = (state.visited, state.place, signatures.get(state.channel, 0))
-        if shortest[key] is not state.time:
+        if shortest[key(state)] is not state.time:
             continue
         if best is not None and lower >= best.time.bounds()[1]:
             break
@@ -400,7 +421,7 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
             break
         expanded += 1
         for next_state in children(state):
-            signature = (next_state.visited, next_state.place, signatures.get(next_state.channel, 0))
+            signature = key(next_state)
             old = shortest.get(signature)
             if old is not None and next_state.time.compare(old) >= 0:
                 continue
