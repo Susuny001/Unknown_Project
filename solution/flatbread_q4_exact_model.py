@@ -1,0 +1,134 @@
+"""Build the exact route problem from the machine dog's observations."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from fractions import Fraction
+from itertools import count
+
+from flatbread_q4_bands import JointBearingRegion, bearing_bands, elementary_intervals
+from flatbread_q4_exact import Action, ExactCoverageRoute, Implication, plan_exact_coverage_route, plan_exact_route
+from flatbread_search import Track
+from flatbread_simulator import Point
+from minimum_disk import minimum_disk
+
+
+@dataclass(frozen=True)
+class Waypoint:
+    kind: str
+    point: Point
+    channel: int | None = None
+
+
+@dataclass(frozen=True)
+class ExactSnapshot:
+    start: Point
+    channel: int
+    actions: tuple[Action, ...]
+    waypoints: tuple[Waypoint, ...]
+    required: int
+    completed: int
+    implications: tuple[Implication, ...]
+    sweep_indices: frozenset[int]
+    prior_sweeps: tuple[Point, ...]
+    require_survey: bool
+
+    def solve(self, *, state_limit: int | None = None, witness_limit: int | None = None) -> ExactCoverageRoute:
+        if self.require_survey:
+            return plan_exact_coverage_route(
+                self.start, self.actions, self.required, self.sweep_indices, self.prior_sweeps,
+                current_channel=self.channel, state_limit=state_limit, witness_limit=witness_limit,
+                implications=self.implications, completed=self.completed,
+            )
+        route = plan_exact_route(self.start, self.actions, self.required, current_channel=self.channel,
+                                 state_limit=state_limit, implications=self.implications, completed=self.completed)
+        return ExactCoverageRoute(route, (), True)
+
+
+def geometric_center(polygon: list[Point]) -> Point:
+    vertices = tuple(tuple(map(Fraction, point)) for point in polygon)
+    pairs = zip(vertices, (*vertices[1:], vertices[0]))
+    cross_sum = x_sum = y_sum = Fraction(0)
+    for (x1, y1), (x2, y2) in pairs:
+        cross = x1 * y2 - y1 * x2
+        cross_sum += cross
+        x_sum += (x1 + x2) * cross
+        y_sum += (y1 + y2) * cross
+    if not cross_sum:
+        return tuple(float(sum(axis) / len(vertices)) for axis in zip(*vertices))
+    return float(x_sum / (3 * cross_sum)), float(y_sum / (3 * cross_sum))
+
+
+def _localized(track: Track) -> bool:
+    _, upper = track.location()
+    if upper < 159.999999:
+        return True
+    # A certified circle may be smaller than the bounding rectangle.
+    disk = minimum_disk(tuple(tuple(map(Fraction, point)) for point in track.polygon))
+    return disk is not None and disk[1] < 160**2
+
+
+def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int, Track],
+                         unknown: tuple[int, ...], surveyed: set[Point], survey_options: tuple[Point, ...],
+                         *, require_survey: bool) -> ExactSnapshot:
+    actions = []
+    waypoints = []
+    rules = []
+    required = completed = 0
+    bit_indices = count()
+    for channel, track in sorted(tracks.items()):
+        requires = 0
+        if not _localized(track):
+            first = track.first_station
+            region = None if first is None else bearing_bands(first, track.axis, track.polygon)
+            if region is None:
+                raise ValueError(f"channel {channel} has no certified joint bearing region")
+            rule_set = _append_bearings(region, channel, track.observed, bit_indices, actions, waypoints)
+            parts, observed, band_rules = rule_set
+            requires |= parts
+            completed |= observed
+            rules.extend(band_rules)
+        point = geometric_center(track.polygon)
+        collected = 1 << next(bit_indices)
+        required |= collected
+        actions.append(Action(point, collected, requires, service_seconds=5))
+        waypoints.append(Waypoint("pickup", point, channel))
+
+    sweeps = set()
+    if require_survey:
+        points = tuple(dict.fromkeys((position, *survey_options, *(step.point for step in waypoints))))
+        for point in points:
+            if point not in surveyed:
+                sweeps.add(len(actions))
+                actions.append(Action(point, 0, channels=unknown))
+                waypoints.append(Waypoint("sweep", point))
+    return ExactSnapshot(position, active_channel, tuple(actions), tuple(waypoints), required, completed,
+                         tuple(rules), frozenset(sweeps), tuple(sorted(surveyed)), require_survey)
+
+
+def _append_bearings(region: JointBearingRegion, channel: int, observed: set[Point], bit_indices,
+                     actions: list[Action], waypoints: list[Waypoint]) -> tuple[int, int, list[Implication]]:
+    intervals = [(low, high, 1 << next(bit_indices)) for low, high in elementary_intervals(region)]
+    positions: dict[Point, int] = {}
+    rules = []
+    covered = completed = 0
+    for band in region.bands:
+        required = 0
+        for point in band.stops:
+            if point not in positions:
+                bit = 1 << next(bit_indices)
+                positions[point] = bit
+                if point in observed:
+                    completed |= bit
+                else:
+                    actions.append(Action(point, bit, channels=(channel,)))
+                    waypoints.append(Waypoint("bearing", point, channel))
+            required |= positions[point]
+        effects = sum(bit for low, high, bit in intervals if band.low <= low and band.high >= high)
+        if effects:
+            rules.append(Implication(required, effects))
+            covered |= effects
+    goal = sum(bit for _, _, bit in intervals)
+    if goal != covered:
+        raise ValueError(f"channel {channel} has an interval without a certified probe pair")
+    return goal, completed, rules
