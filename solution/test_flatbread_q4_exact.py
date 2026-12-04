@@ -36,11 +36,12 @@ class ExactRouteTests(unittest.TestCase):
             Action((22., 0.), 1, channels=(5, 6)),
             Action((0., 15.), 2, requires=1, service_seconds=5),
             Action((0., 16.), 2, requires=1, service_seconds=5),
+            Action((30., 30.), 4, requires=2, service_seconds=5),
         )
-        attempt = plan_exact_route((0., 0.), actions, 3, state_limit=1)
+        attempt = plan_exact_route((0., 0.), actions, 7, state_limit=1)
         self.assertFalse(attempt.optimal)
         self.assertIsNotNone(attempt.lower_units)
-        impossible = plan_exact_route((0., 0.), actions, 7)
+        impossible = plan_exact_route((0., 0.), actions, 15)
         self.assertTrue(impossible.optimal)
         self.assertIsNone(impossible.time)
 

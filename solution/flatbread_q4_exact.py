@@ -214,18 +214,29 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
     explicit_goal = goal & ~derived
     providers = {bit: tuple(index for index, action in enumerate(actions) if action.covers & bit)
                  for bit in bits(explicit_goal & ~completed)}
+    service_costs = tuple(action.service_seconds + 5 * len(action.channels) + max(0, len(action.channels) - 1)
+                          for action in actions)
 
     @lru_cache(maxsize=8192)
     def obligations(mask: int) -> tuple[tuple[int, ...], tuple[int, ...], int]:
         unique = {providers[bit][0] for bit in bits(mask) if len(providers[bit]) == 1}
         sites = tuple(sorted({locations[index] for index in unique}))
-        visit_seconds = sum(actions[index].service_seconds + 5 * len(actions[index].channels) +
-                            max(0, len(actions[index].channels) - 1)
-                            for index in unique)
+        visit_seconds = sum(service_costs[index] for index in unique)
         unforced = mask
         for index in unique:
             unforced &= ~actions[index].covers
-        return sites, tuple(bits(unforced)), visit_seconds
+        ordinary = tuple(sorted(bits(unforced), key=lambda bit: len(providers[bit])))
+        used: dict[int, int] = {}
+        for bit in ordinary:
+            # Charge this obligation an amount that every eligible
+            # action can still pay. No action is charged above its cost.
+            options = providers[bit]
+            charge = min(service_costs[index] - used.get(index, 0) for index in options)
+            if charge:
+                visit_seconds += charge
+                for index in options:
+                    used[index] = used.get(index, 0) + charge
+        return sites, ordinary, visit_seconds
 
     @lru_cache(maxsize=8192)
     def tree(sites: tuple[int, ...]) -> int:
@@ -275,8 +286,8 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
         return tuple(by_signature.values())
 
     initial = _State(completed, 0, current_channel, ExactTime(), ())
-    order_independent = not implications and all(
-        not action.requires and action.channels == actions[0].channels for action in actions)
+    active_channel_sets = {tuple(sorted(action.channels)) for action in actions if action.channels}
+    order_independent = not implications and len(active_channel_sets) <= 1 and all(not a.requires for a in actions)
     if order_independent and len(points) > 12:
         forced = sorted({indices[0] for indices in providers.values() if len(indices) == 1})
         marked = completed
