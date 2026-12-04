@@ -3,7 +3,7 @@ import unittest
 from dataclasses import asdict
 from itertools import permutations
 
-from flatbread_q3 import field_covered, guaranteed_bearing_radius, shared_second_bearings, solve_q3
+from flatbread_q3 import OmniSearch, field_covered, guaranteed_bearing_radius, shared_second_bearings
 from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
 from flatbread_route import precedence_route
 from flatbread_search import Track, covered_omni, ring
@@ -62,6 +62,37 @@ class Question3Tests(unittest.TestCase):
                     track.add(station, Reading("bearing", (bearing + error) % 360))
                     self.assertLessEqual(track.location()[1], bound)
 
+    def test_shared_station_skips_previously_observed_channels(self):
+        origin, station = (0., 0.), (700., 500.)
+        scenario = Scenario(3, 1, (Flatbread(3, (600., 0.), MIN_RECEPTION),
+                                   Flatbread(6, (700., 120.), MIN_RECEPTION)))
+        simulation = Simulator(scenario, log=True)
+        search = OmniSearch(simulation.robot, 3)
+        search.observe(3)
+        search.observe(6)
+        offers = shared_second_bearings(search.tracks, [station])
+        self.assertEqual(set(offers[station]), {3, 6})
+        simulation.robot.move(station)
+        search.observe(3)
+        self.assertEqual(search.measure_shared_station(station, (3, 6, 6, 8)), (6,))
+        self.assertEqual(search.measure_shared_station(station, (3, 6)), ())
+        listens = [action["channel"] for action in simulation.result()["actions"]
+                   if action["action"] == "listen" and action["position_m"] == station]
+        self.assertEqual(listens, [3, 6])
+        self.assertNotIn(station, search.scouted)
+        self.assertEqual(origin, search.tracks[3].first_station)
+
+    def test_search_discovers_all_sixteen_at_origin_without_extra_unknown_sweeps(self):
+        breads = tuple(Flatbread(channel, (400. * math.cos(channel), 400. * math.sin(channel)), MIN_RECEPTION)
+                       for channel in range(1, 17))
+        simulation = Simulator(Scenario(3, 2, breads), log=True)
+        search = OmniSearch(simulation.robot, 3)
+        search.run()
+        self.assertTrue(simulation.result()["complete"])
+        self.assertFalse(field_covered(search.scouted))
+        self.assertEqual(search.scouted, {(0., 0.)})
+        self.assertTrue(all(action.get("channel", 0) <= 16 for action in simulation.result()["actions"]))
+
     def test_blind_survey_finds_every_channel_at_minimum_range(self):
         # Obstinate edge targets, a saturated contact reading at the start,
         # and ten unused channels exercise discovery and termination.
@@ -73,12 +104,14 @@ class Question3Tests(unittest.TestCase):
             breads.append(Flatbread(channel, point, MIN_RECEPTION))
         simulation = Simulator(Scenario(3, 0, tuple(breads)))
 
-        solve_q3(simulation.robot)
+        search = OmniSearch(simulation.robot, 3)
+        search.run()
         result = simulation.result()
 
         self.assertTrue(result["complete"])
         self.assertEqual(result["eaten"], 10)
         self.assertEqual(result["uneaten_channels"], [])
+        self.assertTrue(field_covered(search.scouted))
 
     def test_open_route_bound_has_free_endpoint(self):
         self.assertEqual(minimum_travel_floor_mm(((0., 4.), (3., 4.), (3., 0.))), 10000)

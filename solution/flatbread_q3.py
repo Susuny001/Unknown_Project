@@ -177,6 +177,19 @@ class OmniSearch(Search):
         self._coverage_plan: SurveyArcs | None = None
         self._coverage_plan_key: tuple[frozenset[Point], tuple[tuple[Point, ...], ...]] | None = None
 
+    def measure_shared_station(self, station: Point, channels: Iterable[int]) -> tuple[int, ...]:
+        """Measure only still-pending channels that were not observed at this spot."""
+        current = self.robot.channel()
+        pending = tuple(sorted(
+            {channel for channel in channels if channel in self.tracks and station not in self.tracks[channel].observed},
+            key=lambda channel: (channel != current, channel),
+        ))
+        if pending:
+            self.robot.move(station)
+            for channel in pending:
+                self.observe(channel)
+        return pending
+
     def survey_near_origin(self) -> None:
         """Take one nearby bearing baseline for several tracks before the outer tour."""
         estimates = [(track, *track.location()) for track in self.tracks.values()]
