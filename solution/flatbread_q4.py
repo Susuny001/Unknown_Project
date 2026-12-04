@@ -21,6 +21,7 @@ class JointDirectionalSearch(Search):
         self.stalled_trials: dict[int, int] = {}
         self.extra_sweeps = 0
         self.required_sweeps: set[Point] = set()
+        self.route_proved = False
 
     def scout(self, station: Point) -> None:
         self.robot.move(station)
@@ -91,12 +92,20 @@ class JointDirectionalSearch(Search):
             scored.append((merit, probability, reduction, site))
         scored.sort(key=lambda row: -row[0])
         trials = []
+        fallback_seconds = 24. + min(120., belief.radius / 7.)
         for _, probability, reduction, site in scored[:5]:
             joint = probability
+            alternate = None
+            followup = (1 - probability) * fallback_seconds
             for _, _, _, other in scored[:10]:
                 if site.point != other.point and math.dist(site.point, other.point) <= 760:
-                    joint = max(joint, belief.good_union(site, other))
-            trials.append(Trial(channel, site.point, probability, joint, reduction))
+                    union = belief.good_union(site, other)
+                    extra = (math.dist(site.point, other.point) + math.dist(other.point, pickup)
+                             - math.dist(site.point, pickup)) / SPEED
+                    cost = (1 - probability) * (6. + max(0., extra)) + (1 - union) * fallback_seconds
+                    if cost < followup:
+                        joint, alternate, followup = union, other.point, cost
+            trials.append(Trial(channel, site.point, probability, joint, reduction, followup, alternate))
         return tuple(trials)
 
     def _plan(self, anchors: tuple[Point, ...], extras: tuple[Point, ...]) -> list[Stop]:
@@ -132,10 +141,12 @@ class JointDirectionalSearch(Search):
         networks = (required,) if replacement is None else (required, replacement)
         best = math.inf
         route = []
+        self.route_proved = True
         for network in networks:
             choices = tuple(point for point in optional if point not in network)
             planner = JointRoute(position, pickups, trials, network, choices, self.forecast, unknown, len(self.unknown))
             candidate = planner.plan()
+            self.route_proved &= planner.proved
             score = planner.score(candidate)
             if score < best:
                 best, route = score, candidate
@@ -181,8 +192,13 @@ class JointDirectionalSearch(Search):
                     "position": self.robot.position(),
                     "found": sorted(self.eaten | self.tracks.keys()),
                     "eaten": sorted(self.eaten),
+                    "finite_route_optimum_proved": self.route_proved,
                     "plan": [{"position": stop.point, "sweep": stop.sweep, "pickup": stop.pickup,
-                              "bearings": [trial.channel for trial in stop.trials]} for stop in plan],
+                              "bearings": [trial.channel for trial in stop.trials],
+                              "continuations": [{"channel": trial.channel, "alternate": trial.alternate,
+                                                 "p_first": trial.success, "p_union": trial.joint_success,
+                                                 "expected_s": trial.followup_seconds} for trial in stop.trials]}
+                             for stop in plan],
                 })
             self._perform(plan[0])
 

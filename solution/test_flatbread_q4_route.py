@@ -9,9 +9,10 @@ class JointDirectionalRouteTests(unittest.TestCase):
         start = (0., 0.)
         measure = (70., 40.)
         targets = {3: Pickup((10., 0.), 5.), 4: Pickup((5., 0.), 5.)}
-        trials = {3: (Trial(3, measure, 0.8, 0.9, 0.1),)}
+        trials = {3: (Trial(3, measure, 0.8, 0.9, 0.1, 8., (70., -40.)),)}
         planner = JointRoute(start, targets, trials, (), (), SweepForecast(), UnknownCount(16, 0.), 0)
         route = planner.plan()
+        self.assertTrue(planner.proved)
         self.assertEqual(route[0].pickup, 4)
         self.assertEqual(route[1].trials, trials[3])
         self.assertEqual(route[2].pickup, 3)
@@ -22,10 +23,11 @@ class JointDirectionalRouteTests(unittest.TestCase):
         forecast = SweepForecast()
         forecast.add(start)
         targets = {3: Pickup((720., -30.), 5.)}
-        trials = {3: (Trial(3, measure, 0.8, 0.9, 0.1),)}
+        trials = {3: (Trial(3, measure, 0.8, 0.9, 0.1, 8., (700., 270.)),)}
         planner = JointRoute(start, targets, trials, (measure,), (), forecast,
                              UnknownCount(1, forecast.remaining(forecast.actual)), 19)
         route = planner.plan()
+        self.assertTrue(planner.proved)
         self.assertEqual(route[0].point, measure)
         self.assertTrue(route[0].sweep)
         self.assertEqual(route[0].trials, trials[3])
