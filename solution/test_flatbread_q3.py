@@ -1,14 +1,32 @@
 import math
 import unittest
 from dataclasses import asdict
+from itertools import permutations
 
 from flatbread_q3 import field_covered, guaranteed_bearing_radius, shared_second_bearings, solve_q3
 from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
+from flatbread_route import precedence_route
 from flatbread_search import Track, covered_omni, ring
 from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Flatbread, Reading, Scenario, Simulator
 
 
 class Question3Tests(unittest.TestCase):
+    def test_joint_route_respects_only_required_precedence(self):
+        start = (0., 0.)
+        points = [(1., 0.), (3., 0.), (-2., 1.), (1., 2.), (-2., -1.)]
+        requirements = [1 << 3, 0, 1 << 3, 0, 0]
+        order = precedence_route(start, points, requirements)
+
+        def cost(route):
+            path = [start, *(points[index] for index in route)]
+            return sum(math.dist(a, b) for a, b in zip(path, path[1:]))
+
+        feasible = [candidate for candidate in permutations(range(len(points)))
+                    if candidate.index(3) < min(candidate.index(0), candidate.index(2))]
+        self.assertIn(tuple(order), feasible)
+        self.assertAlmostEqual(cost(order), min(map(cost, feasible)))
+        self.assertIsNone(precedence_route(start, points[:2], [2, 1]))
+
     def test_shifted_survey_can_cover_using_two_disks_on_a_ray(self):
         regular = ring(6, 1150.)
         shifted = ring(6, 1780.)[-1]
