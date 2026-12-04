@@ -275,6 +275,31 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
 
     order_independent = not implications and all(
         not action.requires and action.channels == actions[0].channels for action in actions)
+    if order_independent and len(points) > 12:
+        forced = sorted({indices[0] for indices in providers.values() if len(indices) == 1})
+        marked = completed
+        for index in forced:
+            marked |= actions[index].covers
+        if marked & goal == goal:
+            from flatbread_q4_path import mandatory_open_path
+
+            route_points = tuple(dict.fromkeys((start, *(actions[index].point for index in forced))))
+            tour = mandatory_open_path(route_points, state_limit)
+            if tour is not None:
+                ranked = {route_points[index]: rank for rank, index in enumerate(tour)}
+                heading = current_channel
+                position = 0
+                optimal_time = ExactTime()
+                schedule = []
+                for index in sorted(forced, key=lambda item: ranked[actions[item].point]):
+                    action = actions[index]
+                    heading, channels, duration = min(channel_orders(action.channels, heading),
+                                                      key=lambda order: order[2])
+                    place = locations[index]
+                    optimal_time = optimal_time.plus(action.service_seconds + duration, squares[position][place])
+                    schedule.append(ScheduledAction(index, channels))
+                    position = place
+                return ExactRoute(tuple(schedule), optimal_time, True, optimal_time.bounds()[0], 0)
 
     @lru_cache(maxsize=32768)
     def side(first: int, second: int, point: int) -> int:
