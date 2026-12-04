@@ -25,6 +25,10 @@ function formatTime(seconds) {
   return `${h ? `${pad(h)}:` : ""}${pad(Math.floor(whole / 60) % 60)}:${pad(whole % 60)}`;
 }
 
+function meanAtStop(result) {
+  return result.time_until_strategy_stops_s / result.total;
+}
+
 async function request(path, body) {
   if (online) return online.request(path, body);
   const response = await fetch(path, body === undefined ? {} : {
@@ -56,11 +60,16 @@ function loadGame(game, autoplay = false) {
   state.span = Math.max(2000, ...state.route.flat().map(Math.abs)) + 140;
   seek.max = Math.max(0.01, state.end);
   controls.forEach((control) => { control.disabled = false; });
+  const result = game.result;
   const verdict = $("verdict");
-  verdict.classList.toggle("pass", game.result.passes);
-  const comparison = game.result.threshold_inclusive === false ? "<" : "≤";
-  verdict.textContent = game.result.passes ? `本局达标 ${comparison}${game.result.threshold_seconds}s` : `本局未达标 ${game.result.threshold_seconds}s`;
-  if (!game.result.complete) verdict.textContent = "本局有漏吃";
+  const mean = meanAtStop(result);
+  const comparison = result.threshold_inclusive === false ? "<" : "≤";
+  const previousClock = Math.abs(result.seconds_per_flatbread - mean) > 1e-8;
+  const withinLimit = comparison === "<" ? mean < result.threshold_seconds : mean <= result.threshold_seconds;
+  const passes = previousClock ? result.complete && withinLimit : result.passes;
+  verdict.classList.toggle("pass", passes);
+  verdict.textContent = result.complete ? `本局${passes ? "达标" : "未达标"} · ${comparison}${result.threshold_seconds}s` : "本局有漏吃";
+  if (previousClock) verdict.textContent += ` · 原计时${result.passes ? "达标" : "未达标"}`;
   const download = $("download");
   if (online) {
     if (replayDownload) URL.revokeObjectURL(replayDownload);
@@ -710,7 +719,7 @@ function render() {
   const showResult = result && (!state.robotView || state.time >= state.end);
   $("eaten").textContent = !result ? "—" : showResult ? `${playback.eaten.size}/${result.total}` : String(playback.eaten.size);
   $("stop-duration").textContent = showResult ? formatTime(result.time_until_strategy_stops_s) : "—";
-  $("stop-mean").textContent = showResult ? result.seconds_per_flatbread.toFixed(1) : "—";
+  $("stop-mean").textContent = showResult ? meanAtStop(result).toFixed(1) : "—";
   $("verdict").hidden = !showResult;
   const activity = playback.action ? describe(playback.action, state.robotView) : result ? "回放结束" : "";
   const confirmation = result && !state.robotView && playback.action && state.time > result.collection_time_s && result.complete;
@@ -766,7 +775,7 @@ async function refreshHistory() {
     button.setAttribute("aria-current", String(item.id === state.game?.id));
     const title = document.createElement("span"); title.className = "history-top";
     const name = document.createElement("span"); name.textContent = `第 ${item.question} 问 · ${item.eaten}/${item.total}`;
-    const mean = document.createElement("span"); mean.textContent = `${item.seconds_per_flatbread.toFixed(1)} 秒/个`;
+    const mean = document.createElement("span"); mean.textContent = `${meanAtStop(item).toFixed(1)} 秒/个`;
     title.append(name, mean);
     const detail = document.createElement("span"); detail.className = "history-meta";
     detail.textContent = `${new Date(item.created_at).toLocaleString("zh-CN", { hour12: false })} · 种子 ${item.seed}`;
