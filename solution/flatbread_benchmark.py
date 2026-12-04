@@ -106,7 +106,7 @@ def main() -> None:
     parser.add_argument("--stop-at-streak", action="store_true", help="End at the first verified streak of ten.")
     parser.add_argument("--q4-joint", action="store_true", help="Use the joint directional development policy.")
     parser.add_argument("--q4-exact", action="store_true", help="Require a route proof before each Q4 action.")
-    parser.add_argument("--state-limit", type=int, help="Optional per-search limit for an exact Q4 diagnostic.")
+    parser.add_argument("--state-limit", type=int, help="Optional total state limit per Q4 observation snapshot.")
     parser.add_argument("--clock", choices=("last-bite", "stop"), default="last-bite",
                         help="Cutoff used to evaluate each game.")
     args = parser.parse_args()

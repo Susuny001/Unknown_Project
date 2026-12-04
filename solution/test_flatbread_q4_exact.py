@@ -83,7 +83,9 @@ class ExactRouteTests(unittest.TestCase):
 
     def test_integer_tree_certificate_matches_all_open_orders(self):
         points = ((2, 1), (5, 16), (-1, 0), (0, 3), (-1, -7), (6, 7), (8, -3))
-        order = mandatory_open_path(points, None)
+        solution = mandatory_open_path(points, None)
+        self.assertTrue(solution.proved)
+        order = solution.order
         self.assertEqual(set(order), set(range(len(points))))
 
         def travel(order):

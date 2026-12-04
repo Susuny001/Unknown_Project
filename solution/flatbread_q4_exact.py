@@ -219,7 +219,8 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
     def obligations(mask: int) -> tuple[tuple[int, ...], tuple[int, ...], int]:
         unique = {providers[bit][0] for bit in bits(mask) if len(providers[bit]) == 1}
         sites = tuple(sorted({locations[index] for index in unique}))
-        visit_seconds = sum(actions[index].service_seconds + 5 * len(actions[index].channels)
+        visit_seconds = sum(actions[index].service_seconds + 5 * len(actions[index].channels) +
+                            max(0, len(actions[index].channels) - 1)
                             for index in unique)
         unforced = mask
         for index in unique:
@@ -273,6 +274,7 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
                 by_signature[signature] = ending, order, duration
         return tuple(by_signature.values())
 
+    initial = _State(completed, 0, current_channel, ExactTime(), ())
     order_independent = not implications and all(
         not action.requires and action.channels == actions[0].channels for action in actions)
     if order_independent and len(points) > 12:
@@ -285,21 +287,20 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
 
             route_points = tuple(dict.fromkeys((start, *(actions[index].point for index in forced))))
             tour = mandatory_open_path(route_points, state_limit)
-            if tour is not None:
-                ranked = {route_points[index]: rank for rank, index in enumerate(tour)}
-                heading = current_channel
-                position = 0
-                optimal_time = ExactTime()
-                schedule = []
-                for index in sorted(forced, key=lambda item: ranked[actions[item].point]):
-                    action = actions[index]
-                    heading, channels, duration = min(channel_orders(action.channels, heading),
-                                                      key=lambda order: order[2])
-                    place = locations[index]
-                    optimal_time = optimal_time.plus(action.service_seconds + duration, squares[position][place])
-                    schedule.append(ScheduledAction(index, channels))
-                    position = place
-                return ExactRoute(tuple(schedule), optimal_time, True, optimal_time.bounds()[0], 0)
+            ranked = {route_points[index]: rank for rank, index in enumerate(tour.order)}
+            heading = current_channel
+            position = 0
+            travel_time = ExactTime()
+            schedule = []
+            for index in sorted(forced, key=lambda item: ranked[actions[item].point]):
+                action = actions[index]
+                heading, channels, duration = min(channel_orders(action.channels, heading), key=lambda order: order[2])
+                place = locations[index]
+                travel_time = travel_time.plus(action.service_seconds + duration, squares[position][place])
+                schedule.append(ScheduledAction(index, channels))
+                position = place
+            lower = travel_time.bounds()[0] if tour.proved else bound(initial)
+            return ExactRoute(tuple(schedule), travel_time, tour.proved, lower, tour.expanded)
 
     @lru_cache(maxsize=32768)
     def side(first: int, second: int, point: int) -> int:
@@ -337,7 +338,6 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
             state = chosen
         return state
 
-    initial = _State(completed, 0, current_channel, ExactTime(), ())
     tickets = count()
     queue = [(bound(initial), next(tickets), initial)]
     initial_key = completed, 0, signatures.get(current_channel, 0)
@@ -379,7 +379,7 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
                               current_channel: int = 1, state_limit: int | None = None,
                               witness_limit: int | None = None,
                               implications: tuple[Implication, ...] = (),
-                              completed: int = 0) -> ExactCoverageRoute:
+                              completed: int = 0, prior_witnesses: tuple[CoverageWitness, ...] = ()) -> ExactCoverageRoute:
     """Prove the shortest route for the supplied sites with continuous arena coverage.
 
     A witness adds a necessary requirement. When the cheapest relaxed
@@ -390,6 +390,8 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
         raise ValueError("each sweep must refer to one of the supplied actions")
     if witness_limit is not None and witness_limit <= 0:
         raise ValueError("the optional witness limit must be positive")
+    if state_limit is not None and state_limit <= 0:
+        raise ValueError("the optional state limit must be positive")
     actions = list(candidates)
     next_bit = 1 << max([goal.bit_length(), completed.bit_length(), *(a.covers.bit_length() for a in actions),
                          *(a.requires.bit_length() for a in actions), *(r.covers.bit_length() for r in implications),
@@ -407,6 +409,11 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
 
     by_point = tuple(sorted(sweeps))
     possible_points = tuple(dict.fromkeys(candidates[index].point for index in by_point))
+    for witness in prior_witnesses:
+        if witness_limit is not None and len(witnesses) >= witness_limit:
+            break
+        if witness not in witnesses and not any(witness.receives_at(station) for station in surveyed):
+            add_requirement(witness)
     if len(possible_points) <= 32:
         for omitted in possible_points:
             if witness_limit is not None and len(witnesses) >= witness_limit:
@@ -415,18 +422,23 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
             witness = uncovered_heading(remaining)
             if witness is not None and witness not in witnesses:
                 add_requirement(witness)
+    expanded = 0
     while True:
         active = [index for index, action in enumerate(actions) if action.covers]
+        remaining = None if state_limit is None else state_limit - expanded
         result = plan_exact_route(start, tuple(actions[index] for index in active), goal,
-                                  current_channel=current_channel, state_limit=state_limit,
+                                  current_channel=current_channel, state_limit=remaining,
                                   implications=implications, completed=completed)
-        result = replace(result, actions=tuple(replace(step, index=active[step.index]) for step in result.actions))
+        expanded += result.expanded_states
+        result = replace(result, actions=tuple(replace(step, index=active[step.index]) for step in result.actions),
+                         expanded_states=expanded)
         if result.time is None:
             return ExactCoverageRoute(result, tuple(witnesses), False)
         stations = (*surveyed, *(actions[step.index].point for step in result.actions if step.index in sweeps))
         witness = uncovered_heading(stations)
         if witness is None and certifies_arena_exact(stations):
             return ExactCoverageRoute(result, tuple(witnesses), True)
-        if witness is None or witness_limit is not None and len(witnesses) >= witness_limit:
+        if (witness is None or witness_limit is not None and len(witnesses) >= witness_limit or
+                state_limit is not None and expanded >= state_limit):
             return ExactCoverageRoute(replace(result, optimal=False), tuple(witnesses), False)
         add_requirement(witness)
