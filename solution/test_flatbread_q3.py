@@ -3,7 +3,10 @@ import unittest
 from dataclasses import asdict
 from itertools import permutations
 
-from flatbread_q3 import OmniSearch, RangeIntegratedCover, field_covered, guaranteed_bearing_radius, shared_second_bearings
+from flatbread_q3 import (
+    JointOmniSearch, OmniSearch, RangeIntegratedCover, Visit, field_covered,
+    guaranteed_bearing_radius, shared_second_bearings,
+)
 from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
 from flatbread_route import precedence_route
 from flatbread_search import Track, covered_omni, ring
@@ -11,6 +14,36 @@ from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Flatbread, Reading,
 
 
 class Question3Tests(unittest.TestCase):
+    def test_joint_cost_order_matches_exhaustive_search(self):
+        origin = (0., 0.)
+        scenario = Scenario(3, 1, (Flatbread(2, (650., 30.), MIN_RECEPTION),
+                                   Flatbread(3, (120., 340.), MIN_RECEPTION),
+                                   Flatbread(4, (-400., 99.), MIN_RECEPTION)))
+        search = JointOmniSearch(Simulator(scenario).robot)
+        search.scout(origin)
+        radii = {2: 540., 3: 630., 4: 300.}
+        first_survey, second_survey, bearing = (980., -540.), (740., 830.), (-180., 40.)
+        visits = [Visit((680., 30.), pickup=2), Visit((90., 420.), pickup=3),
+                  Visit((-400., 85.), pickup=4), Visit(first_survey, survey=True),
+                  Visit(second_survey, survey=True), Visit(bearing, bearings=(2,))]
+        effects = {first_survey: {3: 100., 4: 120.}, second_survey: {3: 50.}, bearing: {2: 40.}}
+
+        def opening_penalty(first):
+            return 6. if first.survey else 0.
+
+        feasible = [list(order) for order in permutations(visits) if order.index(visits[5]) < order.index(visits[0])]
+        for integrate_range in (False, True):
+            def forecast(order):
+                return (search.forecast(origin, order, radii, effects, integrate_range=integrate_range)
+                        + opening_penalty(order[0]))
+
+            score, order = search.exact_forecast_route(
+                origin, visits, radii, effects, opening_penalty, integrate_range=integrate_range,
+            )
+            self.assertIn(order, feasible)
+            self.assertAlmostEqual(score, forecast(order))
+            self.assertAlmostEqual(score, min(map(forecast, feasible)))
+
     def test_reception_radius_is_shared_by_negative_readings_at_different_stations(self):
         cover = RangeIntegratedCover()
         cover.x[0] = cover.y[0] = 0.

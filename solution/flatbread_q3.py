@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import combinations, permutations
 
 import numpy as np
@@ -466,43 +467,104 @@ class JointOmniSearch(OmniSearch):
                 return [Visit(point, survey=True) if stop == visit else stop for stop in surveys]
         return surveys
 
+    def count_weights(self, mass: float) -> tuple[list[tuple[int, float]], float]:
+        found = len(self.eaten) + len(self.tracks)
+        counts = range(max(10, found), MAX_FLATBREADS + 1)
+        weights = [(count - found, math.comb(count, found) * mass**(count - found)) for count in counts]
+        return weights, sum(weight for _, weight in weights)
+
+    def forecast_leg(self, position: Point, visit: Visit, pending: dict[int, float],
+                     effects: dict[Point, dict[int, float]]) -> float:
+        step = math.dist(position, visit.point) / SPEED
+        if visit.survey:
+            step += 6 * len(self.unknown)
+        for channel, bound in effects.get(visit.point, {}).items():
+            if channel in pending and (visit.survey or channel in visit.bearings):
+                if self.service(pending[channel]) - self.service(bound) > 6 or channel in visit.bearings:
+                    pending[channel] = min(pending[channel], bound)
+                    step += 6.
+        if visit.pickup is not None:
+            step += self.service(pending.pop(visit.pickup))
+        return step
+
+    def coverage_after(self, point: Point, samples: np.ndarray, integrate_range: bool) -> np.ndarray:
+        if integrate_range:
+            return self.range_cover.after(point, samples)
+        return samples & ~self.cover.visible(point)
+
     def forecast(self, position: Point, visits: list[Visit], radii: dict[int, float],
                  effects: dict[Point, dict[int, float]], *, integrate_range: bool = False) -> float:
         pending = dict(radii)
         samples = self.range_cover.remaining if integrate_range else self.cover.remaining
         uncovered = max(1e-8, float(samples.sum()))
-        mass = uncovered / len(samples)
-        found = len(self.eaten) + len(self.tracks)
-        counts = range(max(10, found), MAX_FLATBREADS + 1)
-        weights = [(count - found, math.comb(count, found) * mass**(count - found)) for count in counts]
-        normalization = sum(weight for _, weight in weights)
+        weights, normalization = self.count_weights(uncovered / len(samples))
         chance_left = 1 - next((weight for count, weight in weights if count == 0), 0.) / normalization
         total = expected = 0.
         for visit in visits:
-            step = math.dist(position, visit.point) / SPEED
-            if visit.survey:
-                step += 6 * len(self.unknown)
-            for channel, bound in effects.get(visit.point, {}).items():
-                if channel in pending and (visit.survey or channel in visit.bearings):
-                    if self.service(pending[channel]) - self.service(bound) > 6 or channel in visit.bearings:
-                        pending[channel] = min(pending[channel], bound)
-                        step += 6.
-            if visit.pickup is not None:
-                step += self.service(pending[visit.pickup])
-            expected += step * (1. if pending else chance_left)
+            weight = 1. if pending else chance_left
+            step = self.forecast_leg(position, visit, pending, effects)
+            expected += step * weight
             total += step
-            if visit.pickup is not None:
-                del pending[visit.pickup]
             if visit.survey:
-                if integrate_range:
-                    samples = self.range_cover.after(visit.point, samples)
-                else:
-                    samples = samples & ~self.cover.visible(visit.point)
+                samples = self.coverage_after(visit.point, samples, integrate_range)
                 observed_fraction = 1 - float(samples.sum()) / uncovered
                 chance_left = sum(weight * (1 - observed_fraction**count)
                                   for count, weight in weights) / normalization
             position = visit.point
         return expected + 0.35 * total
+
+    def exact_forecast_route(self, position: Point, visits: list[Visit], radii: dict[int, float],
+                             effects: dict[Point, dict[int, float]], opening_penalty: Callable[[Visit], float],
+                             *, integrate_range: bool = False) -> tuple[float, list[Visit]]:
+        """Minimize the forecast over all orders of these fixed visits."""
+        full = (1 << len(visits)) - 1
+        initial = self.range_cover.remaining if integrate_range else self.cover.remaining
+        uncovered = max(1e-8, float(initial.sum()))
+        weights, normalization = self.count_weights(uncovered / len(initial))
+        survey_mask = sum(1 << index for index, visit in enumerate(visits) if visit.survey)
+        prerequisites = [sum(1 << index for index, other in enumerate(visits) if visit.pickup in other.bearings)
+                         for visit in visits]
+
+        @lru_cache(maxsize=None)
+        def remaining(surveyed: int) -> np.ndarray:
+            if not surveyed:
+                return initial
+            bit = surveyed & -surveyed
+            visit = visits[bit.bit_length() - 1]
+            return self.coverage_after(visit.point, remaining(surveyed ^ bit), integrate_range)
+
+        @lru_cache(maxsize=None)
+        def chance_left(surveyed: int) -> float:
+            if not surveyed:
+                return 1 - next((weight for count, weight in weights if count == 0), 0.) / normalization
+            observed = 1 - float(remaining(surveyed).sum()) / uncovered
+            return sum(weight * (1 - observed**count) for count, weight in weights) / normalization
+
+        @lru_cache(maxsize=None)
+        def best(visited: int, last: int, pending: tuple[tuple[int, float], ...]) -> tuple[float, tuple[int, ...]]:
+            if visited == full:
+                return 0., ()
+            start = position if last == -1 else visits[last].point
+            weight = (1. if pending else chance_left(visited & survey_mask)) + 0.35
+            result = math.inf, ()
+            # Two orders with the same visited stops can retain different
+            # known-channel radii because weak extra readings are skipped.
+            for index, visit in enumerate(visits):
+                bit = 1 << index
+                if visited & bit or prerequisites[index] & ~visited:
+                    continue
+                updated = dict(pending)
+                step = self.forecast_leg(start, visit, updated, effects)
+                rest, order = best(visited | bit, index, tuple(updated.items()))
+                score = step * weight + rest
+                if not visited:
+                    score += opening_penalty(visit)
+                if score < result[0]:
+                    result = score, (index, *order)
+            return result
+
+        score, order = best(0, -1, tuple(radii.items()))
+        return score, [visits[index] for index in order]
 
     def choose_visit(self, position: Point, rings: list[tuple[Point, ...]], needs_survey: bool) -> Visit:
         locations = {channel: track.location() for channel, track in self.tracks.items()}
@@ -535,14 +597,37 @@ class JointOmniSearch(OmniSearch):
                 shortlisted.append((self.travel(position, route), route, adjusted))
         sites = [visit.point for _, _, surveys in shortlisted for visit in surveys]
         shared = shared_second_bearings(self.tracks, [position, *sites])
+        remaining_mass = max(1e-8, float(self.cover.remaining.mean()))
+        ready_nearby = any(radii[visit.pickup] <= 29. and math.dist(position, visit.point) <= 600.
+                           for visit in pickups)
+
+        def opening_penalty(first: Visit) -> float:
+            if ready_nearby and first.survey and self.cover.gain(first.point) <= 0.07 * remaining_mass:
+                # A difference of one channel reading is too small to prefer a
+                # mostly overlapping sweep to an already localized pickup.
+                return 6.
+            return 0.
+
+        def comparable_cost(candidate):
+            score, sequence, _ = candidate
+            return score + opening_penalty(sequence[0])
+
         candidates = []
+        exact_sets = set()
         for _, visits, surveys in shortlisted:
-            candidates.append((self.forecast(position, visits, radii, shared), visits, surveys))
+            alternatives = [(self.forecast(position, visits, radii, shared), visits, surveys)]
             if pickups and surveys:
                 take_first = self.ordered(position, pickups)
                 finish_surveys = self.ordered(take_first[-1].point, surveys)
                 sequence = take_first + finish_surveys
-                candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
+                alternatives.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
+            candidates.extend(alternatives)
+            key = frozenset(visits)
+            if 1 < len(visits) <= 8 and key not in exact_sets:
+                exact_sets.add(key)
+                score, sequence = self.exact_forecast_route(position, visits, radii, shared, opening_penalty)
+                if score + 1e-8 < min(map(comparable_cost, alternatives)):
+                    candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
         _, visits, surveys = shortlisted[0]
         if 1 < len(visits) <= 9:
             order = precedence_route(position, [visit.point for visit in visits], [0] * len(visits))
@@ -550,7 +635,6 @@ class JointOmniSearch(OmniSearch):
                 raise ArithmeticError("an unconstrained route always exists")
             sequence = [visits[index] for index in order]
             candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
-        remaining_mass = max(1e-8, float(self.cover.remaining.mean()))
         for site, bound in shared.items():
             if site != position and (len(bound) < 2 or self.cover.gain(site) > 0.07 * remaining_mass):
                 continue
@@ -574,19 +658,6 @@ class JointOmniSearch(OmniSearch):
                     sequence = [bearing, *self.ordered(site, base)]
                 if sequence[0] == bearing:
                     candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
-        ready_nearby = any(radii[visit.pickup] <= 29. and math.dist(position, visit.point) <= 600.
-                           for visit in pickups)
-
-        def comparable_cost(candidate):
-            score, sequence, _ = candidate
-            first = sequence[0]
-            if (ready_nearby and first.survey
-                    and self.cover.gain(first.point) <= 0.07 * remaining_mass):
-                # A difference of one channel reading is too small to prefer a
-                # mostly overlapping sweep to an already localized pickup.
-                return score + 6.
-            return score
-
         _, selected, surveys = min(candidates, key=comparable_cost)
         if selected[0].survey:
             # Refine the station in the same neighborhood. A different finite
