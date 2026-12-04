@@ -177,9 +177,11 @@ class JointDirectionalSearch(Search):
         best = math.inf
         route = []
         self.route_proved = True
+        elapsed = self.robot.elapsed_seconds() if self.robot.elapsed_seconds is not None else 0.
         for network in networks:
             choices = tuple(point for point in optional if point not in network)
-            planner = JointRoute(position, pickups, trials, network, choices, self.forecast, unknown, len(self.unknown))
+            planner = JointRoute(position, pickups, trials, network, choices, self.forecast, unknown,
+                                 len(self.unknown), elapsed)
             candidate = planner.plan()
             self.route_proved &= planner.proved
             score = planner.score(candidate)
