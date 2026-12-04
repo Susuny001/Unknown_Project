@@ -1,11 +1,32 @@
 import unittest
+from unittest.mock import patch
 
+from flatbread_benchmark import evaluate
 from flatbread_route import plan_confirmation_route
 from flatbread_search import DirectionalCover, Search, Track, covered_omni, solve, survey_anchors
 from flatbread_simulator import Flatbread, Scenario, Simulator, generate
 
 
 class FlatbreadSearchTests(unittest.TestCase):
+    def test_benchmark_acceptance_defaults_to_strategy_stop(self):
+        scenario = Scenario(4, 0, (Flatbread(1, (0., 0.), 1000.),))
+
+        def collect_and_confirm(robot, question):
+            robot.identify(1)
+            robot.eat(1)
+            robot.move((1300., 0.))
+
+        with patch("flatbread_benchmark.generate", return_value=scenario), patch(
+            "flatbread_benchmark.solve", side_effect=collect_and_confirm
+        ):
+            formal = evaluate(4, 0, 1)["cases"][0]
+            comparison = evaluate(4, 0, 1, clock="last-bite")["cases"][0]
+        self.assertTrue(formal["complete"])
+        self.assertEqual((formal["acceptance_clock"], formal["seconds_per_flatbread"]), ("stop", 265.))
+        self.assertFalse(formal["passes"])
+        self.assertEqual(comparison["seconds_per_flatbread"], 5.)
+        self.assertTrue(comparison["passes"])
+
     def test_omnidirectional_anchors_cover_all_sectors(self):
         for rotation in (0., 0.25, 1.4):
             self.assertTrue(covered_omni({(0., 0.), *survey_anchors(3, rotation)}))
