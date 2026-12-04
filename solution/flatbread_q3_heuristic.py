@@ -14,7 +14,7 @@ from random import Random
 import numpy as np
 
 from flatbread_q3 import JointOmniSearch, Visit, field_covered, shared_second_bearings
-from flatbread_search import ERROR, ring
+from flatbread_search import ERROR, OPTICAL_CLEARANCE, Track, ring
 from flatbread_simulator import (
     ARENA_RADIUS, MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION, SPEED, Flatbread, Point, Scenario, Simulator, generate,
 )
@@ -171,6 +171,21 @@ class HeuristicOmniSearch(GeometricRoute):
     def survey_near_origin(self) -> None:
         # A near-origin bearing is an optional route task, like any later one.
         return
+
+    def worth_refining_after_survey(self, track: Track, center: Point, radius: float) -> bool:
+        if len(track.positive) >= 2 and radius <= OPTICAL_CLEARANCE:
+            x, y, weights = track.omnidirectional_samples(11, 48)
+            if weights.any():
+                mean_gap = float(np.average(np.hypot(x - center[0], y - center[1]), weights=weights))
+                # Two route legs meeting at a target can gain at most twice
+                # the error of approaching its already safe optical center.
+                if 2 * mean_gap / SPEED < 5.:
+                    return False
+        if len(track.positive) >= 2 and radius <= 65.:
+            channel = next(channel for channel, item in self.tracks.items() if item is track)
+            if self.contact_before_bearing(channel, track, self.robot.position()) is not None:
+                return False
+        return super().worth_refining_after_survey(track, center, radius)
 
     def opening_worlds(self, positions: dict[int, np.ndarray]) -> list[Scenario]:
         rng = Random(4381)
