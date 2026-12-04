@@ -30,6 +30,27 @@ class DetectionMassBounds:
                      for low, high in self.new_hits)
 
 
+def shorter_discovery_wait_after(favored_seconds: Fraction, other_seconds: Fraction,
+                                 favored_hit_lower: Fraction, other_hit_upper: Fraction,
+                                 remaining_counts: range) -> Fraction | None:
+    """Certify a smaller expected wait to a successful sweep or the deadline.
+
+    Use an upper bound on the favored sweep's completion time and a lower
+    bound on the other's. Every deadline strictly after the returned time
+    has the advantage for all the supplied positive remaining counts.
+    """
+    if (not remaining_counts or min(remaining_counts) <= 0 or
+            favored_hit_lower <= other_hit_upper):
+        return None
+    deadline = max(favored_seconds, other_seconds)
+    for count in remaining_counts:
+        favored_any = 1 - (1 - favored_hit_lower)**count
+        other_any = 1 - (1 - other_hit_upper)**count
+        start = (favored_seconds * favored_any - other_seconds * other_any) / (favored_any - other_any)
+        deadline = max(deadline, start)
+    return deadline
+
+
 @lru_cache(maxsize=1)
 def _pi_interval() -> tuple[Fraction, Fraction]:
     def arctan_interval(reciprocal: int) -> tuple[Fraction, Fraction]:

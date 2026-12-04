@@ -1,7 +1,7 @@
 import unittest
 from fractions import Fraction
 
-from flatbread_q4_probability import detection_mass_bounds
+from flatbread_q4_probability import detection_mass_bounds, shorter_discovery_wait_after
 
 
 class DirectionalProbabilityTests(unittest.TestCase):
@@ -16,3 +16,8 @@ class DirectionalProbabilityTests(unittest.TestCase):
         prior = ((0., 0.),)
         report = detection_mass_bounds(prior, ((0., 0.), (10000., 0.)), depth=4)
         self.assertEqual(report.new_hits, ((0, 0), (0, 0)))
+
+    def test_longer_approach_has_a_provable_discovery_deadline(self):
+        deadline = shorter_discovery_wait_after(Fraction(10), Fraction(5),
+                                                Fraction(1, 2), Fraction(1, 4), range(1, 2))
+        self.assertEqual(deadline, 15)

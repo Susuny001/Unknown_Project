@@ -147,6 +147,8 @@
 
 用相同四个公共补扫位置给还未听到的频道加负读数约束。以一个确实存在的未知频道为条件，南侧候选的发现概率在 17.00%–26.51%，东缘候选在 1.63%–2.70%。区间按位置、半径和所有朝向逐格给出保守界，端点向外取整。两段不相交，说明此时南侧的发现优势可以从当时的观测推出。回放压缩包保留原始整数体积和概率分数。
 
+从当前停点起，走到南侧并扫完未知频道需约 344.14 秒，东缘约 223.50 秒。已发现八枚，实际还剩两到八枚。逐个剩余枚数用概率界检查，观察窗口长于 385.13 秒时，南侧的首轮发现期望等待更短。这个界已计移动、读频和切频，原始分数在 `64127-discovery-window.json`。
+
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --choose-sweeps
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --detection-bounds
