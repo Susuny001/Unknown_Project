@@ -15,6 +15,8 @@
 
 - [搜索策略、覆盖证明、运行和验收说明](solution/flatbread-search.md)
 - [第三问补扫站与取食顺序的全局搜索](solution/replays/q3/global-last-sweep.md)
+- [第三问二测点好区图](solution/question3-good-region.png)：固定首测在原点、示向 +y，色带为二测后外接圆半径的保证上界；160 m 等值线外侧的两瓣为好区。
+- [第三问二测好区随门槛 R 的变化](solution/question3-good-region-thresholds.png)：R=20、40、80、160、320 m 并排对比；20、40 m 无好区，80 m 起出现两瓣。
 - [本地模拟器和随机位置生成器](solution/flatbread_simulator.py)与[连续局验收脚本](solution/flatbread_benchmark.py)
 - [随机开局、历史记录与回放软件](solution/flatbread_replay.py)
 - [Windows 64 位构建与下载](https://github.com/Susuny001/Unknown_Project/actions/workflows/build-flatbread-replay.yml)
@@ -24,6 +26,12 @@
 公开页使用 GitHub Pages。选择第三问或第四问，可随机开局、输入种子复跑、验收十个连续种子，以及查看和导出逐动作回放。正式验收逐局要求全吃完。第三问每局 `t ≤ 200 秒/个`，第四问每局 `t ≤ 300 秒/个`。连续十局都满足才通过。[烧饼搜寻在线测试](https://susuny001.github.io/Unknown_Project/)
 
 频道号写在烧饼圆标中。烧饼的蓝、橙、紫色分别表示一测、二测和三测及以上，已取食为灰绿。开启机器狗视角后，方向线来自已经完成的测向，只有实际识别后才显示烧饼坐标。动作日志可折叠，点击其中一行可跳到该动作。
+
+### 地图编辑器
+
+公开页新增「地图编辑器」：第三问、第四问各有一张独立地图。点地图放置烧饼，拖动可移动，点选后可改频道、坐标、接收半径；第四问还能设置定向朝向或全向。每问最多 16 枚。地图自动保存在当前浏览器，可导出、导入 JSON，填好测向种子后点「用此地图开局」直接跑这局自定地图。桌面版使用同一界面和同一套 `flatbread_game.play_custom` 入口。
+
+地图 JSON 的 `flatbreads` 每项包含 `channel`、`position`、`reception_radius`，第四问另有 `direction_deg`（`null` 表示全向）。校验失败或位置越界时页面会直接提示。
 
 算法在浏览器内运行，回放历史保存在当前浏览器。开始测试时加载最新发布的算法提交。连续十局固定使用开始时的同一版本，导出的 JSON 带有提交号。网页和桌面版共用 Python 模拟与搜索代码。浏览器的 WebAssembly 运行环境与桌面 Python 有少量浮点差异，部分种子的动作时间可能略有差别。
 
