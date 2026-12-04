@@ -64,6 +64,26 @@ class JointDirectionalSearch(Search):
                 scored.append((expected / (scan_time + travel), point))
         return tuple(point for _, point in sorted(scored, reverse=True)[:9])
 
+    def _shared_sweeps(self, position: Point, required: tuple[Point, ...], optional: tuple[Point, ...],
+                       trials: dict[int, tuple[Trial, ...]], unknown: UnknownCount) -> tuple[Point, ...]:
+        if not required or self.extra_sweeps >= 3:
+            return ()
+        assigned = self.scouted | set(required) | set(optional)
+        candidates: dict[Point, list[Trial]] = {}
+        for choices in trials.values():
+            for trial in choices:
+                if trial.point not in assigned:
+                    candidates.setdefault(trial.point, []).append(trial)
+        scores = []
+        for point, services in candidates.items():
+            covered = self.forecast.actual.combined(self.forecast.footprint(point))
+            detections = unknown.expected_between(unknown.remaining, self.forecast.remaining(covered))
+            if detections >= 0.12:
+                benefit = detections + sum(0.3 + 0.35 * trial.success for trial in services)
+                cost = math.dist(position, point) / SPEED + 6 * (len(self.unknown) + len(services))
+                scores.append((benefit / cost, point))
+        return tuple(point for _, point in sorted(scores, reverse=True)[:6])
+
     def _bearings(self, channel: int, track: Track, belief: BearingBelief, position: Point,
                   receivers: tuple[Point, ...], pickup: Point, neighbors: list[Point]) -> tuple[Trial, ...]:
         first = track.first_station
@@ -139,21 +159,20 @@ class JointDirectionalSearch(Search):
                 estimates[channel] = beliefs[channel].mean_position(estimates[channel][0]), radius
         centers = [point for point, _ in estimates.values()]
         optional = self._survey_choices(position, required, extras, centers, unknown)
-        replacement = self.forecast.replacement(self.scouted, required, (position, *centers, *optional),
-                                               position, centers)
-        alternative = () if replacement is None else tuple(point for point in replacement if point not in required)
         trials = {}
         pickups = {}
         for channel, (point, radius) in estimates.items():
             belief = beliefs.get(channel)
             options = () if belief is None else self._bearings(channel, self.tracks[channel], belief, position,
-                     (*required, *optional, *alternative), point, [other for other in centers if other != point])
+                     (*required, *optional), point, [other for other in centers if other != point])
             if options:
                 trials[channel] = options
             distance_reserve = min(radius, LOCALIZED_RADIUS) / 15.
             if belief is not None and not options:
                 distance_reserve = min(180., radius / 3.)
             pickups[channel] = Pickup(point, 6. + distance_reserve)
+        optional += self._shared_sweeps(position, required, optional, trials, unknown)
+        replacement = self.forecast.replacement(self.scouted, required, (position, *centers, *optional), position, centers)
         networks = (required,) if replacement is None else (required, replacement)
         best = math.inf
         route = []
@@ -212,6 +231,7 @@ class JointDirectionalSearch(Search):
             if self.trace is not None:
                 self.trace({
                     "position": self.robot.position(),
+                    "elapsed_s": None if self.robot.elapsed_seconds is None else self.robot.elapsed_seconds(),
                     "found": sorted(self.eaten | self.tracks.keys()),
                     "eaten": sorted(self.eaten),
                     "finite_route_optimum_proved": self.route_proved,

@@ -52,6 +52,9 @@ class JointRoute:
         self.unheard_channels = unheard_channels
         self.discoveries: dict[Point, Point] = {}
         self.proved = False
+        available = dict.fromkeys((*required, *optional))
+        self._sweep_bits = {point: 1 << index for index, point in enumerate(available)}
+        self._coverage = {0: (forecast.actual, forecast.remaining(forecast.actual))}
         by_point: dict[Point, list[Trial]] = {}
         for choices in trials.values():
             for choice in choices:
@@ -142,14 +145,19 @@ class JointRoute:
         seconds = 0.
         position = self.position
         pending = len(self.pickups)
-        covered = self.forecast.actual
+        surveyed = 0
+        covered, remaining = self._coverage[0]
         detections = []
         for index, stop in enumerate(route):
-            remaining = self.forecast.remaining(covered)
             seconds += self._step_cost(position, stop, remaining, pending > 0)
             if stop.sweep:
-                covered = covered.combined(self.forecast.footprint(stop.point))
-                discovered = self.unknown.expected_between(remaining, self.forecast.remaining(covered))
+                surveyed |= self._sweep_bits[stop.point]
+                if surveyed not in self._coverage:
+                    added = covered.combined(self.forecast.footprint(stop.point))
+                    self._coverage[surveyed] = added, self.forecast.remaining(added)
+                revised, after = self._coverage[surveyed]
+                discovered = self.unknown.expected_between(remaining, after)
+                covered, remaining = revised, after
                 if discovered > 0.005:
                     detections.append((index, discovered))
             pending -= stop.pickup is not None
