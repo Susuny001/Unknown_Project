@@ -25,6 +25,12 @@
 
 频道号写在烧饼圆标中。烧饼的蓝、橙、紫色分别表示一测、二测和三测及以上，已取食为灰绿。开启机器狗视角后，方向线来自已经完成的测向，只有实际识别后才显示烧饼坐标。动作日志可折叠，点击其中一行可跳到该动作。
 
+### 地图编辑器
+
+公开页新增「地图编辑器」：第三问、第四问各有一张独立地图。点地图放置烧饼，拖动可移动，点选后可改频道、坐标、接收半径；第四问还能设置定向朝向或全向。每问最多 16 枚。地图自动保存在当前浏览器，可导出、导入 JSON，填好测向种子后点「用此地图开局」直接跑这局自定地图。桌面版使用同一界面和同一套 `flatbread_game.play_custom` 入口。
+
+地图 JSON 的 `flatbreads` 每项包含 `channel`、`position`、`reception_radius`，第四问另有 `direction_deg`（`null` 表示全向）。校验失败或位置越界时页面会直接提示。
+
 算法在浏览器内运行，回放历史保存在当前浏览器。开始测试时加载最新发布的算法提交。连续十局固定使用开始时的同一版本，导出的 JSON 带有提交号。网页和桌面版共用 Python 模拟与搜索代码。浏览器的 WebAssembly 运行环境与桌面 Python 有少量浮点差异，部分种子的动作时间可能略有差别。
 
 仓库的 Pages 来源设为 GitHub Actions，且 `github-pages` 环境允许 `codex/bearing-geometry` 部署。分支更新时会自动构建、验证和发布，页面右上角显示实际发布的算法提交。[Pages 设置](https://github.com/Susuny001/Unknown_Project/settings/pages) · [环境设置](https://github.com/Susuny001/Unknown_Project/settings/environments) · [发布工作流](https://github.com/Susuny001/Unknown_Project/actions/workflows/deploy-flatbread-web.yml)

@@ -102,6 +102,28 @@ input[type="checkbox"], input[type="range"] { accent-color: var(--green); }
 .segmented span { display: block; text-align: center; padding: 9px 3px; border-radius: 4px; color: var(--muted); font-size: 12px; }
 .segmented input:checked + span { background: white; color: var(--green-dark); font-weight: 700; box-shadow: 0 1px 5px #1c33261a; }
 .segmented input:focus-visible + span { outline: 2px solid #17795d; }
+.editor-card { display: grid; gap: 10px; }
+.editor-card .card-header { align-items: center; }
+.editor-question { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.editor-hint { color: var(--muted); font-size: 11px; line-height: 1.55; }
+.editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.editor-actions button, .file-button { flex: 1; display: inline-flex; align-items: center; justify-content: center; }
+.file-button { border: 1px solid transparent; border-radius: var(--radius); font-weight: 650; font-size: 12px; padding: 7px 10px; color: var(--green-dark); background: #edf4ee; }
+.file-button:hover { background: #e0eee3; }
+.file-button:has(input:disabled) { opacity: 0.47; cursor: default; }
+.editor-props { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: #f7faf7; }
+.prop-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.prop-row label:first-child { width: 58px; flex: none; }
+.prop-row input[type="number"] { width: 92px; padding: 6px 7px; border: 1px solid var(--line); border-radius: 4px; background: white; color: var(--ink); }
+.prop-row .inline-check { display: inline-flex; align-items: center; gap: 4px; width: auto; }
+.prop-row .danger { margin-left: auto; flex: none; color: #8c3825; background: #f8ece6; }
+.editor-run { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+.editor-run input { flex: 1; min-width: 70px; padding: 7px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: #fbfdfb; color: var(--ink); }
+.editor-run button { flex: 1; min-width: 108px; }
+.editor-card .activity { margin-top: 0; min-height: 0; }
+.edit-badge { display: inline-block; margin-left: 6px; padding: 2px 7px; border-radius: 999px; background: #f6e5d2; color: #8a4a1e; font-size: 10px; font-weight: 750; vertical-align: 2px; }
+#map.editing { cursor: crosshair; }
+#map.editing.dragging { cursor: grabbing; }
 .seed-row { display: flex; gap: 12px; align-items: center; font-size: 13px; color: var(--muted); }
 .seed-row input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: #fbfdfb; cursor: text; }
 .game-buttons { display: flex; gap: 6px; }
