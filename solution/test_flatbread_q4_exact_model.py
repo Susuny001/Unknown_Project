@@ -1,0 +1,25 @@
+import unittest
+
+from flatbread_q4_exact_model import build_exact_snapshot
+from flatbread_search import Track, survey_anchors
+
+
+class ExactSnapshotTests(unittest.TestCase):
+    def test_full_route_proves_coverage_and_joint_bearings_from_observations(self):
+        position = (650., 10.)
+        origin = (0., 0.)
+        anchors = survey_anchors(4, 0.)
+        swept = {origin, *anchors[1:]}
+        track = Track(polygon=[(600., -15.), (950., -15.), (950., 15.), (600., 15.)],
+                      first_station=origin, axis=(1., 0.), positive=[origin], observed={origin})
+        snapshot = build_exact_snapshot(position, 1, {5: track}, (3, 7), swept,
+                                        (anchors[0], (1880., 0.)), require_survey=True)
+        proof = snapshot.solve()
+        self.assertTrue(proof.field_covered)
+        self.assertTrue(proof.route.optimal)
+        route = [snapshot.waypoints[operation.index] for operation in proof.route.actions]
+        bearings = [index for index, step in enumerate(route) if step.kind == "bearing"]
+        pickup = next(index for index, step in enumerate(route) if step.kind == "pickup")
+        self.assertGreaterEqual(len(bearings), 2)
+        self.assertTrue(all(index < pickup for index in bearings))
+        self.assertEqual([step.point for step in route if step.kind == "sweep"], [anchors[0]])
