@@ -439,15 +439,20 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
                          *(a.requires.bit_length() for a in actions), *(r.covers.bit_length() for r in implications),
                          *(r.requires.bit_length() for r in implications)])
     witnesses: list[CoverageWitness] = []
+    receiver_sets: set[tuple[int, ...]] = set()
 
-    def add_requirement(witness: CoverageWitness) -> None:
+    def add_requirement(witness: CoverageWitness) -> bool:
         nonlocal goal, next_bit
+        receivers = tuple(index for index in by_point if witness.receives_at(actions[index].point))
+        if receivers in receiver_sets:
+            return False
+        receiver_sets.add(receivers)
         witnesses.append(witness)
-        for index in by_point:
-            if witness.receives_at(actions[index].point):
-                actions[index] = replace(actions[index], covers=actions[index].covers | next_bit)
+        for index in receivers:
+            actions[index] = replace(actions[index], covers=actions[index].covers | next_bit)
         goal |= next_bit
         next_bit <<= 1
+        return True
 
     def bounded_result(route: ExactRoute) -> ExactCoverageRoute:
         if cover_basis is None or not certifies_arena_exact((*surveyed, *(actions[i].point for i in cover_basis))):
@@ -466,7 +471,32 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
                 mask |= bit
                 bit <<= 1
             prepared.append(action)
-        full = plan_exact_route(start, tuple(prepared), mask, current_channel=current_channel,
+
+        def reaches_goal(choices: list[Action]) -> bool:
+            reached = completed
+            while reached & mask != mask:
+                previous = reached
+                for rule in implications:
+                    if reached & rule.requires == rule.requires:
+                        reached |= rule.covers
+                for choice in choices:
+                    if reached & choice.requires == choice.requires:
+                        reached |= choice.covers
+                if reached == previous:
+                    return False
+            return True
+
+        # Only the diagnostic route is reduced. The optimizer still
+        # compares every legal combination of probes and sweeps.
+        available = dict(zip(active, prepared))
+        for index in sorted(available, key=lambda index: available[index].covers.bit_count()):
+            if index in cover_basis:
+                continue
+            smaller = [action for key, action in available.items() if key != index]
+            if reaches_goal(smaller):
+                del available[index]
+        active = tuple(available)
+        full = plan_exact_route(start, tuple(available.values()), mask, current_channel=current_channel,
                                 state_limit=0, implications=implications, completed=completed)
         if full.time is None:
             return ExactCoverageRoute(replace(route, optimal=False), tuple(witnesses), False)
@@ -481,11 +511,14 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
             break
         if witness not in witnesses and not any(witness.receives_at(station) for station in surveyed):
             add_requirement(witness)
-    if len(possible_points) <= 32:
-        for omitted in possible_points:
+    seed_points = possible_points
+    if len(seed_points) > 32 and cover_basis is not None:
+        seed_points = tuple(dict.fromkeys(candidates[index].point for index in sorted(cover_basis)))
+    if len(seed_points) <= 32:
+        for omitted in seed_points:
             if witness_limit is not None and len(witnesses) >= witness_limit:
                 break
-            remaining = (*surveyed, *(site for site in possible_points if site != omitted))
+            remaining = (*surveyed, *(site for site in seed_points if site != omitted))
             witness = uncovered_heading(remaining)
             if witness is not None and witness not in witnesses:
                 add_requirement(witness)
@@ -508,4 +541,5 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
         if (witness is None or witness_limit is not None and len(witnesses) >= witness_limit or
                 state_limit is not None and expanded >= state_limit):
             return bounded_result(result)
-        add_requirement(witness)
+        if not add_requirement(witness):
+            return bounded_result(result)
