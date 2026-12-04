@@ -441,7 +441,6 @@ class JointOmniSearch(OmniSearch):
                 finish_surveys = self.ordered(take_first[-1].point, surveys)
                 sequence = take_first + finish_surveys
                 candidates.append((self.forecast(position, sequence, radii, shared), sequence[0], surveys))
-
         remaining_mass = max(1e-8, float(self.cover.remaining.mean()))
         for site, bound in shared.items():
             if site != position and (len(bound) < 2 or self.cover.gain(site) > 0.07 * remaining_mass):
@@ -466,7 +465,19 @@ class JointOmniSearch(OmniSearch):
                     sequence = [bearing, *self.ordered(site, base)]
                 if sequence[0] == bearing:
                     candidates.append((self.forecast(position, sequence, radii, shared), bearing, surveys))
-        _, first, surveys = min(candidates, key=lambda candidate: candidate[0])
+        ready_nearby = any(radii[visit.pickup] <= 29. and math.dist(position, visit.point) <= 600.
+                           for visit in pickups)
+
+        def comparable_cost(candidate):
+            score, first, _ = candidate
+            if (ready_nearby and first.survey
+                    and self.cover.gain(first.point) <= 0.07 * remaining_mass):
+                # A difference of one channel reading is too small to prefer a
+                # mostly overlapping sweep to an already localized pickup.
+                return score + 6.
+            return score
+
+        _, first, surveys = min(candidates, key=comparable_cost)
         self.planned_surveys = tuple(survey.point for survey in surveys)
         return first
 
