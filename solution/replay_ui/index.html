@@ -33,7 +33,7 @@
     <div class="workspace">
       <section class="map-card" aria-label="搜寻地图和回放">
         <div class="map-header">
-          <div><h2>搜寻地图</h2><p id="map-detail" hidden></p></div>
+          <div><h2>搜寻地图 <span id="edit-badge" class="edit-badge" hidden>编辑中</span></h2><p id="map-detail" hidden></p></div>
           <div class="map-options">
             <button id="robot-view" class="quiet view-button" type="button" aria-pressed="false" title="机器狗视角"><svg aria-hidden="true"><use href="#i-eye"/></svg>机器狗视角</button>
             <label class="map-switch" title="显示烧饼"><input type="checkbox" id="show-targets" aria-label="显示烧饼" checked><svg aria-hidden="true"><use href="#i-food"/></svg></label>
@@ -87,6 +87,35 @@
               <button id="new-series" class="quiet" type="submit" aria-label="验收连续十局" hidden><svg aria-hidden="true"><use href="#i-series"/></svg>十局</button>
             </div>
           </form>
+        </section>
+        <section id="editor" class="card editor-card" aria-label="地图编辑器">
+          <div class="card-header"><h2>地图编辑器</h2><span id="editor-count" class="muted">0 枚</span></div>
+          <div class="segmented editor-question" aria-label="编辑题号">
+            <label><input type="radio" name="edit-question" value="3" checked><span>第三问 · 全向</span></label>
+            <label><input type="radio" name="edit-question" value="4"><span>第四问 · 混合</span></label>
+          </div>
+          <p class="editor-hint">点地图放置烧饼，拖动可移动；点选后可改频道与接收半径。两问地图分开保存。</p>
+          <div class="editor-actions">
+            <button id="editor-toggle" class="primary" type="button">进入编辑</button>
+            <button id="editor-random" class="quiet" type="button">随机铺满</button>
+            <button id="editor-clear" class="quiet" type="button">清空</button>
+          </div>
+          <div id="editor-props" class="editor-props" hidden>
+            <div class="prop-row"><label for="edit-channel">频道</label><input id="edit-channel" type="number" min="1" max="20" step="1"></div>
+            <div class="prop-row"><label for="edit-x">坐标 x</label><input id="edit-x" type="number" min="-1800" max="1800" step="1"><label for="edit-y">y</label><input id="edit-y" type="number" min="-1800" max="1800" step="1"></div>
+            <div class="prop-row"><label for="edit-radius">接收半径</label><input id="edit-radius" type="number" min="1000" max="1500" step="10"></div>
+            <div class="prop-row" id="edit-direction-row"><label for="edit-direction">朝向 °</label><input id="edit-direction" type="number" min="0" max="359.9" step="1"><label class="inline-check"><input id="edit-omni" type="checkbox">全向</label></div>
+            <div class="prop-row"><span id="edit-position" class="muted"></span><button id="editor-delete" class="quiet danger" type="button">删除选中</button></div>
+          </div>
+          <div class="editor-run">
+            <label for="edit-seed">测向种子</label><input id="edit-seed" type="text" inputmode="numeric" value="0" maxlength="18">
+            <button id="editor-run" class="primary" type="button">用此地图开局</button>
+          </div>
+          <div class="editor-actions editor-files">
+            <button id="editor-export" class="quiet" type="button">导出地图</button>
+            <label class="quiet file-button">导入地图<input id="editor-import" type="file" accept="application/json,.json" hidden></label>
+          </div>
+          <p id="editor-status" class="activity"></p>
         </section>
         <section id="series" class="card series-card" aria-label="连续十局验收" hidden>
           <div class="card-header"><h2>连续十局</h2><span id="series-result" class="verdict"></span></div>
