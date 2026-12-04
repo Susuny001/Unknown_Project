@@ -13,6 +13,7 @@ from flatbread_q4_certified import CertifiedDirectionalSearch
 from flatbread_q4_exact import (TIME_BITS, Action, ExactTime, channel_orders, exact_movement_squares,
                                plan_exact_coverage_route, plan_exact_route)
 from flatbread_q4_exact_model import _localized, geometric_center
+from flatbread_q4_probability import detection_mass_bounds
 from flatbread_simulator import Simulator, generate
 from reproduce_confirmation import restore_observations
 from reproduce_north_sweep import EarlyNorthSweep
@@ -138,20 +139,39 @@ def choose_sweeps(source, seed, prefix_actions):
 
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--choose-sweeps", action="store_true",
-                        help="Prove optional sweep selection at the recorded checkpoint.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--choose-sweeps", action="store_true",
+                      help="Prove optional sweep selection at the recorded checkpoint.")
+    mode.add_argument("--detection-bounds", action="store_true",
+                      help="Compare certified detection probabilities for the two first sweeps.")
     args = parser.parse_args()
     seed, prefix_actions = 64127, 141
     archive = Path(__file__).with_name("64126-64127-replays.zip")
     with ZipFile(archive) as replays:
         source = json.loads(replays.read("64127-early-north.json"))
+        if args.detection_bounds:
+            proof = json.loads(replays.read("64127-optional-sweeps-proof.json"))
     if args.choose_sweeps:
         print(json.dumps(choose_sweeps(source, seed, prefix_actions), separators=(",", ":")))
         return
     old = source["result"]["actions"]
     game = Simulator(generate(4, seed), log=True)
+    checkpoint = old[prefix_actions - 1]["elapsed_s"]
+    if args.detection_bounds:
+        search = CertifiedDirectionalSearch(game.robot)
+        restore_observations(game, search, old[:prefix_actions])
+        baseline = next(decision["plan"][0] for decision in source["decision_trace"]
+                        if decision["elapsed_s"] == checkpoint)
+        stations = tuple(baseline["position"]), tuple(proof["route"][0][1])
+        bounds = detection_mass_bounds(tuple(sorted(search.scouted)), stations, depth=7, range_slabs=32)
+        probabilities = bounds.conditional()
+        print(json.dumps({"positions": stations, "unheard": bounds.unheard, "new_hits": bounds.new_hits,
+                          "conditional_probabilities": (None if probabilities is None else
+                                                        [[str(x), str(y)] for x, y in probabilities])},
+                         separators=(",", ":")))
+        return
     decisions = []
-    search = NorthOrderComparison(game.robot, decisions.append, old[prefix_actions - 1]["elapsed_s"])
+    search = NorthOrderComparison(game.robot, decisions.append, checkpoint)
     search.run()
     result = game.result()
     if (search.comparison is None or

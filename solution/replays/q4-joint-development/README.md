@@ -145,5 +145,8 @@
 
 把 23 处补扫放开为可选，二测与取食仍与补扫一起排程。全域证明选出 21 处，假定用时进一步降到 5285.57 秒，第一步仍是相同的东缘补扫。相同首步的实际读数和后续重排已由上面的模拟核对。
 
+用相同四个公共补扫位置给还未听到的频道加负读数约束。以一个确实存在的未知频道为条件，南侧候选的发现概率在 17.00%–26.51%，东缘候选在 1.63%–2.70%。区间按位置、半径和所有朝向逐格给出保守界，端点向外取整。两段不相交，说明此时南侧的发现优势可以从当时的观测推出。回放压缩包保留原始整数体积和概率分数。
+
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --choose-sweeps
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --detection-bounds
