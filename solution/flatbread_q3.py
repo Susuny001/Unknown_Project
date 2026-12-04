@@ -11,7 +11,9 @@ from itertools import combinations, permutations
 import numpy as np
 
 from flatbread_route import precedence_route
-from flatbread_search import ERROR, Search, Track, UnknownCover, covered_omni, dot, offset, ring, route_order
+from flatbread_search import (
+    ERROR, OPTICAL_CLEARANCE, Search, Track, UnknownCover, covered_omni, dot, offset, ring, route_order,
+)
 from flatbread_simulator import (
     ARENA_RADIUS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION,
     SPEED, STRONG_RADIUS, Point, Robot,
@@ -358,6 +360,18 @@ class JointOmniSearch(OmniSearch):
     def scout(self, station: Point) -> None:
         super().scout(station)
         self.range_cover.add(station)
+
+    def worth_refining_after_survey(self, track: Track, center: Point, radius: float) -> bool:
+        if len(self.tracks) != 1 or radius > OPTICAL_CLEARANCE:
+            return True
+
+        x, y, weights = track.omnidirectional_samples(11, 48)
+        if not weights.any():
+            return True
+        # Going through the optical center adds at most twice its distance
+        # to the target. A reading cannot save more than this expected detour.
+        mean_gap = float(np.average(np.hypot(x - center[0], y - center[1]), weights=weights))
+        return 2 * mean_gap / SPEED >= 5.
 
     def contact_before_bearing(self, channel: int, track: Track, station: Point) -> list[Point] | None:
         """Prefer a short, complete optical route when a bearing would cost more."""
