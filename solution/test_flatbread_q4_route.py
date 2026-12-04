@@ -1,7 +1,11 @@
 import unittest
 
+from flatbread_q4 import JointDirectionalSearch
 from flatbread_q4_forecast import SweepForecast, UnknownCount
+from flatbread_q4_local import plan_bearing_finish
 from flatbread_q4_route import JointRoute, Pickup, Trial
+from flatbread_search import Track
+from flatbread_simulator import Flatbread, Scenario, Simulator
 
 
 class JointDirectionalRouteTests(unittest.TestCase):
@@ -32,3 +36,22 @@ class JointDirectionalRouteTests(unittest.TestCase):
         self.assertTrue(route[0].sweep)
         self.assertEqual(route[0].trials, trials[3])
         self.assertEqual(route[1].pickup, 3)
+
+    def test_certified_wide_bearing_cut_waits_for_both_misses(self):
+        robot = Simulator(Scenario(4, 0, (Flatbread(1, (600., 0.), 1000., 180.),))).robot
+        search = JointDirectionalSearch(robot)
+        polygon = [(400., -12.), (1300., -12.), (1300., 12.), (400., 12.)]
+        track = Track(polygon=polygon.copy(), first_station=(0., 0.), axis=(1., 0.),
+                      positive=[(0., 0.)], observed={(0., 0.)})
+        plan = plan_bearing_finish(robot.position(), polygon, track.positive, track.axis, 275.)
+        self.assertIsNotNone(plan)
+        first, second = plan.sites
+        search.bearing_cuts[1] = plan
+        for point in (first, second):
+            robot.move(point)
+            track.add(point, robot.listen(1))
+            search._apply_negative_cut(1, track)
+            if point == first:
+                self.assertEqual(track.polygon, polygon)
+        self.assertLess(max(x for x, _ in track.polygon), 851.)
+        self.assertIn((400., -12.), track.polygon)
