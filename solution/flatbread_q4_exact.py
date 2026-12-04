@@ -1,0 +1,257 @@
+"""Exact open-route solver for fixed candidate actions and logical obligations."""
+
+from __future__ import annotations
+
+import heapq
+from collections import Counter
+from dataclasses import dataclass
+from fractions import Fraction
+from functools import lru_cache
+from itertools import count
+from math import isqrt
+
+from flatbread_simulator import SPEED, Point
+
+
+TIME_BITS = 24
+
+
+@lru_cache(maxsize=65536)
+def root_bounds(square: Fraction, bits: int) -> tuple[int, int]:
+    """Enclose a nonnegative square root in integer units of 2**-bits."""
+    scaled = square.numerator << (2 * bits)
+    lower = isqrt(scaled // square.denominator)
+    return lower, lower + (lower * lower * square.denominator != scaled)
+
+
+def rational_root(square: Fraction) -> Fraction | None:
+    numerator = isqrt(square.numerator)
+    denominator = isqrt(square.denominator)
+    if numerator * numerator == square.numerator and denominator * denominator == square.denominator:
+        return Fraction(numerator, denominator)
+    return None
+
+
+@dataclass(frozen=True)
+class ExactTime:
+    seconds: int = 0
+    leg_squares: tuple[Fraction, ...] = ()
+
+    def plus(self, seconds: int, leg_square: Fraction) -> ExactTime:
+        legs = (*self.leg_squares, leg_square) if leg_square else self.leg_squares
+        return ExactTime(self.seconds + seconds, legs)
+
+    def bounds(self, bits: int = TIME_BITS) -> tuple[int, int]:
+        lower = upper = self.seconds << bits
+        for square in self.leg_squares:
+            a, b = root_bounds(square, bits)
+            lower += a
+            upper += b
+        return lower, upper
+
+    def compare(self, other: ExactTime) -> int:
+        lower, upper = self.bounds()
+        other_lower, other_upper = other.bounds()
+        if upper < other_lower:
+            return -1
+        if lower > other_upper:
+            return 1
+
+        # Terms whose squares differ by a rational square are in the
+        # same square class. Distinct square classes are linearly
+        # independent over the rationals.
+        rational = Fraction(self.seconds - other.seconds)
+        counts = Counter(self.leg_squares)
+        counts.subtract(other.leg_squares)
+        groups: dict[Fraction, Fraction] = {}
+        for square, coefficient in counts.items():
+            if not coefficient:
+                continue
+            exact = rational_root(square)
+            if exact is not None:
+                rational += coefficient * exact
+                continue
+            for representative in groups:
+                ratio = rational_root(square / representative)
+                if ratio is not None:
+                    groups[representative] += coefficient * ratio
+                    break
+            else:
+                groups[square] = Fraction(coefficient)
+        groups = {square: coefficient for square, coefficient in groups.items() if coefficient}
+        if not groups:
+            return (rational > 0) - (rational < 0)
+
+        bits = TIME_BITS
+        while True:
+            bits *= 2
+            low = high = rational * (1 << bits)
+            for square, coefficient in groups.items():
+                a, b = root_bounds(square, bits)
+                if coefficient < 0:
+                    a, b = b, a
+                low += coefficient * a
+                high += coefficient * b
+            if high < 0:
+                return -1
+            if low > 0:
+                return 1
+
+
+@dataclass(frozen=True)
+class Action:
+    point: Point
+    covers: int
+    requires: int = 0
+    channels: tuple[int, ...] = ()
+    service_seconds: int = 0
+
+
+@dataclass(frozen=True)
+class ScheduledAction:
+    index: int
+    channels: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class ExactRoute:
+    actions: tuple[ScheduledAction, ...]
+    time: ExactTime | None
+    optimal: bool
+    lower_units: int | None
+    expanded_states: int
+
+
+def channel_orders(channels: tuple[int, ...], current: int) -> tuple[tuple[int, tuple[int, ...], int], ...]:
+    """Cheapest way to perform the reads for each possible ending channel."""
+    if not channels:
+        return ((current, (), 0),)
+    result = []
+    for ending in channels:
+        middle = tuple(channel for channel in channels if channel != ending)
+        if current in middle:
+            middle = (current, *(channel for channel in middle if channel != current))
+        order = (*middle, ending)
+        duration = 5 * len(order) + len(order) - 1 + (order[0] != current)
+        result.append((ending, order, duration))
+    return tuple(result)
+
+
+@dataclass(frozen=True)
+class _State:
+    visited: int
+    place: int
+    channel: int
+    time: ExactTime
+    route: tuple[ScheduledAction, ...]
+
+
+def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, current_channel: int = 1,
+                     completed: int = 0, state_limit: int | None = None) -> ExactRoute:
+    """Jointly select actions, sites and order. Certify travel with exact comparisons.
+
+    Every action completes the bits in its cover. A pickup is represented
+    by its own bit with the required bearing bits as prerequisites.
+    A sweep can simultaneously cover many spatial and angular obligations.
+    """
+    if goal <= 0 or completed < 0 or state_limit is not None and state_limit <= 0:
+        raise ValueError("use a positive goal mask and a positive optional state limit")
+    if any(action.covers <= 0 or action.requires < 0 or action.service_seconds < 0 or
+           len(action.channels) != len(set(action.channels)) for action in actions):
+        raise ValueError("action masks, channels and costs must allow finite progress")
+
+    points = tuple(dict.fromkeys((start, *(action.point for action in actions))))
+    point_indices = {point: index for index, point in enumerate(points)}
+    locations = [point_indices[action.point] for action in actions]
+    coordinates = [tuple(Fraction(value) for value in point) for point in points]
+    speed_squared = Fraction(SPEED)**2
+    squares = [[sum((a - b)**2 for a, b in zip(first, second)) / speed_squared
+                for second in coordinates] for first in coordinates]
+    distances = [[root_bounds(square, TIME_BITS)[0] for square in row] for row in squares]
+
+    def bits(mask: int):
+        while mask:
+            bit = mask & -mask
+            yield bit
+            mask ^= bit
+
+    providers = {bit: tuple(index for index, action in enumerate(actions) if action.covers & bit)
+                 for bit in bits(goal & ~completed)}
+    if any(not options for options in providers.values()):
+        return ExactRoute((), None, True, None, 0)
+
+    @lru_cache(maxsize=8192)
+    def obligations(mask: int) -> tuple[tuple[int, ...], tuple[int, ...], int]:
+        unique = {providers[bit][0] for bit in bits(mask) if len(providers[bit]) == 1}
+        sites = tuple(sorted({locations[index] for index in unique}))
+        visit_seconds = sum(actions[index].service_seconds + 5 * len(actions[index].channels)
+                            for index in unique)
+        unforced = mask
+        for index in unique:
+            unforced &= ~actions[index].covers
+        return sites, tuple(bits(unforced)), visit_seconds
+
+    @lru_cache(maxsize=8192)
+    def tree(sites: tuple[int, ...]) -> int:
+        if len(sites) < 2:
+            return 0
+        first, *rest = sites
+        connections = {site: distances[first][site] for site in rest}
+        total = 0
+        while connections:
+            nearest = min(connections, key=connections.__getitem__)
+            total += connections.pop(nearest)
+            for site in connections:
+                connections[site] = min(connections[site], distances[nearest][site])
+        return total
+
+    def bound(state: _State) -> int:
+        missing = goal & ~state.visited
+        lower, _ = state.time.bounds()
+        sites, ordinary, service = obligations(missing)
+        approach = distances[state.place]
+        mandatory = min((approach[site] for site in sites), default=0) + tree(sites)
+        far = max((min(approach[locations[index]] for index in providers[bit]) for bit in ordinary), default=0)
+        return lower + max(mandatory, far) + (service << TIME_BITS)
+
+    initial = _State(completed, 0, current_channel, ExactTime(), ())
+    tickets = count()
+    queue = [(bound(initial), next(tickets), initial)]
+    shortest: dict[tuple[int, int, int], ExactTime] = {(completed, 0, current_channel): initial.time}
+    best: _State | None = None
+    expanded = 0
+    halted = False
+    while queue:
+        lower, _, state = heapq.heappop(queue)
+        key = (state.visited, state.place, state.channel)
+        if shortest[key] is not state.time:
+            continue
+        if best is not None and lower >= best.time.bounds()[1]:
+            break
+        if state.visited & goal == goal:
+            if best is None or state.time.compare(best.time) < 0:
+                best = state
+            continue
+        if state_limit is not None and expanded >= state_limit:
+            halted = True
+            break
+        expanded += 1
+        for index, action in enumerate(actions):
+            if not action.covers & ~state.visited or action.requires & ~state.visited:
+                continue
+            place = locations[index]
+            visited = state.visited | action.covers
+            for ending, order, duration in channel_orders(action.channels, state.channel):
+                time = state.time.plus(action.service_seconds + duration, squares[state.place][place])
+                signature = (visited, place, ending)
+                old = shortest.get(signature)
+                if old is not None and time.compare(old) >= 0:
+                    continue
+                shortest[signature] = time
+                next_state = _State(visited, place, ending, time, (*state.route, ScheduledAction(index, order)))
+                heapq.heappush(queue, (bound(next_state), next(tickets), next_state))
+
+    if best is None:
+        return ExactRoute((), None, not halted, lower if halted else None, expanded)
+    certified_lower = min(lower, best.time.bounds()[0]) if halted else best.time.bounds()[0]
+    return ExactRoute(best.route, best.time, not halted, certified_lower, expanded)
