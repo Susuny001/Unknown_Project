@@ -1,7 +1,7 @@
 import unittest
 from fractions import Fraction
 
-from flatbread_q4_exact import Action, ExactTime, plan_exact_coverage_route, plan_exact_route
+from flatbread_q4_exact import Action, ExactTime, Implication, plan_exact_coverage_route, plan_exact_route
 from flatbread_search import survey_anchors
 
 
@@ -54,3 +54,17 @@ class ExactRouteTests(unittest.TestCase):
         self.assertTrue(result.witnesses)
         self.assertEqual([step.index for step in result.route.actions], [2, 0])
         self.assertTrue(all(not any(witness.receives_at(site) for site in swept) for witness in result.witnesses))
+
+    def test_joint_bearing_can_satisfy_pickup_prerequisite_in_either_order(self):
+        actions = (
+            Action((-10., 0.), 1, channels=(2,)),
+            Action((10., 0.), 2, channels=(2,)),
+            Action((11., 0.), 8, requires=4, service_seconds=5),
+        )
+        rule = Implication(3, 4)
+        answer = plan_exact_route((12., 0.), actions, 8, implications=(rule,))
+        self.assertTrue(answer.optimal)
+        self.assertEqual([step.index for step in answer.actions], [1, 0, 2])
+        continued = plan_exact_route((12., 0.), actions, 8, implications=(rule,), completed=2)
+        self.assertTrue(continued.optimal)
+        self.assertEqual([step.index for step in continued.actions], [0, 2])
