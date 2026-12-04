@@ -2,12 +2,26 @@ import unittest
 from fractions import Fraction
 from itertools import permutations
 
+from flatbread_q4_coverage import certifies_arena_exact
 from flatbread_q4_exact import Action, ExactTime, Implication, plan_exact_coverage_route, plan_exact_route
 from flatbread_q4_path import mandatory_open_path
 from flatbread_search import survey_anchors
 
 
 class ExactRouteTests(unittest.TestCase):
+    def test_budget_keeps_a_feasible_full_cover_as_an_upper_bound(self):
+        origin = (0., 0.)
+        basis = (origin, *survey_anchors(4, 0.))
+        candidates = (*basis, *((8000., float(index)) for index in range(10)))
+        actions = tuple(Action(point, 0, channels=(2, 3)) for point in candidates)
+        report = plan_exact_coverage_route(origin, actions, 0, frozenset(range(len(actions))), state_limit=1,
+                                           cover_basis=frozenset(range(len(basis))))
+        self.assertTrue(report.field_covered)
+        self.assertFalse(report.route.optimal)
+        self.assertLessEqual(report.route.expanded_states, 1)
+        used = tuple(actions[step.index].point for step in report.route.actions)
+        self.assertTrue(certifies_arena_exact(used))
+
     def test_compare_equal_radicals_and_distinguish_close_times(self):
         self.assertEqual(ExactTime(0, (Fraction(18),)).compare(ExactTime(0, (Fraction(2), Fraction(8)))), 0)
         slower = ExactTime(0, (Fraction(25, 9) + Fraction(1, 10**100),))
