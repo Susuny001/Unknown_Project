@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from flatbread_q4_coverage import SweepCoverage, certifies_arena
+from flatbread_q4_coverage import SweepCoverage, certifies_arena, certifies_arena_exact
 from flatbread_q4_forecast import SweepForecast
 from flatbread_search import survey_anchors
 
@@ -28,6 +28,7 @@ class DirectionalCoverageTests(unittest.TestCase):
         for rotation in (0., 0.319):
             anchors = survey_anchors(4, rotation)
             self.assertTrue(certifies_arena(((0., 0.), *anchors)))
+            self.assertTrue(certifies_arena_exact(((0., 0.), *anchors)))
             self.assertFalse(certifies_arena(((0., 0.), *anchors[1:])))
 
     def test_replacement_must_cover_the_continuous_field(self):

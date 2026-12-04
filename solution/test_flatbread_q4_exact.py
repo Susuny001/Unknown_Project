@@ -1,7 +1,8 @@
 import unittest
 from fractions import Fraction
 
-from flatbread_q4_exact import Action, ExactTime, plan_exact_route
+from flatbread_q4_exact import Action, ExactTime, plan_exact_coverage_route, plan_exact_route
+from flatbread_search import survey_anchors
 
 
 class ExactRouteTests(unittest.TestCase):
@@ -38,3 +39,18 @@ class ExactRouteTests(unittest.TestCase):
         impossible = plan_exact_route((0., 0.), actions, 7)
         self.assertTrue(impossible.optimal)
         self.assertIsNone(impossible.time)
+
+    def test_uncovered_heading_drives_exact_replacement_of_an_outer_stop(self):
+        anchors = survey_anchors(4, 0.)
+        swept = (0., 0.), *anchors[1:]
+        actions = (
+            Action(anchors[0], 0, channels=(2, 3)),
+            Action((1880., 0.), 0, channels=(2, 3)),
+            Action((1750., 0.), 1, service_seconds=5),
+        )
+        result = plan_exact_coverage_route((1700., 0.), actions, 1, frozenset((0, 1)), swept)
+        self.assertTrue(result.field_covered)
+        self.assertTrue(result.route.optimal)
+        self.assertTrue(result.witnesses)
+        self.assertEqual([step.index for step in result.route.actions], [2, 0])
+        self.assertTrue(all(not any(witness.receives_at(site) for site in swept) for witness in result.witnesses))

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from dataclasses import dataclass
+from fractions import Fraction
 
 import numpy as np
 
@@ -15,6 +17,17 @@ from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Point
 SECTOR_CENTERS = np.radians(np.arange(360) + 0.5)
 HALF_SECTOR = math.radians(0.5)
 CORNERS = np.array([[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]])
+
+
+@dataclass(frozen=True)
+class CoverageWitness:
+    point: Point
+    heading: Point
+
+    def receives_at(self, station: Point) -> bool:
+        dx, dy = (Fraction(a) - Fraction(b) for a, b in zip(station, self.point))
+        ux, uy = map(Fraction, self.heading)
+        return dx * dx + dy * dy <= Fraction(MIN_RECEPTION)**2 and dx * ux + dy * uy >= 0
 
 
 class SweepCoverage:
@@ -74,6 +87,13 @@ def _strictly_inside_hull(points: np.ndarray, stations: np.ndarray, eligible: np
             | np.any(eligible & (x == 0.) & (y == 0.), axis=-1))
 
 
+def _split_needed(cells: np.ndarray, half: float, receivers: np.ndarray) -> np.ndarray:
+    farthest = abs(receivers - cells[:, None, :]) + half
+    in_range = np.linalg.norm(farthest, axis=-1) <= MIN_RECEPTION - 1e-7
+    vertices = cells[:, None, :] + half * CORNERS
+    return ~_strictly_inside_hull(vertices, receivers, in_range[:, None, :]).all(axis=1)
+
+
 def certifies_arena(stations: Iterable[Point], *, max_depth: int = 13) -> bool:
     """Certify the disk by enclosing the cells in hulls of in-range receivers.
 
@@ -100,12 +120,106 @@ def certifies_arena(stations: Iterable[Point], *, max_depth: int = 13) -> bool:
         if not np.all(_strictly_inside_hull(witnesses, receivers, distance <= MIN_RECEPTION - 1e-7)):
             return False
 
-        farthest = abs(receivers - cells[:, None, :]) + half
-        in_range = np.linalg.norm(farthest, axis=-1) <= MIN_RECEPTION - 1e-7
-        vertices = cells[:, None, :] + half * CORNERS
-        certified = _strictly_inside_hull(vertices, receivers, in_range[:, None, :]).all(axis=1)
-        if np.all(certified):
+        pending = _split_needed(cells, half, receivers)
+        if not np.any(pending):
             return True
         half /= 2
-        cells = (cells[~certified, None, :] + half * CORNERS).reshape(-1, 2)
+        cells = (cells[pending, None, :] + half * CORNERS).reshape(-1, 2)
+    return False
+
+
+def uncovered_heading(stations: Iterable[Point], *, max_depth: int = 9) -> CoverageWitness | None:
+    """Return a checked uncovered position and heading, if one is located."""
+    stations = tuple(dict.fromkeys(stations))
+    if not stations:
+        return CoverageWitness((0., 0.), (1., 0.))
+    receivers = np.asarray(stations, dtype=float)
+    cells = np.zeros((1, 2))
+    half = ARENA_RADIUS
+    for _ in range(max_depth + 1):
+        closest = np.maximum(0., abs(cells) - half)
+        cells = cells[np.linalg.norm(closest, axis=1) <= ARENA_RADIUS + 1e-7]
+        if not len(cells):
+            return None
+        radii = np.linalg.norm(cells, axis=1)
+        points = cells * np.minimum(1., (ARENA_RADIUS - 1e-7) / np.maximum(radii, 1.))[:, None]
+        relative = receivers - points[:, None, :]
+        eligible = np.linalg.norm(relative, axis=-1) <= MIN_RECEPTION + 1e-7
+        uncovered = ~_strictly_inside_hull(points, receivers, eligible)
+        for index in np.flatnonzero(uncovered):
+            nearby = relative[index, eligible[index]]
+            if not len(nearby):
+                angle = 0.
+            else:
+                bearings = np.sort(np.arctan2(nearby[:, 1], nearby[:, 0]) % math.tau)
+                bounds = np.r_[bearings, bearings[0] + math.tau]
+                gaps = np.diff(bounds)
+                gap = int(np.argmax(gaps))
+                if gaps[gap] <= math.pi + 1e-9:
+                    continue
+                angle = (bounds[gap] + bounds[gap + 1]) / 2
+            point = tuple(float(value) for value in points[index])
+            witness = CoverageWitness(point, (math.cos(angle), math.sin(angle)))
+            if not any(witness.receives_at(s) for s in stations):
+                return witness
+        pending = _split_needed(cells, half, receivers)
+        half /= 2
+        cells = (cells[pending, None, :] + half * CORNERS).reshape(-1, 2)
+    return None
+
+
+def _turn(origin: tuple[int, int], first: tuple[int, int], second: tuple[int, int]) -> int:
+    x, y = origin
+    return (first[0] - x) * (second[1] - y) - (first[1] - y) * (second[0] - x)
+
+
+def _integer_hull(points: tuple[tuple[int, int], ...]) -> tuple[tuple[int, int], ...]:
+    if len(points) < 3:
+        return points
+
+    def chain(sequence):
+        side = []
+        for point in sequence:
+            while len(side) >= 2 and _turn(side[-2], side[-1], point) <= 0:
+                side.pop()
+            side.append(point)
+        return side[:-1]
+
+    return tuple(chain(points) + chain(reversed(points)))
+
+
+def certifies_arena_exact(stations: Iterable[Point], *, max_depth: int = 13) -> bool:
+    """Check the square-cover proof with exact integer range and hull predicates."""
+    coordinates = tuple(tuple(Fraction(value) for value in point) for point in set(stations))
+    if len(coordinates) < 3:
+        return False
+    scale = math.lcm(1 << max_depth, *(value.denominator for point in coordinates for value in point))
+    receivers = tuple(sorted(tuple(int(value * scale) for value in point) for point in coordinates))
+    arena = int(Fraction(ARENA_RADIUS) * scale)
+    range_square = int(Fraction(MIN_RECEPTION)**2 * scale**2)
+    corners = ((-1, -1), (-1, 1), (1, -1), (1, 1))
+    cells = [(0, 0)]
+    hulls: dict[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]] = {}
+    for depth in range(max_depth + 1):
+        half = arena >> depth
+        unresolved = []
+        for x, y in cells:
+            if max(0, abs(x) - half)**2 + max(0, abs(y) - half)**2 > arena**2:
+                continue
+            close = tuple((sx, sy) for sx, sy in receivers
+                          if (abs(sx - x) + half)**2 + (abs(sy - y) + half)**2 <= range_square)
+            if close not in hulls:
+                hulls[close] = _integer_hull(close)
+            hull = hulls[close]
+            vertices = tuple((x + sx * half, y + sy * half) for sx, sy in corners)
+            if len(hull) < 3 or not all(_turn(a, b, vertex) >= 0
+                                        for a, b in zip(hull, (*hull[1:], hull[0]))
+                                        for vertex in vertices):
+                unresolved.append((x, y))
+        if not unresolved:
+            return True
+        if depth == max_depth or len(unresolved) > 16384:
+            return False
+        cells = [(x + sx * (half // 2), y + sy * (half // 2))
+                 for x, y in unresolved for sx, sy in corners]
     return False
