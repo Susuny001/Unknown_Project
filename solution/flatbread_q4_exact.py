@@ -245,20 +245,67 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
         lower, _ = state.time.bounds()
         sites, ordinary, service = obligations(missing)
         approach = distances[state.place]
-        mandatory = min((approach[site] for site in sites), default=0) + tree(sites)
+        entry = min((approach[site] for site in sites), default=0)
+        mandatory = entry + tree(sites)
+        if len(sites) > 1:
+            incident = entry
+            terminal_credit = 0
+            for site in sites:
+                first, second, *_ = sorted([approach[site], *(distances[site][peer] for peer in sites if peer != site)])
+                incident += first + second
+                terminal_credit = max(terminal_credit, second)
+            mandatory = max(mandatory, (incident - terminal_credit) // 2)
         far = max((min(approach[locations[index]] for index in providers[bit]) for bit in ordinary), default=0)
         return lower + max(mandatory, far) + (service << TIME_BITS)
+
+    signatures: dict[int, int] = {}
+    for index, action in enumerate(actions):
+        for channel in action.channels:
+            signatures[channel] = signatures.get(channel, 0) | 1 << index
+
+    @lru_cache(maxsize=4096)
+    def tuned_orders(channels: tuple[int, ...], current: int):
+        by_signature = {}
+        for ending, order, duration in channel_orders(channels, current):
+            signature = signatures.get(ending, 0)
+            previous = by_signature.get(signature)
+            if previous is None or duration < previous[2]:
+                by_signature[signature] = ending, order, duration
+        return tuple(by_signature.values())
+
+    def children(state: _State):
+        for index, action in enumerate(actions):
+            if not action.covers & ~state.visited or action.requires & ~state.visited:
+                continue
+            place = locations[index]
+            visited = closure(state.visited | action.covers)
+            for ending, order, duration in tuned_orders(action.channels, state.channel):
+                time = state.time.plus(action.service_seconds + duration, squares[state.place][place])
+                yield _State(visited, place, ending, time, (*state.route, ScheduledAction(index, order)))
+
+    def greedy_upper(initial_state: _State) -> _State | None:
+        state = initial_state
+        while state.visited & goal != goal:
+            lower, _ = state.time.bounds()
+            options = children(state)
+            chosen = min(options, key=lambda child: ((child.time.bounds()[1] - lower) /
+                                                     (child.visited ^ state.visited).bit_count()), default=None)
+            if chosen is None:
+                return None
+            state = chosen
+        return state
 
     initial = _State(completed, 0, current_channel, ExactTime(), ())
     tickets = count()
     queue = [(bound(initial), next(tickets), initial)]
-    shortest: dict[tuple[int, int, int], ExactTime] = {(completed, 0, current_channel): initial.time}
-    best: _State | None = None
+    initial_key = completed, 0, signatures.get(current_channel, 0)
+    shortest: dict[tuple[int, int, int], ExactTime] = {initial_key: initial.time}
+    best = greedy_upper(initial)
     expanded = 0
     halted = False
     while queue:
         lower, _, state = heapq.heappop(queue)
-        key = (state.visited, state.place, state.channel)
+        key = (state.visited, state.place, signatures.get(state.channel, 0))
         if shortest[key] is not state.time:
             continue
         if best is not None and lower >= best.time.bounds()[1]:
@@ -271,20 +318,13 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
             halted = True
             break
         expanded += 1
-        for index, action in enumerate(actions):
-            if not action.covers & ~state.visited or action.requires & ~state.visited:
+        for next_state in children(state):
+            signature = (next_state.visited, next_state.place, signatures.get(next_state.channel, 0))
+            old = shortest.get(signature)
+            if old is not None and next_state.time.compare(old) >= 0:
                 continue
-            place = locations[index]
-            visited = closure(state.visited | action.covers)
-            for ending, order, duration in channel_orders(action.channels, state.channel):
-                time = state.time.plus(action.service_seconds + duration, squares[state.place][place])
-                signature = (visited, place, ending)
-                old = shortest.get(signature)
-                if old is not None and time.compare(old) >= 0:
-                    continue
-                shortest[signature] = time
-                next_state = _State(visited, place, ending, time, (*state.route, ScheduledAction(index, order)))
-                heapq.heappush(queue, (bound(next_state), next(tickets), next_state))
+            shortest[signature] = next_state.time
+            heapq.heappush(queue, (bound(next_state), next(tickets), next_state))
 
     if best is None:
         return ExactRoute((), None, not halted, lower if halted else None, expanded)

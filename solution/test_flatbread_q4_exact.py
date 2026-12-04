@@ -31,7 +31,9 @@ class ExactRouteTests(unittest.TestCase):
     def test_limited_search_distinguishes_incomplete_and_impossible_routes(self):
         actions = (
             Action((20., 0.), 1, channels=(5, 6)),
+            Action((22., 0.), 1, channels=(5, 6)),
             Action((0., 15.), 2, requires=1, service_seconds=5),
+            Action((0., 16.), 2, requires=1, service_seconds=5),
         )
         attempt = plan_exact_route((0., 0.), actions, 3, state_limit=1)
         self.assertFalse(attempt.optimal)
