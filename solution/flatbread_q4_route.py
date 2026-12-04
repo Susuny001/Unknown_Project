@@ -18,10 +18,8 @@ class Trial:
     success: float
     joint_success: float
     expected_reduction: float
-
-    @property
-    def followup_seconds(self) -> float:
-        return 21 * (1 - self.success) + 43 * (1 - self.joint_success)
+    followup_seconds: float
+    alternate: Point | None
 
 
 @dataclass(frozen=True)
@@ -53,6 +51,7 @@ class JointRoute:
         self.unknown = unknown
         self.unheard_channels = unheard_channels
         self.discoveries: dict[Point, Point] = {}
+        self.proved = False
         by_point: dict[Point, list[Trial]] = {}
         for choices in trials.values():
             for choice in choices:
@@ -65,6 +64,16 @@ class JointRoute:
     def _sweep_cost(self, remaining: float) -> float:
         already_detected = self.unknown.expected_between(self.unknown.remaining, remaining)
         return max(5., 6 * (self.unheard_channels - already_detected))
+
+    def _step_cost(self, position: Point, stop: Stop, remaining: float, pending: bool) -> float:
+        seconds = math.dist(position, stop.point) / SPEED
+        if stop.sweep:
+            seconds += self._sweep_cost(remaining)
+        seconds += sum(6 + trial.followup_seconds for trial in stop.trials)
+        if stop.pickup is not None:
+            seconds += self.pickups[stop.pickup].seconds
+        probability = 1. if pending else self.unknown.survival(remaining)
+        return (0.015 + 0.985 * probability) * seconds
 
     def _actions(self, position: Point, pending: set[int], awaiting: set[int],
                  required: set[Point], optional: set[Point], covered: Footprint, appetite: float):
@@ -137,20 +146,12 @@ class JointRoute:
         detections = []
         for index, stop in enumerate(route):
             remaining = self.forecast.remaining(covered)
-            leg = math.dist(position, stop.point) / SPEED
+            seconds += self._step_cost(position, stop, remaining, pending > 0)
             if stop.sweep:
                 covered = covered.combined(self.forecast.footprint(stop.point))
                 discovered = self.unknown.expected_between(remaining, self.forecast.remaining(covered))
                 if discovered > 0.005:
                     detections.append((index, discovered))
-                leg += self._sweep_cost(remaining)
-            leg += sum(6 + trial.followup_seconds for trial in stop.trials)
-            if stop.pickup is not None:
-                leg += self.pickups[stop.pickup].seconds
-            # Retain a preference for inexpensive confirmation when the
-            # probability of a further pickup is small.
-            probability = 1. if pending else self.unknown.survival(remaining)
-            seconds += (0.015 + 0.985 * probability) * leg
             pending -= stop.pickup is not None
             position = stop.point
 
@@ -215,8 +216,53 @@ class JointRoute:
         assert planned is not None
         return [options[task][site] for task, site in planned[1]]
 
+    def _verify_small_route(self, incumbent: list[Stop]) -> list[Stop]:
+        """Prove the finite-route optimum when the search exhausts all prefixes."""
+        best, best_cost = incumbent, self.score(incumbent)
+        prefix: list[Stop] = []
+        expanded = 0
+
+        def visit(position: Point, pending: set[int], awaiting: set[int], required: set[Point],
+                  optional: set[Point], covered: Footprint, extra: int, lower: float) -> bool:
+            nonlocal best, best_cost, expanded
+            # Later movement, services and hypothetical pickups have
+            # nonnegative costs, so this partial sum is a lower bound.
+            if lower >= best_cost - 1e-9:
+                return True
+            if not pending and not required:
+                cost = self.score(prefix)
+                if cost < best_cost:
+                    best, best_cost = prefix.copy(), cost
+                return True
+            if expanded == 12000:
+                return False
+            expanded += 1
+            unseen = self.forecast.remaining(covered)
+            choices = sorted(self._actions(position, pending, awaiting, required, optional, covered, 1.),
+                             key=lambda option: -option[0])
+            for _, stop in choices:
+                point = stop.point
+                surveys = required - {point} if stop.sweep else required
+                visited = covered.combined(self.forecast.footprint(point)) if stop.sweep else covered
+                added = extra + (stop.sweep and point not in required)
+                available = (optional - {point} if stop.sweep else optional) if added < 2 else set()
+                waiting = awaiting.difference(trial.channel for trial in stop.trials)
+                left = pending - {stop.pickup}
+                prefix.append(stop)
+                finished = visit(point, left, waiting, surveys, available, visited, added,
+                                 lower + self._step_cost(position, stop, unseen, bool(pending)))
+                prefix.pop()
+                if not finished:
+                    return False
+            return True
+
+        self.proved = visit(self.position, set(self.pickups), set(self.trials), set(self.required),
+                            set(self.optional), self.forecast.actual, 0, 0.)
+        return best
+
     def plan(self) -> list[Stop]:
-        if not self.required and len(self.pickups) + len(self.trials) <= 10:
+        if not self.required and not self.optional and len(self.pickups) + len(self.trials) <= 10:
+            self.proved = True
             return self._fixed_route()
         drafts = [self._draft(appetite) for appetite in (0.12, 0.50, 1., 1.55, 2.25)]
         starts = sorted(self._actions(self.position, set(self.pickups), set(self.trials),
@@ -230,6 +276,8 @@ class JointRoute:
         best = min(drafts, key=self.score)
         if self.pickups:
             best = self._improve(best)
+        if len(self.required) + len(self.pickups) + len(self.trials) <= 7 and len(self.optional) <= 4:
+            best = self._verify_small_route(best)
         if len(best) > 1:
             first, second = best[:2]
             if (first.point == second.point and first.sweep != second.sweep
