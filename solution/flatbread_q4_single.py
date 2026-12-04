@@ -6,9 +6,9 @@ from fractions import Fraction
 from functools import lru_cache
 
 from flatbread_q4_bands import JointBearingRegion
-from flatbread_q4_exact import TIME_BITS, Action, ExactRoute, ExactTime, ScheduledAction, root_bounds
+from flatbread_q4_exact import TIME_BITS, Action, ExactRoute, ExactTime, ScheduledAction, exact_movement_squares, root_bounds
 from flatbread_q4_path import mandatory_open_path
-from flatbread_simulator import SPEED, Point
+from flatbread_simulator import Point
 
 
 def plan_single_bearing(start: Point, active_channel: int, region: JointBearingRegion,
@@ -39,10 +39,7 @@ def plan_single_bearing(start: Point, active_channel: int, region: JointBearingR
     checkpoint_reads = tuple((point, tuple({reads for low, high, reads in options if low <= point <= high}))
                              for point in checkpoints)
     points = (start, *(action.point for action in actions))
-    coordinates = tuple(tuple(map(Fraction, point)) for point in points)
-    speed_squared = Fraction(SPEED)**2
-    squares = tuple(tuple(sum((x - y)**2 for x, y in zip(a, b)) / speed_squared for b in coordinates)
-                    for a in coordinates)
+    _, squares = exact_movement_squares(points)
     distances = tuple(tuple(root_bounds(square, TIME_BITS)[0] for square in row) for row in squares)
 
     def indices(mask: int) -> tuple[int, ...]:

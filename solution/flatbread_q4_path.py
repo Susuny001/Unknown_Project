@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations
 
-from flatbread_q4_exact import ExactTime, root_bounds
-from flatbread_simulator import SPEED, Point
+from flatbread_q4_exact import ExactTime, exact_movement_squares, root_bounds
+from flatbread_simulator import Point
 
 
 @dataclass(frozen=True)
@@ -34,10 +34,8 @@ def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None, *,
     bits = 44
     edges = tuple(combinations(range(end + 1), 2))
     edge_ids = {edge: index for index, edge in enumerate(edges)}
-    points_exact = tuple(tuple(map(Fraction, point)) for point in points)
-    squares = tuple(Fraction(0) if b == end else
-                    sum((x - y)**2 for x, y in zip(points_exact[a], points_exact[b])) / Fraction(SPEED)**2
-                    for a, b in edges)
+    _, movement = exact_movement_squares(points)
+    squares = tuple(Fraction(0) if b == end else movement[a][b] for a, b in edges)
     costs = tuple(root_bounds(square, bits)[0] for square in squares)
     incident = tuple(frozenset(index for index, edge in enumerate(edges) if vertex in edge)
                      for vertex in range(end + 1))

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import heapq
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import lru_cache
 from itertools import count
-from math import isqrt
+from math import isqrt, lcm
 
 from flatbread_q4_coverage import CoverageWitness, certifies_arena_exact, uncovered_heading
 from flatbread_simulator import SPEED, Point
@@ -33,21 +33,50 @@ def rational_root(square: Fraction) -> Fraction | None:
     return None
 
 
-@dataclass(frozen=True)
+def exact_movement_squares(points: tuple[Point, ...]) -> tuple[tuple[tuple[int, int], ...], list[list[Fraction]]]:
+    """Scale coordinates once and store each squared travel time once per undirected leg."""
+    coordinates = tuple(tuple(map(Fraction, point)) for point in points)
+    units = lcm(*(value.denominator for point in coordinates for value in point))
+    integer_points = tuple(tuple(value.numerator * (units // value.denominator) for value in point)
+                           for point in coordinates)
+    speed = Fraction(SPEED)
+    factor = speed.denominator**2
+    denominator = (units * speed.numerator)**2
+    zero = Fraction(0)
+    squares = [[zero] * len(points) for _ in points]
+    for first, (x, y) in enumerate(integer_points):
+        for second in range(first):
+            a, b = integer_points[second]
+            square = Fraction(((x - a)**2 + (y - b)**2) * factor, denominator)
+            squares[first][second] = squares[second][first] = square
+    return integer_points, squares
+
+
+@dataclass(frozen=True, slots=True)
 class ExactTime:
     seconds: int = 0
     leg_squares: tuple[Fraction, ...] = ()
+    _default_bounds: tuple[int, int] | None = field(default=None, init=False, repr=False, compare=False)
 
     def plus(self, seconds: int, leg_square: Fraction) -> ExactTime:
         legs = (*self.leg_squares, leg_square) if leg_square else self.leg_squares
-        return ExactTime(self.seconds + seconds, legs)
+        updated = ExactTime(self.seconds + seconds, legs)
+        low, high = self.bounds()
+        leg_low, leg_high = root_bounds(leg_square, TIME_BITS)
+        fixed = seconds << TIME_BITS
+        object.__setattr__(updated, "_default_bounds", (low + fixed + leg_low, high + fixed + leg_high))
+        return updated
 
     def bounds(self, bits: int = TIME_BITS) -> tuple[int, int]:
+        if bits == TIME_BITS and self._default_bounds is not None:
+            return self._default_bounds
         lower = upper = self.seconds << bits
         for square in self.leg_squares:
             a, b = root_bounds(square, bits)
             lower += a
             upper += b
+        if bits == TIME_BITS:
+            object.__setattr__(self, "_default_bounds", (lower, upper))
         return lower, upper
 
     def compare(self, other: ExactTime) -> int:
@@ -57,6 +86,8 @@ class ExactTime:
             return -1
         if lower > other_upper:
             return 1
+        if self.seconds == other.seconds and self.leg_squares == other.leg_squares:
+            return 0
 
         # Terms whose squares differ by a rational square are in the
         # same square class. Distinct square classes are linearly
@@ -151,7 +182,7 @@ def channel_orders(channels: tuple[int, ...], current: int) -> tuple[tuple[int, 
     return tuple(result)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _State:
     visited: int
     place: int
@@ -180,10 +211,7 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
     points = tuple(dict.fromkeys((start, *(action.point for action in actions))))
     point_indices = {point: index for index, point in enumerate(points)}
     locations = [point_indices[action.point] for action in actions]
-    coordinates = [tuple(Fraction(value) for value in point) for point in points]
-    speed_squared = Fraction(SPEED)**2
-    squares = [[sum((a - b)**2 for a, b in zip(first, second)) / speed_squared
-                for second in coordinates] for first in coordinates]
+    coordinates, squares = exact_movement_squares(points)
     distances = [[root_bounds(square, TIME_BITS)[0] for square in row] for row in squares]
 
     def bits(mask: int):
