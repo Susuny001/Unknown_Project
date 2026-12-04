@@ -7,9 +7,11 @@ from collections.abc import Callable
 
 from flatbread_q4_belief import LOCALIZED_RADIUS, BearingBelief, BearingSite
 from flatbread_q4_forecast import SweepForecast, UnknownCount
+from flatbread_q4_local import BearingFinish, plan_bearing_finish
 from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
 from flatbread_search import DirectionalCover, Search, Track, dot, offset, ring, survey_anchors
 from flatbread_simulator import MAX_FLATBREADS, SPEED, Point, Robot
+from question2_certify import clip
 
 
 class JointDirectionalSearch(Search):
@@ -20,6 +22,7 @@ class JointDirectionalSearch(Search):
         self.trace = trace
         self.stalled_trials: dict[int, int] = {}
         self.pending_sides: dict[int, Point] = {}
+        self.bearing_cuts: dict[int, BearingFinish] = {}
         self.extra_sweeps = 0
         self.required_sweeps: set[Point] = set()
         self.route_proved = False
@@ -142,7 +145,49 @@ class JointDirectionalSearch(Search):
                     if cost < followup:
                         joint, alternate, followup = union, other.point, cost
             trials.append(Trial(channel, site.point, probability, joint, reduction, followup, alternate))
+        if sparse:
+            safe = self._safe_bearing(channel, track, belief, position, fallback_seconds)
+            if safe is not None:
+                # Retain one candidate per channel and position. Where the
+                # site coincides, keep the better-ranked continuation.
+                trials = [trial for trial in trials if trial.point != safe.point or
+                          trial.followup_seconds < safe.followup_seconds]
+                if all(trial.point != safe.point for trial in trials):
+                    trials.append(safe)
         return tuple(trials)
+
+    def _safe_bearing(self, channel: int, track: Track, belief: BearingBelief, position: Point,
+                      fallback_seconds: float) -> Trial | None:
+        target = max(LOCALIZED_RADIUS - 1e-5, 0.60 * belief.radius)
+        plan = plan_bearing_finish(position, track.polygon, track.positive, track.axis, target)
+        if plan is None or any(point in track.positive for point in plan.sites):
+            return None
+        pending = tuple(point for point in plan.sites if point not in track.observed)
+        if not pending:
+            return None
+        first = belief.site(pending[0])
+        second = belief.site(pending[1]) if len(pending) == 2 else None
+        probability = belief.good_union(first)
+        union = belief.good_union(first, second)
+        reduction = math.log(belief.radius / max(target, LOCALIZED_RADIUS))
+        remaining_fraction = max(0., target - LOCALIZED_RADIUS) / max(1., belief.radius - LOCALIZED_RADIUS)
+        followup = (1 - union) * fallback_seconds * min(1., remaining_fraction)
+        if second is not None:
+            followup += belief.expected_switch(first, second)
+        return Trial(channel, first.point, probability, union, reduction, followup,
+                     None if second is None else second.point, plan)
+
+    def _apply_negative_cut(self, channel: int, track: Track) -> None:
+        certificate = self.bearing_cuts.get(channel)
+        if certificate is None or not all(point in track.observed for point in certificate.sites):
+            return
+        self.bearing_cuts.pop(channel)
+        if certificate.negative_cut is not None and all(point in track.negative for point in certificate.sites):
+            normal, cutoff = certificate.negative_cut
+            polygon = clip(track.polygon, -normal[0], -normal[1], -cutoff - 1e-5)
+            if polygon:
+                track.polygon = polygon
+                track._expected_position = None
 
     def _plan(self, anchors: tuple[Point, ...], extras: tuple[Point, ...]) -> list[Stop]:
         position = self.robot.position()
@@ -201,7 +246,10 @@ class JointDirectionalSearch(Search):
             channel = trial.channel
             track = self.tracks[channel]
             radius = track.location()[1]
+            if trial.certificate is not None:
+                self.bearing_cuts[channel] = trial.certificate
             self.observe(channel)
+            self._apply_negative_cut(channel, track)
             updated = track.location()[1]
             if updated > 0.92 * radius:
                 self.stalled_trials[channel] = self.stalled_trials.get(channel, 0) + 1
@@ -215,6 +263,7 @@ class JointDirectionalSearch(Search):
             self.collect(stop.pickup)
             self.stalled_trials.pop(stop.pickup, None)
             self.pending_sides.pop(stop.pickup, None)
+            self.bearing_cuts.pop(stop.pickup, None)
 
     def run(self) -> None:
         origin = self.robot.position()
@@ -241,7 +290,10 @@ class JointDirectionalSearch(Search):
                               "bearings": [trial.channel for trial in stop.trials],
                               "continuations": [{"channel": trial.channel, "alternate": trial.alternate,
                                                  "p_first": trial.success, "p_union": trial.joint_success,
-                                                 "expected_s": trial.followup_seconds} for trial in stop.trials]}
+                                                 "expected_s": trial.followup_seconds,
+                                                 "certified_radius_m": (None if trial.certificate is None
+                                                                        else trial.certificate.radius_m)}
+                                                for trial in stop.trials]}
                              for stop in plan],
                 })
             self._perform(plan[0])

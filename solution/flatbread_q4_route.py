@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from flatbread_q3_global import StopSite, plan_fixed_sites
 from flatbread_q4_forecast import Footprint, SweepForecast, UnknownCount
+from flatbread_q4_local import BearingFinish
 from flatbread_route import route_order
 from flatbread_simulator import SPEED, TIME_LIMITS, Point
 
@@ -20,6 +21,7 @@ class Trial:
     expected_reduction: float
     followup_seconds: float
     alternate: Point | None
+    certificate: BearingFinish | None = None
 
 
 @dataclass(frozen=True)
@@ -295,7 +297,8 @@ class JointRoute:
         return best
 
     def plan(self) -> list[Stop]:
-        if not self.required and not self.optional and len(self.pickups) + len(self.trials) <= 10:
+        fixed_tasks = len(self.pickups) + len(self.trials)
+        if not self.required and not self.optional and (fixed_tasks <= 10 or not self.trials):
             self.proved = True
             return self._fixed_route()
         drafts = [self._draft(appetite) for appetite in (0.12, 0.50, 1., 1.55, 2.25)]
