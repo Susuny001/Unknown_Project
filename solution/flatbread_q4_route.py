@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from itertools import combinations
 
 from flatbread_q3_global import StopSite, plan_fixed_sites
 from flatbread_q4_forecast import Footprint, SweepForecast, UnknownCount
@@ -276,7 +277,14 @@ class JointRoute:
             unseen = self.forecast.remaining(covered)
             choices = sorted(self._actions(position, pending, awaiting, required, optional, covered, 1.),
                              key=lambda option: -option[0])
+            stops = [stop for _, stop in choices]
             for _, stop in choices:
+                # The fast drafter groups all available readings at a site.
+                # The certificate must also try leaving any of them for later.
+                for size in range(1, len(stop.trials)):
+                    stops.extend(Stop(stop.point, stop.sweep, subset, stop.pickup)
+                                 for subset in combinations(stop.trials, size))
+            for stop in stops:
                 point = stop.point
                 surveys = required - {point} if stop.sweep else required
                 visited = covered.combined(self.forecast.footprint(point)) if stop.sweep else covered
