@@ -6,6 +6,7 @@ import math
 from collections.abc import Callable
 
 from flatbread_q4_belief import LOCALIZED_RADIUS, BearingBelief, BearingSite
+from flatbread_q4_exact_model import build_exact_snapshot
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_local import BearingFinish, plan_bearing_finish
 from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
@@ -291,6 +292,17 @@ class JointDirectionalSearch(Search):
             self.pending_sides.pop(stop.pickup, None)
             self.bearing_cuts.pop(stop.pickup, None)
 
+    def _confirmation_route(self, anchors: tuple[Point, ...]) -> list[Stop] | None:
+        snapshot = build_exact_snapshot(self.robot.position(), self.robot.channel(), {},
+                                        tuple(sorted(self.unknown)), self.scouted, anchors, require_survey=True)
+        proof = snapshot.solve(state_limit=12_000)
+        if not proof.field_covered or not proof.route.optimal:
+            return None
+        plan = [Stop(snapshot.waypoints[action.index].point, sweep=True) for action in proof.route.actions]
+        self.required_sweeps = {stop.point for stop in plan}
+        self.route_proved = True
+        return plan
+
     def run(self) -> None:
         origin = self.robot.position()
         self.scout(origin)
@@ -301,8 +313,13 @@ class JointDirectionalSearch(Search):
             rotation = math.atan2(y, x)
         anchors = survey_anchors(4, rotation)
         extras = ring(12, 1200., rotation) + ring(16, 1730., rotation + math.pi / 16)
+        confirmation = None
         while len(self.eaten) < MAX_FLATBREADS:
-            plan = self._plan(anchors, extras)
+            if self.tracks:
+                confirmation = None
+            elif confirmation is None:
+                confirmation = self._confirmation_route(anchors)
+            plan = self._plan(anchors, extras) if confirmation is None else confirmation
             if not plan:
                 return
             if self.trace is not None:
@@ -312,6 +329,7 @@ class JointDirectionalSearch(Search):
                     "found": sorted(self.eaten | self.tracks.keys()),
                     "eaten": sorted(self.eaten),
                     "finite_route_optimum_proved": self.route_proved,
+                    "proved_full_confirmation": confirmation is not None,
                     "plan": [{"position": stop.point, "sweep": stop.sweep, "pickup": stop.pickup,
                               "bearings": [trial.channel for trial in stop.trials],
                               "continuations": [{"channel": trial.channel, "alternate": trial.alternate,
@@ -323,6 +341,10 @@ class JointDirectionalSearch(Search):
                              for stop in plan],
                 })
             self._perform(plan[0])
+            if confirmation is not None:
+                # While all reads stay negative the remaining suffix is
+                # still shortest through the same stationary candidates.
+                confirmation = confirmation[1:]
 
 
 def solve_q4(robot: Robot, *, trace: Callable[[dict], None] | None = None) -> None:
