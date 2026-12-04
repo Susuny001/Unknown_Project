@@ -212,7 +212,10 @@ class BearingFinishTests(unittest.TestCase):
         self.assertIs(narrow_after_miss_pair(polygon, [hit], out_of_range), polygon)
         finish = Search.guaranteed_contact(Track(polygon=polygon, positive=[hit], negative=list(misses)), misses[-1])
         self.assertIsNotNone(finish)
-        simulator.robot.move(finish.point)
+        self.assertLess(max(y for _, y in finish.polygon), 60.001)
+        onward = contact_through(misses[-1], (35., 60.), finish.polygon)
+        self.assertIsNotNone(onward)
+        simulator.robot.move(onward.point)
         self.assertEqual(simulator.robot.identify(4), (9., 46.))
 
     def test_expected_bearing_order_can_go_to_the_more_reliable_side_first(self):
