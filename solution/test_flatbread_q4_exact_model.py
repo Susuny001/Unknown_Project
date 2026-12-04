@@ -64,3 +64,21 @@ class ExactSnapshotTests(unittest.TestCase):
         self.assertTrue(specialized.optimal)
         self.assertEqual(specialized.time.compare(general.time), 0)
         self.assertEqual(snapshot.waypoints[specialized.actions[-1].index].kind, "pickup")
+
+    def test_other_pickups_can_interleave_with_the_single_bearing_chain(self):
+        origin, position = (0., 0.), (650., 10.)
+        track = Track(polygon=[(600., -15.), (950., -15.), (950., 15.), (600., 15.)],
+                      first_station=origin, axis=(1., 0.), positive=[origin], observed={origin})
+        nearby = Track(polygon=[(649., 9.), (651., 9.), (651., 11.), (649., 11.)])
+        far = Track(polygon=[(969., 39.), (971., 39.), (971., 41.), (969., 41.)])
+        snapshot = build_exact_snapshot(position, 1, {2: nearby, 5: track, 7: far}, (), {origin}, (),
+                                        require_survey=False)
+        specialized = snapshot.solve().route
+        general = plan_exact_route(position, snapshot.actions, snapshot.required, current_channel=1,
+                                   implications=snapshot.implications, completed=snapshot.completed)
+        self.assertTrue(specialized.optimal)
+        self.assertEqual(specialized.time.compare(general.time), 0)
+        steps = [snapshot.waypoints[action.index] for action in specialized.actions]
+        pickup = next(index for index, step in enumerate(steps) if (step.kind, step.channel) == ("pickup", 5))
+        self.assertTrue(all(index < pickup for index, step in enumerate(steps) if step.kind == "bearing"))
+        self.assertEqual({step.channel for step in steps if step.kind == "pickup"}, {2, 5, 7})
