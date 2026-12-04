@@ -709,14 +709,8 @@ function render() {
   const result = state.game?.result;
   const showResult = result && (!state.robotView || state.time >= state.end);
   $("eaten").textContent = !result ? "—" : showResult ? `${playback.eaten.size}/${result.total}` : String(playback.eaten.size);
-  const showLastBite = showResult && result.complete;
-  $("duration").textContent = showLastBite ? formatTime(result.collection_time_s) : "—";
-  $("mean").textContent = showLastBite ? (result.collection_time_s / result.total).toFixed(1) : "—";
   $("stop-duration").textContent = showResult ? formatTime(result.time_until_strategy_stops_s) : "—";
-  $("stop-mean").textContent = showResult ? (result.seconds_per_flatbread_until_stop ??
-    result.time_until_strategy_stops_s / result.total).toFixed(1) : "—";
-  $("confirmation-duration").textContent = showLastBite ?
-    formatTime(Math.max(0, result.time_until_strategy_stops_s - result.collection_time_s)) : "—";
+  $("stop-mean").textContent = showResult ? result.seconds_per_flatbread.toFixed(1) : "—";
   $("verdict").hidden = !showResult;
   const activity = playback.action ? describe(playback.action, state.robotView) : result ? "回放结束" : "";
   const confirmation = result && !state.robotView && playback.action && state.time > result.collection_time_s && result.complete;
