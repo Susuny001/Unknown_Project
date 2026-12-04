@@ -2,7 +2,7 @@ import math
 import unittest
 from dataclasses import replace
 
-from flatbread_q4_contact import certified_contact_policy, contact_dominates
+from flatbread_q4_contact import certified_contact_policy, contact_dominates, contact_through
 from flatbread_q4_local import (
     BearingFinish, bearing_gap_interval, narrow_after_miss, optical_finish, optimize_bearing_transect,
     plan_bearing_finish,
@@ -206,6 +206,35 @@ class BearingFinishTests(unittest.TestCase):
 
 
 class ContinuousContactPolicyTests(unittest.TestCase):
+    def test_already_in_optical_range_attains_the_direct_path_lower_bound(self):
+        polygon = ((-5., -11.), (4., -11.), (4., 11.), (-5., 11.))
+        start, onward = (0., 0.), (5., 10.)
+        result = contact_through(start, onward, polygon)
+        self.assertIsNotNone(result)
+        self.assertEqual(result.point, start)
+        exact = 5. + max(math.dist(start, v) + math.dist(v, onward) for v in polygon) / 5.
+        self.assertLessEqual(result.lower_seconds, exact)
+        self.assertGreaterEqual(result.upper_seconds, exact)
+        self.assertLess(result.upper_seconds - result.lower_seconds, 1e-8)
+
+    def test_onward_leg_can_change_the_best_identification_position(self):
+        polygon = ((-5., -11.), (4., -11.), (4., 11.), (-5., 11.))
+        start, onward = (-34., -3.), (50., 40.)
+        direct = optical_finish(start, polygon)
+        result = contact_through(start, onward, polygon)
+        coarse = contact_through(start, onward, polygon, node_limit=0)
+        self.assertIsNotNone(direct)
+        self.assertIsNotNone(result)
+        self.assertIsNotNone(coarse)
+        direct_score = 5. + (math.dist(start, direct.point) + max(
+            math.dist(direct.point, v) + math.dist(v, onward) for v in polygon)) / 5.
+        self.assertTrue(all(math.dist(result.point, v) < 20. for v in polygon))
+        self.assertLess(result.upper_seconds, direct_score - .4)
+        self.assertLess(result.upper_seconds - result.lower_seconds, .010001)
+        self.assertLessEqual(coarse.lower_seconds, result.lower_seconds)
+        self.assertGreaterEqual(coarse.upper_seconds, result.upper_seconds)
+        self.assertIsNone(contact_through(start, onward, ((-21., 0.), (21., 0.))))
+
     def test_actual_local_worst_time_accounts_for_the_last_radial_walk(self):
         polygon = ((-30., -2.), (30., -2.), (30., 2.), (-30., 2.))
         west, east = (-15., 0.), (15., 0.)
