@@ -30,6 +30,25 @@ class ExactRouteTests(unittest.TestCase):
         expected = ExactTime(32, (Fraction(4, 25),))
         self.assertEqual(proof.time.compare(expected), 0)
 
+    def test_cross_region_pickups_share_the_route_with_the_last_outer_probe(self):
+        # Observed candidate centres and survey sites after action 351 in
+        # development replay 64124, before channel 13 had been heard.
+        start = (561.8206360827628, -1484.6463551185846)
+        channels = (8, 13, 16, 19, 20)
+        actions = (
+            Action((510.5873450148368, -650.2691568523019), 1, service_seconds=5),
+            Action((173.70440831511846, -739.2961502046081), 2, service_seconds=5),
+            Action((-205.28439557623548, -86.38385393547381), 4, service_seconds=5),
+            Action((1486.210603123338, -1126.677879060277), 8, channels=channels),
+        )
+        open_order = plan_exact_route(start, actions, 15)
+        retained_survey = Action((1700., -550.), 16, requires=15, channels=channels)
+        continued = plan_exact_route(start, (*actions, retained_survey), 31)
+        self.assertTrue(open_order.optimal)
+        self.assertTrue(continued.optimal)
+        self.assertEqual(tuple(step.index for step in open_order.actions), (3, 0, 1, 2))
+        self.assertEqual(tuple(step.index for step in continued.actions), (1, 2, 0, 3, 4))
+
     def test_limited_search_distinguishes_incomplete_and_impossible_routes(self):
         actions = (
             Action((20., 0.), 1, channels=(5, 6)),
