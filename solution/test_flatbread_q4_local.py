@@ -218,6 +218,22 @@ class BearingFinishTests(unittest.TestCase):
         simulator.robot.move(onward.point)
         self.assertEqual(simulator.robot.identify(4), (9., 46.))
 
+    def test_a_farther_hit_can_prove_a_missed_point_is_also_in_range(self):
+        polygon = [(-12., 35.), (12., 35.), (12., 82.), (-12., 82.)]
+        hit, misses = (0., -1350.), ((-1030., 60.), (1030., 60.))
+        simulator = Simulator(Scenario(4, 0, (Flatbread(4, (9., 46.), 1450., 270.),)))
+        simulator.robot.move(hit)
+        self.assertEqual(simulator.robot.listen(4).kind, "bearing")
+        for position in misses:
+            simulator.robot.move(position)
+            self.assertEqual(simulator.robot.listen(4).kind, "absent")
+        self.assertTrue(all(math.dist(miss, vertex) > 1000. for miss in misses for vertex in polygon))
+        self.assertIs(narrow_after_miss_pair(polygon, [(0., -100.)], misses), polygon)
+        finish = Search.guaranteed_contact(Track(polygon=polygon, positive=[hit], negative=list(misses)), misses[-1])
+        self.assertIsNotNone(finish)
+        simulator.robot.move(finish.point)
+        self.assertEqual(simulator.robot.identify(4), (9., 46.))
+
     def test_expected_bearing_order_can_go_to_the_more_reliable_side_first(self):
         track = Track(polygon=[(-2., -2.), (2., -2.), (2., 2.), (-2., 2.)], positive=[(100., 0.)])
         position, west, east = (-1., 0.), (-10., 0.), (10., 0.)

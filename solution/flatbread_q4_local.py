@@ -88,11 +88,23 @@ def narrow_after_miss(polygon: list[Point], site: Point, positive_sites: Sequenc
 def narrow_after_miss_pair(polygon: list[Point], positive_sites: Sequence[Point],
                            negative_sites: Sequence[Point]) -> list[Point]:
     """Remove the shadow of two in-range misses as seen from an earlier hit."""
+    if not polygon or not positive_sites or len(negative_sites) < 2:
+        return polygon
     margin = 1e-5
-    in_range = [site for site in dict.fromkeys(negative_sites)
-                if all(math.dist(site, vertex) < MIN_RECEPTION - margin for vertex in polygon)]
-    for hit in dict.fromkeys(positive_sites):
-        for first, second in combinations(in_range, 2):
+    hits = tuple(dict.fromkeys(positive_sites))
+
+    def in_range(site: Point) -> bool:
+        if all(math.dist(site, vertex) < MIN_RECEPTION - margin for vertex in polygon):
+            return True
+        # An observed hit also proves the radius extends at least that far.
+        # The half-plane nearer to the missed point is convex, so it suffices
+        # to compare distances at the vertices of the candidate polygon.
+        return any(all(math.dist(site, vertex) + margin < math.dist(hit, vertex) for vertex in polygon)
+                   for hit in hits)
+
+    misses = tuple(site for site in dict.fromkeys(negative_sites) if in_range(site))
+    for hit in hits:
+        for first, second in combinations(misses, 2):
             a = (first[0] - hit[0], first[1] - hit[1])
             b = (second[0] - hit[0], second[1] - hit[1])
             side = a[0] * b[1] - a[1] * b[0]
