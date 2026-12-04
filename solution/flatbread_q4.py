@@ -19,6 +19,7 @@ class JointDirectionalSearch(Search):
         self.forecast = SweepForecast()
         self.trace = trace
         self.stalled_trials: dict[int, int] = {}
+        self.pending_sides: dict[int, Point] = {}
         self.extra_sweeps = 0
         self.required_sweeps: set[Point] = set()
         self.route_proved = False
@@ -70,6 +71,15 @@ class JointDirectionalSearch(Search):
             return ()
         along = dot((pickup[0] - first[0], pickup[1] - first[1]), track.axis)
         candidates = [position, *receivers, *neighbors]
+        alternate_from_miss = self.pending_sides.get(channel)
+        if alternate_from_miss is not None:
+            candidates.append(alternate_from_miss)
+        sparse = len(self.tracks) <= 2 and self.forecast.remaining(self.forecast.actual) <= 0.20
+        if sparse:
+            for fraction in (0.22, 0.42):
+                center = offset(first, track.axis, along * fraction)
+                candidates.extend(offset(center, track.cross_axis, sign * side)
+                                  for side in (55., 125.) for sign in (-1, 1))
         for fraction in (0.60, 0.87, 1.08):
             center = offset(first, track.axis, along * fraction)
             candidates.extend(offset(center, track.cross_axis, sign * side)
@@ -93,16 +103,22 @@ class JointDirectionalSearch(Search):
         scored.sort(key=lambda row: -row[0])
         trials = []
         fallback_seconds = 24. + min(120., belief.radius / 7.)
-        for _, probability, reduction, site in scored[:5]:
+        options = scored[:5]
+        if sparse and scored:
+            nearest = min(scored, key=lambda row: math.dist(position, row[3].point))
+            if all(nearest[3].point != row[3].point for row in options):
+                options.append(nearest)
+        for option in scored[5:]:
+            if option[3].point == alternate_from_miss and all(option[3].point != row[3].point for row in options):
+                options.append(option)
+        for _, probability, reduction, site in options:
             joint = probability
             alternate = None
             followup = (1 - probability) * fallback_seconds
             for _, _, _, other in scored[:10]:
                 if site.point != other.point and math.dist(site.point, other.point) <= 760:
                     union = belief.good_union(site, other)
-                    extra = (math.dist(site.point, other.point) + math.dist(other.point, pickup)
-                             - math.dist(site.point, pickup)) / SPEED
-                    cost = (1 - probability) * (6. + max(0., extra)) + (1 - union) * fallback_seconds
+                    cost = belief.expected_switch(site, other) + (1 - union) * fallback_seconds
                     if cost < followup:
                         joint, alternate, followup = union, other.point, cost
             trials.append(Trial(channel, site.point, probability, joint, reduction, followup, alternate))
@@ -165,13 +181,19 @@ class JointDirectionalSearch(Search):
             track = self.tracks[channel]
             radius = track.location()[1]
             self.observe(channel)
-            if track.location()[1] > 0.92 * radius:
+            updated = track.location()[1]
+            if updated > 0.92 * radius:
                 self.stalled_trials[channel] = self.stalled_trials.get(channel, 0) + 1
             else:
                 self.stalled_trials.pop(channel, None)
+            if updated >= LOCALIZED_RADIUS and trial.alternate is not None:
+                self.pending_sides[channel] = trial.alternate
+            else:
+                self.pending_sides.pop(channel, None)
         if stop.pickup is not None:
             self.collect(stop.pickup)
             self.stalled_trials.pop(stop.pickup, None)
+            self.pending_sides.pop(stop.pickup, None)
 
     def run(self) -> None:
         origin = self.robot.position()
@@ -203,5 +225,5 @@ class JointDirectionalSearch(Search):
             self._perform(plan[0])
 
 
-def solve_q4(robot: Robot) -> None:
-    JointDirectionalSearch(robot).run()
+def solve_q4(robot: Robot, *, trace: Callable[[dict], None] | None = None) -> None:
+    JointDirectionalSearch(robot, trace=trace).run()

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from flatbread_search import ERROR, Track, intersect_half_circle
-from flatbread_simulator import MAX_RECEPTION, MIN_RECEPTION, STRONG_RADIUS, Point
+from flatbread_simulator import MAX_RECEPTION, MIN_RECEPTION, SPEED, STRONG_RADIUS, Point
 
 LOCALIZED_RADIUS = 160.
 
@@ -144,3 +144,12 @@ class BearingBelief:
         fractional = np.log(np.maximum(LOCALIZED_RADIUS, self.radius) /
                             np.maximum(LOCALIZED_RADIUS, site.radius_after))
         return float(site.hearing_mass @ fractional / self.total)
+
+    def expected_switch(self, first: BearingSite, second: BearingSite) -> float:
+        """Charge the second stop in the worlds where the first leaves work."""
+        if self.total <= 0.:
+            return 0.
+        solved = np.where(first.radius_after < LOCALIZED_RADIUS, first.hearing_mass, 0.)
+        remaining = np.maximum(0., self.weights - solved)
+        detour = math.dist(first.point, second.point) + second.distance - first.distance
+        return float(remaining @ (6. + np.maximum(0., detour) / SPEED) / self.total)

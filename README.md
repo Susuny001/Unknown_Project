@@ -15,6 +15,7 @@
 
 - [搜索策略、覆盖证明、运行和验收说明](solution/flatbread-search.md)
 - [第三问补扫站与取食顺序的全局搜索](solution/replays/q3/global-last-sweep.md)
+- [第四问方向覆盖、联合好区与完整路线规划](solution/question4-joint-search.md)和[开发局逐动作对照](solution/replays/q4-joint-development/README.md)
 - [第四问④定向补测与最短光学取食](solution/question4-local-collection.md)
 - [第三问二测点好区图](solution/question3-good-region.png)：固定首测在原点、示向 +y，色带为二测后外接圆半径的保证上界；160 m 等值线外侧的两瓣为好区。
 - [第三问二测好区随门槛 R 的变化](solution/question3-good-region-thresholds.png)：R=20、40、80、160、320 m 并排对比；20、40 m 无好区，80 m 起出现两瓣。
