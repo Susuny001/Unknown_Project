@@ -1,9 +1,10 @@
 """Certify the worst two-bearing localization radius in a circular sector.
 
 The first station is at the center of the survey disk and its bearing is
-+y. A second station must lie to one side of the sector, where the entire
-reading range can be parameterized by slope. All certification arithmetic
-uses fractions. Angles and square roots are bounded outward.
++y. Certify a fixed station or a rectangle to one side of the sector,
+where the entire reading range can be parameterized by slope. All
+certification arithmetic uses fractions with outward bounds on angles
+and square roots.
 """
 
 from __future__ import annotations
@@ -207,6 +208,36 @@ class Certificate:
     upper_squared: Fraction
     witness_reading_slope: Fraction
     bearing_panels: int
+    witness_station: Point
+
+
+@dataclass(frozen=True, order=True)
+class StationBox:
+    x_min: Fraction
+    x_max: Fraction
+    y_min: Fraction
+    y_max: Fraction
+
+    @property
+    def center(self) -> Point:
+        return (self.x_min + self.x_max) / 2, (self.y_min + self.y_max) / 2
+
+    def reflected(self) -> StationBox:
+        return StationBox(-self.x_max, -self.x_min, self.y_min, self.y_max)
+
+    def outer_posterior(self, polygon: list[Point], low: Fraction, high: Fraction) -> list[Point]:
+        """Contain every posterior in the box for the given range of slopes."""
+        lower_offset = self.y_min + min(low * self.x_min, low * self.x_max)
+        upper_offset = self.y_max + max(high * self.x_min, high * self.x_max)
+        return clip(clip(polygon, low, 1, lower_offset), -high, -1, -upper_offset)
+
+    def split(self, axis: str) -> tuple[StationBox, StationBox]:
+        x, y = self.center
+        if axis == "x":
+            return (StationBox(self.x_min, x, self.y_min, self.y_max),
+                    StationBox(x, self.x_max, self.y_min, self.y_max))
+        return (StationBox(self.x_min, self.x_max, self.y_min, y),
+                StationBox(self.x_min, self.x_max, y, self.y_max))
 
 
 def certify(
@@ -217,42 +248,94 @@ def certify(
     segments: int = 128,
     panel_limit: int = 12000,
 ) -> Certificate:
+    x, y = map(Fraction, station)
+    return certify_box(length, StationBox(x, x, y, y), tolerance,
+                       segments=segments, panel_limit=panel_limit)
+
+
+def certify_box(
+    length: Fraction,
+    box: StationBox,
+    tolerance: Fraction,
+    *,
+    segments: int = 128,
+    panel_limit: int = 12000,
+    threshold: Fraction | None = None,
+) -> Certificate:
+    """Enclose the supremum of the worst localization radius over a closed box."""
     length = Fraction(length)
-    # Reflect left-side stations into the right-side chart. The sector is
-    # symmetric about the y-axis, so reflection preserves enclosing radii.
-    station = (abs(Fraction(station[0])), Fraction(station[1]))
     tolerance = Fraction(tolerance)
-    if not 5 < length <= 1500 or tolerance <= 0 or segments < 1:
-        raise ValueError("need 5 < length <= 1500, positive tolerance and at least one arc segment")
-    limit = reading_extent(length, station)
+    box = StationBox(*(Fraction(value) for value in
+                       (box.x_min, box.x_max, box.y_min, box.y_max)))
+    if not 5 < length <= 1500 or tolerance <= 0 or segments < 1 or panel_limit < 1:
+        raise ValueError("need 5 < length <= 1500 and positive tolerance, segment and panel counts")
+    if threshold is not None and threshold <= 0:
+        raise ValueError("radius threshold must be positive")
+    threshold_squared = Fraction(threshold)**2 if threshold is not None else None
+    if box.x_min > box.x_max or box.y_min > box.y_max:
+        raise ValueError("station box bounds must be in increasing order on each axis")
+    # A full box can be reflected into the right-side chart. Its corners
+    # also bound the reading extent, which decreases with x and whose
+    # numerator is convex in y.
+    reflected = box.x_max < 0
+    if reflected:
+        box = box.reflected()
+    limit = max(reading_extent(length, (x, y))
+                for x in {box.x_min, box.x_max} for y in {box.y_min, box.y_max})
     inner, outer = sector_bounds(length, segments)
     lower_squared = witness_slope = Fraction(0)
+    witness_station = box.center
     panels = 0
     queue = []
 
-    def add_panel(left: Fraction, right: Fraction) -> None:
-        nonlocal lower_squared, witness_slope, panels
+    def add_panel(stations: StationBox, left: Fraction, right: Fraction) -> None:
+        nonlocal lower_squared, witness_slope, witness_station, panels
         middle = (left + right) / 2
+        station = stations.center
         inside = posterior(inner, station, lower_slope(middle, TAN_LOW), upper_slope(middle, TAN_LOW))
         value = enclosing_disk(inside).radius_squared
         if value > lower_squared:
-            lower_squared, witness_slope = value, middle
-        outside = posterior(outer, station, lower_slope(left, TAN_HIGH), upper_slope(right, TAN_HIGH))
+            lower_squared, witness_slope, witness_station = value, middle, station
+        outside = stations.outer_posterior(outer, lower_slope(left, TAN_HIGH), upper_slope(right, TAN_HIGH))
         bound = enclosing_disk(outside).radius_squared
         if bound > lower_squared:
-            heapq.heappush(queue, (-bound, left, right))
+            heapq.heappush(queue, (-bound, left, right, stations))
         panels += 1
 
-    add_panel(-limit, limit)
-    while queue and not within_tolerance(lower_squared, -queue[0][0], tolerance):
+    add_panel(box, -limit, limit)
+    while queue:
+        upper_squared = -queue[0][0]
+        if threshold_squared is not None and (upper_squared <= threshold_squared or lower_squared > threshold_squared):
+            break
+        if within_tolerance(lower_squared, upper_squared, tolerance):
+            break
         if panels + 2 > panel_limit:
-            raise RuntimeError("tolerance not reached; increase arc segments or the panel budget")
-        _, left, right = heapq.heappop(queue)
-        middle = (left + right) / 2
-        add_panel(left, middle)
-        add_panel(middle, right)
+            lower = decimal_root_bound(lower_squared, upper=False)
+            upper = decimal_root_bound(upper_squared, upper=True)
+            raise RuntimeError(f"panel budget reached with radius in [{lower}, {upper}] m; "
+                               "increase arc segments or the panel budget")
+        _, left, right, stations = heapq.heappop(queue)
+        low_left, low_right = lower_slope(left, TAN_HIGH), lower_slope(right, TAN_HIGH)
+        high_left, high_right = upper_slope(left, TAN_HIGH), upper_slope(right, TAN_HIGH)
+        # Bisect the dimension contributing the most to the line offset.
+        # The scaling only affects priority, so it need not be a tight bound.
+        variation = {
+            "bearing": (stations.x_max + length * SIN_HIGH) * max(low_right - low_left, high_right - high_left),
+            "x": (stations.x_max - stations.x_min) * max(abs(low_left), abs(high_right)),
+            "y": stations.y_max - stations.y_min,
+        }
+        axis = max(variation, key=variation.__getitem__)
+        if axis == "bearing":
+            middle = (left + right) / 2
+            add_panel(stations, left, middle)
+            add_panel(stations, middle, right)
+        else:
+            for child in stations.split(axis):
+                add_panel(child, left, right)
     upper_squared = max(lower_squared, -queue[0][0]) if queue else lower_squared
-    return Certificate(lower_squared, upper_squared, witness_slope, panels)
+    if reflected:
+        witness_station = (-witness_station[0], witness_station[1])
+    return Certificate(lower_squared, upper_squared, witness_slope, panels, witness_station)
 
 
 def decimal_root_bound(value: Fraction, *, upper: bool, digits: int = 9) -> str:
@@ -276,13 +359,53 @@ def main() -> None:
     selection.add_argument("--case", choices=["all", *EXAMPLES])
     selection.add_argument("--station", nargs=2, type=Fraction, metavar=("X", "Y"),
                            help="Verify a user-specified station in local coordinates.")
+    selection.add_argument("--station-box", nargs=4, type=Fraction, metavar=("XMIN", "XMAX", "YMIN", "YMAX"),
+                           help="Verify every station in a closed rectangle in local coordinates.")
     parser.add_argument("--length", type=Fraction, metavar="L",
-                        help="Prior range upper bound in metres. Used with --station.")
+                        help="Prior range upper bound in metres for a custom station or box.")
     parser.add_argument("--tolerance", type=Fraction, default=Fraction("0.0001"))
     parser.add_argument("--segments", type=int, default=128)
+    parser.add_argument("--panel-limit", type=int, default=12000)
+    parser.add_argument("--radius-threshold", type=Fraction, metavar="TAU",
+                        help="With --station-box, stop early when the box passes or fails this threshold.")
     arguments = parser.parse_args()
-    if (arguments.station is None) != (arguments.length is None):
-        parser.error("--station and --length must be supplied together")
+    custom_geometry = arguments.station is not None or arguments.station_box is not None
+    if custom_geometry != (arguments.length is not None):
+        parser.error("--length is required with --station or --station-box")
+    if arguments.radius_threshold is not None and arguments.station_box is None:
+        parser.error("--radius-threshold requires --station-box")
+    if arguments.station_box is not None:
+        box = StationBox(*arguments.station_box)
+        try:
+            result = certify_box(arguments.length, box, arguments.tolerance,
+                                 segments=arguments.segments, panel_limit=arguments.panel_limit,
+                                 threshold=arguments.radius_threshold)
+        except (ValueError, RuntimeError) as error:
+            parser.error(str(error))
+        report = {
+            "case": "station_box",
+            "prior_max_range_m": str(arguments.length),
+            "second_station_box_m": {"x": [str(box.x_min), str(box.x_max)],
+                                     "y": [str(box.y_min), str(box.y_max)]},
+            "worst_radius_lower_m": decimal_root_bound(result.lower_squared, upper=False),
+            "worst_radius_upper_m": decimal_root_bound(result.upper_squared, upper=True),
+            "witness_station_m": [str(x) for x in result.witness_station],
+            "witness_reading_slope": str(result.witness_reading_slope),
+            "station_reading_panels": result.bearing_panels,
+            "arc_segments": arguments.segments,
+        }
+        if arguments.radius_threshold is not None:
+            threshold_squared = arguments.radius_threshold**2
+            if result.upper_squared <= threshold_squared:
+                classification = "within"
+            elif result.lower_squared > threshold_squared:
+                classification = "exceeds"
+            else:
+                classification = "undetermined"
+            report.update(radius_threshold_m=str(arguments.radius_threshold),
+                          threshold_classification=classification)
+        print(json.dumps(report, indent=2))
+        return
     if arguments.station is not None:
         cases = {"custom": (arguments.length, tuple(arguments.station))}
     elif arguments.case in (None, "all"):
@@ -292,7 +415,8 @@ def main() -> None:
     summaries = []
     for label, (length, station) in cases.items():
         try:
-            result = certify(length, station, arguments.tolerance, segments=arguments.segments)
+            result = certify(length, station, arguments.tolerance, segments=arguments.segments,
+                             panel_limit=arguments.panel_limit)
         except (ValueError, RuntimeError) as error:
             parser.error(str(error))
         summaries.append({

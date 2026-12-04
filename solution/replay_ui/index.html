@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>烧饼搜寻回放</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="identity"><span class="brand" aria-hidden="true">◈</span><h1>烧饼搜寻回放</h1></div>
+    <a id="build-version" class="quiet link-button" hidden></a>
+    <button id="quit" class="quiet" type="button">退出应用</button>
+  </header>
+  <main>
+    <div class="workspace">
+      <section class="map-card" aria-label="搜寻地图和回放">
+        <div class="map-header">
+          <div><h2>搜寻地图</h2><p id="map-detail">圆域半径 1,800 米</p></div>
+          <div class="map-options">
+            <label><input type="checkbox" id="show-targets" checked> 烧饼</label>
+            <label><input type="checkbox" id="show-cover"> 信标覆盖</label>
+            <label><input type="checkbox" id="show-route"> 完整路线</label>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="map" aria-label="机器狗路径、测向点与烧饼位置"></canvas>
+          <div id="loading" class="loading" hidden><span class="spinner" aria-hidden="true"></span><span id="loading-copy">正在生成并模拟新局</span></div>
+          <div class="legend" aria-label="地图图例">
+            <span><i class="dot robot"></i>机器狗</span><span><i class="dot food"></i>烧饼</span>
+            <span><i class="dot visit"></i>测向点</span><span><i class="direction">➝</i>定向朝向</span>
+          </div>
+        </div>
+        <div class="player">
+          <div class="timeline-line">
+            <label for="seek" class="visually-hidden">回放进度</label>
+            <input id="seek" type="range" min="0" max="1" value="0" step="0.01" disabled>
+          </div>
+          <div class="player-row">
+            <div class="playback">
+              <button id="restart" class="quiet" type="button" disabled>回到起点</button>
+              <button id="play" class="play" type="button" disabled>播放</button>
+              <button id="finish" class="quiet" type="button" disabled>跳到最后一口</button>
+            </div>
+            <span id="clock" aria-live="off">00:00 / 00:00</span>
+            <label class="speed">速度 <select id="rate">
+              <option value="1">1×</option><option value="10">10×</option><option value="30">30×</option>
+              <option value="60" selected>60×</option><option value="120">120×</option><option value="240">240×</option>
+            </select></label>
+          </div>
+        </div>
+      </section>
+      <aside class="sidebar" aria-label="本局和历史">
+        <section class="card new-game">
+          <h2>新开一局</h2>
+          <form id="create-game">
+            <div class="segmented" aria-label="选择题号">
+              <label><input type="radio" name="question" value="3"><span>第三问 · 全向</span></label>
+              <label><input type="radio" name="question" value="4" checked><span>第四问 · 混合</span></label>
+            </div>
+            <div class="seed-row"><label for="seed">种子</label><input type="text" id="seed" inputmode="numeric" placeholder="留空随机" maxlength="18"></div>
+            <button id="new-game" class="primary" type="submit">生成并播放</button>
+            <button id="new-series" class="quiet" type="submit" hidden>验收连续 10 局</button>
+          </form>
+        </section>
+        <section id="series" class="card series-card" aria-label="连续十局验收" hidden>
+          <div class="card-header"><h2>连续十局</h2><span id="series-result" class="verdict"></span></div>
+          <p id="series-summary" class="activity"></p>
+          <div id="series-games" class="history"></div>
+        </section>
+        <section class="card metrics">
+          <div class="card-header"><h2>本局结果</h2><span id="verdict" class="verdict" hidden></span></div>
+          <dl class="stats">
+            <div><dt>已取食</dt><dd id="eaten">—</dd></div>
+            <div><dt>最后一口</dt><dd id="duration">—</dd></div>
+            <div><dt>平均秒/个</dt><dd id="mean">—</dd></div>
+          </dl>
+          <p id="activity" class="activity">开局后显示当前动作</p>
+          <a id="download" class="quiet link-button" hidden>导出回放</a>
+        </section>
+        <section class="card history-card">
+          <div class="card-header"><h2>历史记录</h2><span id="history-count" class="muted"></span></div>
+          <div id="history" class="history" aria-label="已保存局列表"></div>
+        </section>
+      </aside>
+    </div>
+    <p id="message" class="message" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>
