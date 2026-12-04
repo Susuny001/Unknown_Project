@@ -148,22 +148,13 @@ function draw(playback) {
     points.forEach(([x, y], i) => { if (i) ctx.lineTo(xp(x), yp(y)); else ctx.moveTo(xp(x), yp(y)); });
     ctx.strokeStyle = color; ctx.lineWidth = widthValue; ctx.stroke();
   };
-  const markers = [[xp(playback.current[0]), yp(playback.current[1])]];
   const breadMarker = (channel, x, y, kind, bearingOnly = false) => {
-    const px = xp(x);
-    const py = yp(y);
+    const cx = xp(x);
+    const cy = yp(y);
     const color = breadColors[kind];
-    const shifts = [[0, 0], [18, 0], [-18, 0], [0, -18], [0, 18], [14, -14], [-14, 14], [-14, -14], [14, 14]];
-    const [dx, dy] = shifts.find(([a, b]) => markers.every(([mx, my]) => Math.hypot(px + a - mx, py + b - my) >= 17)) ?? shifts[0];
-    const [cx, cy] = [px + dx, py + dy];
-    markers.push([cx, cy]);
     ctx.save();
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.1;
-    if (dx || dy) {
-      ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(cx, cy); ctx.stroke();
-      ctx.beginPath(); ctx.arc(px, py, 1.8, 0, 2 * Math.PI); ctx.fillStyle = color; ctx.fill();
-    }
     ctx.beginPath(); ctx.arc(cx, cy, 8.3, 0, 2 * Math.PI);
     ctx.fillStyle = bearingOnly ? "#fcfefa" : color;
     ctx.fill();
