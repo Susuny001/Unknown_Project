@@ -27,6 +27,7 @@ def build(output: Path) -> None:
     for name in ("online.js", "online-worker.js"):
         shutil.copyfile(ROOT / "replay_web" / name, output / name)
     html = (ROOT / "replay_ui" / "index.html").read_text(encoding="utf-8")
+    html = html.replace('href="styles.css"', f'href="styles.css?v={commit}"', 1)
     html = html.replace(
         '<script src="app.js" defer></script>',
         f'<script src="online.js?v={commit}" defer></script>\n'

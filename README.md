@@ -22,6 +22,8 @@
 
 公开页使用 GitHub Pages。选择第三问或第四问，可随机开局、输入种子复跑、验收十个连续种子，以及查看和导出逐动作回放。正式验收逐局要求全吃完。第三问每局 `t ≤ 200 秒/个`，第四问每局 `t ≤ 300 秒/个`。连续十局都满足才通过。[烧饼搜寻在线测试](https://susuny001.github.io/Unknown_Project/)
 
+地图按频道号标记烧饼，并用蓝、橙、紫色区分一测、二测和三测及以上。开启机器狗视角后，方向线来自已经完成的测向，只有实际识别后才显示烧饼坐标。动作日志可折叠，点击其中一行可跳到该动作。
+
 算法在浏览器内运行，回放历史保存在当前浏览器。开始测试时加载最新发布的算法提交。连续十局固定使用开始时的同一版本，导出的 JSON 带有提交号。网页和桌面版共用 Python 模拟与搜索代码。浏览器的 WebAssembly 运行环境与桌面 Python 有少量浮点差异，部分种子的动作时间可能略有差别。
 
 仓库的 Pages 来源设为 GitHub Actions，且 `github-pages` 环境允许 `codex/bearing-geometry` 部署。分支更新时会自动构建、验证和发布，页面右上角显示实际发布的算法提交。[Pages 设置](https://github.com/Susuny001/Unknown_Project/settings/pages) · [环境设置](https://github.com/Susuny001/Unknown_Project/settings/environments) · [发布工作流](https://github.com/Susuny001/Unknown_Project/actions/workflows/deploy-flatbread-web.yml)

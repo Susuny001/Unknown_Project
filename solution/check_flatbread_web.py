@@ -35,6 +35,21 @@ def check(url: str, executable: str | None) -> None:
                             if action["action"] == "identify" and action["channel"] == 6]
         assert 1 <= len(optical_attempts) <= 3
 
+        page.locator("#action-log summary").click()
+        page.locator("#robot-view").click()
+        page.locator("#restart").click()
+        expect(page.locator("#log-count")).to_have_text("0")
+        expect(page.locator("#log-rows li:visible")).to_have_count(0)
+        expect(page.locator("#show-route")).to_be_disabled()
+        expect(page.locator("#verdict")).to_be_hidden()
+        first = next(action for action in game["result"]["actions"]
+                     if action["action"] == "listen" and action["result"] == "bearing")
+        page.locator("#seek").evaluate("(input, time) => { input.value = time; input.dispatchEvent(new Event('input')); }",
+                                      first["elapsed_s"] + .02)
+        expect(page.locator("#log-rows li:visible").last).to_contain_text(f"#{first['channel']}")
+        page.locator("#robot-view").click()
+        page.locator("#action-log summary").click()
+
         # Simulate a newer atomic release on this tab. Its ten games must use
         # a single source bundle, even if the live release changes again.
         updated_commit = "a" * 40 if game["algorithm_commit"] != "a" * 40 else "b" * 40

@@ -7,9 +7,12 @@ const seek = $("seek");
 const online = window.replayOnline;
 let replayDownload;
 const controls = [seek, $("restart"), $("play"), $("finish")];
-const state = { game: null, steps: [], route: [], time: 0, end: 0, span: 2000, playing: false, frame: 0, busy: false };
+const state = { game: null, steps: [], route: [], time: 0, end: 0, span: 2140, playing: false, frame: 0, busy: false,
+  robotView: false, logRows: [], logShown: 0, logActive: -1 };
 const labels = { move: "直线行走", switch: "切换频道", listen: "停车测向", identify: "近距识别", eat: "接触取食" };
 const reception = { absent: "无信号", strong: "近场过强", bearing: "取得示向度" };
+const theme = getComputedStyle(document.documentElement);
+const stationColors = ["--empty", "--first", "--second", "--repeat"].map((name) => theme.getPropertyValue(name).trim());
 
 function formatTime(seconds) {
   const whole = Math.max(0, Math.floor(seconds));
@@ -48,13 +51,7 @@ function loadGame(game, autoplay = false) {
   state.span = Math.max(2000, ...state.route.flat().map(Math.abs)) + 140;
   seek.max = Math.max(0.01, state.end);
   controls.forEach((control) => { control.disabled = false; });
-  const directed = game.scenario.flatbreads.filter((bread) => bread.direction_deg !== null).length;
-  const version = game.algorithm_commit ? ` · 算法 ${game.algorithm_commit.slice(0, 8)}` : "";
-  $("map-detail").textContent = `第 ${game.scenario.question} 问 · 种子 ${game.scenario.seed} · 定向 ${directed} 枚${version}`;
-  $("duration").textContent = formatTime(game.result.collection_time_s);
-  $("mean").textContent = game.result.seconds_per_flatbread.toFixed(1);
   const verdict = $("verdict");
-  verdict.hidden = false;
   verdict.classList.toggle("pass", game.result.passes);
   verdict.textContent = game.result.passes ? `本局达标 ≤${game.result.threshold_seconds}s` : `本局超线 ${game.result.threshold_seconds}s`;
   if (!game.result.complete) verdict.textContent = "本局有漏吃";
@@ -71,6 +68,8 @@ function loadGame(game, autoplay = false) {
   document.querySelectorAll(".history-item").forEach((item) => {
     item.setAttribute("aria-current", String(item.dataset.id === game.id));
   });
+  loadLog();
+  showGameDetails();
   render();
   if (autoplay) play();
 }
@@ -79,9 +78,13 @@ function stateAt(time) {
   const trace = [[0, 0]];
   const visits = new Map();
   const eaten = new Set();
+  const channelStations = new Map();
+  const signals = new Map();
+  const located = new Map();
   let current = [0, 0];
   let motion = [0, 0];
   let action = null;
+  let completed = 0;
   for (const step of state.steps) {
     if (step.elapsed_s > time) {
       action = step;
@@ -93,17 +96,30 @@ function stateAt(time) {
       }
       break;
     }
+    completed++;
     current = step.position_m;
     if (step.action === "move") {
       trace.push(current);
       motion = [current[0] - step.from[0], current[1] - step.from[1]];
     } else if (step.action === "listen") {
-      visits.set(current.join(","), current);
+      const key = current.join(",");
+      if (!visits.has(key)) visits.set(key, { point: current, stages: new Set() });
+      if (step.result === "bearing" || step.result === "strong") {
+        if (!channelStations.has(step.channel)) channelStations.set(step.channel, new Map());
+        const stations = channelStations.get(step.channel);
+        if (!stations.has(key)) stations.set(key, Math.min(3, stations.size + 1));
+        const stage = stations.get(key);
+        visits.get(key).stages.add(stage);
+        signals.set(step.channel, { point: current, bearing: step.bearing_deg, stage });
+      }
+    } else if (step.action === "identify" && Array.isArray(step.result)) {
+      located.set(step.channel, step.result);
     } else if (step.action === "eat" && step.result) {
       eaten.add(step.channel);
+      located.set(step.channel, current);
     }
   }
-  return { trace, visits, eaten, current, motion, action };
+  return { trace, visits, signals, located, eaten, current, motion, action, completed };
 }
 
 function draw(playback) {
@@ -116,9 +132,10 @@ function draw(playback) {
   if (map.width !== bw || map.height !== bh) { map.width = bw; map.height = bh; }
   ctx.setTransform(dpi, 0, 0, dpi, 0, 0);
   ctx.clearRect(0, 0, width, height);
-  const scale = Math.max(0.015, Math.min(width - 35, height - 60) / (2 * state.span));
+  const span = state.robotView ? Math.max(2000, ...playback.trace.flat().map(Math.abs)) + 140 : state.span;
+  const scale = Math.max(0.015, Math.min(width - 35, height - 42) / (2 * span));
   const ox = width / 2;
-  const oy = (height - 27) / 2;
+  const oy = height / 2;
   const xp = (x) => ox + x * scale;
   const yp = (y) => oy - y * scale;
   const circle = (x, y, r, fill, stroke) => {
@@ -131,6 +148,23 @@ function draw(playback) {
     ctx.beginPath();
     points.forEach(([x, y], i) => { if (i) ctx.lineTo(xp(x), yp(y)); else ctx.moveTo(xp(x), yp(y)); });
     ctx.strokeStyle = color; ctx.lineWidth = widthValue; ctx.stroke();
+  };
+  const labelBoxes = [];
+  const channelLabel = (channel, x, y, color = "#2e4439") => {
+    ctx.font = "700 11px system-ui";
+    const text = String(channel);
+    const size = ctx.measureText(text).width;
+    const options = [[7, -6], [-size - 7, -6], [7, 13], [-size - 7, 13]];
+    const anchors = options.map(([dx, dy]) => [xp(x) + dx, yp(y) + dy]);
+    const [left, bottom] = anchors.find(([lx, by]) => labelBoxes.every(([a, b, w]) => (
+      lx + size + 2 < a || a + w + 2 < lx || by + 2 < b - 11 || b + 2 < by - 11
+    ))) ?? anchors[0];
+    labelBoxes.push([left, bottom, size]);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#f8fcf8";
+    ctx.strokeText(text, left, bottom);
+    ctx.fillStyle = color;
+    ctx.fillText(text, left, bottom);
   };
   ctx.lineWidth = 1.4;
   circle(0, 0, 1800 * scale, "#e6f1e9", "#9cb8a6");
@@ -145,11 +179,13 @@ function draw(playback) {
   }
   ctx.fillStyle = "#4c6c5c"; ctx.font = "700 11px system-ui";
   ctx.fillText("x (m)", xp(1920) + 3, yp(0) - 7);
-  ctx.fillText("y (m)", xp(0) + 5, yp(1920) - 2);
+  ctx.fillText("y (m)", xp(0) - 34, yp(1920) - 2);
 
   const showFood = $("show-targets").checked;
-  const showCover = $("show-cover").checked && showFood;
-  const breads = state.game?.scenario.flatbreads || [];
+  const showCover = !state.robotView && $("show-cover").checked && showFood;
+  const breads = state.robotView
+    ? Array.from(playback.located, ([channel, position]) => ({ channel, position, direction_deg: null }))
+    : state.game?.scenario.flatbreads || [];
   if (showCover) {
     for (const bread of breads) {
       if (playback.eaten.has(bread.channel)) continue;
@@ -164,14 +200,48 @@ function draw(playback) {
       }
     }
   }
-  if ($("show-route").checked) {
+  if (!state.robotView && $("show-route").checked) {
     ctx.setLineDash([4, 6]); line(state.route, "#60978391", 1.2); ctx.setLineDash([]);
+  }
+  if (state.robotView && showFood) {
+    for (const [channel, signal] of playback.signals) {
+      if (playback.located.has(channel)) continue;
+      const [x, y] = signal.point;
+      const color = stationColors[signal.stage];
+      if (Number.isFinite(signal.bearing)) {
+        const angle = signal.bearing * Math.PI / 180;
+        const dx = Math.cos(angle);
+        const dy = Math.sin(angle);
+        const along = x * dx + y * dy;
+        const reach = Math.min(1500, Math.max(0, -along + Math.sqrt(Math.max(0, along ** 2 + 1800 ** 2 - x ** 2 - y ** 2))));
+        ctx.setLineDash([5, 4]);
+        line([[x, y], [x + reach * dx, y + reach * dy]], color, 1.1);
+        ctx.setLineDash([]);
+        channelLabel(channel, x + reach * 0.56 * dx, y + reach * 0.56 * dy, color);
+      } else {
+        ctx.lineWidth = 1;
+        circle(x, y, 7, null, color);
+        channelLabel(channel, x, y, color);
+      }
+    }
   }
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   line(playback.trace, "#227b61", 2.3);
-  for (const [x, y] of playback.visits.values()) {
-    ctx.lineWidth = 1.1; circle(x, y, 3.4, "#dcf2e5", "#28785b");
+  for (const { point: [x, y], stages } of playback.visits.values()) {
+    const recorded = stages.size ? [...stages].sort() : [0];
+    ctx.lineWidth = 1.3;
+    circle(x, y, 4.4, "#f8fcf8", "#f8fcf8");
+    ctx.lineCap = "butt";
+    for (let i = 0; i < recorded.length; i++) {
+      const spread = 2 * Math.PI / recorded.length;
+      ctx.beginPath();
+      ctx.moveTo(xp(x), yp(y));
+      ctx.arc(xp(x), yp(y), 3.65, i * spread, (i + 1) * spread);
+      ctx.fillStyle = stationColors[recorded[i]];
+      ctx.fill();
+    }
+    ctx.lineCap = "round";
   }
   for (const bread of breads) {
     const collected = playback.eaten.has(bread.channel);
@@ -186,6 +256,7 @@ function draw(playback) {
       line([[tip[0] - 56 * Math.cos(theta - 0.45), tip[1] - 56 * Math.sin(theta - 0.45)], tip,
         [tip[0] - 56 * Math.cos(theta + 0.45), tip[1] - 56 * Math.sin(theta + 0.45)]], "#9a5835", 1.6);
     }
+    channelLabel(bread.channel, x, y);
   }
   const [rx, ry] = playback.current;
   ctx.lineWidth = 2;
@@ -197,27 +268,91 @@ function draw(playback) {
   ctx.fillStyle = "#ffffff"; ctx.fill(); ctx.restore();
 }
 
-function describe(action, game) {
-  if (!game) return "开局后显示当前动作";
-  if (!action) return "回放结束，记录已保存";
+function describe(action, pending = false) {
   const details = [labels[action.action] || action.action];
-  if (action.channel) details.push(`频道 ${action.channel}`);
-  if (action.action === "listen") {
+  if (action.channel) details.push(`#${action.channel}`);
+  if (action.action === "listen" && !pending) {
     details.push(reception[action.result]);
-    if (action.bearing_deg !== null) details.push(`${action.bearing_deg.toFixed(2)}°`);
+    if (Number.isFinite(action.bearing_deg)) details.push(`${action.bearing_deg.toFixed(2)}°`);
   } else if (action.action === "move") details.push(`${action.distance_m.toFixed(1)} 米`);
-  else if (action.action === "identify") details.push(action.result ? "在识别范围内" : "这次未识别到");
-  if (state.time > game.result.collection_time_s && game.result.complete) details.push("完成后的覆盖确认");
+  else if (action.action === "identify" && !pending) details.push(action.result ? "已识别" : "未识别到");
   return details.join(" · ");
+}
+
+function loadLog() {
+  state.logShown = 0;
+  state.logActive = -1;
+  state.logRows = state.steps.map((step) => {
+    const item = document.createElement("li");
+    item.hidden = true;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "log-step";
+    const stamp = document.createElement("time");
+    const tenths = Math.round(step.elapsed_s * 10);
+    stamp.textContent = `${formatTime(tenths / 10)}.${tenths % 10}`;
+    const description = document.createElement("span");
+    description.textContent = describe(step);
+    button.append(stamp, description);
+    button.addEventListener("click", () => jump(step.elapsed_s));
+    item.append(button);
+    return item;
+  });
+  $("log-rows").replaceChildren(...state.logRows);
+  $("log-rows").scrollTop = 0;
+}
+
+function renderLog(completed) {
+  const count = state.robotView ? completed : state.logRows.length;
+  for (let i = Math.min(state.logShown, count); i < Math.max(state.logShown, count); i++) {
+    state.logRows[i].hidden = i >= count;
+  }
+  state.logShown = count;
+  $("log-count").textContent = state.game ? String(count) : "";
+  const active = Math.min(count - 1, state.robotView ? completed - 1 : completed);
+  if (active === state.logActive) return;
+  state.logRows[state.logActive]?.firstElementChild.removeAttribute("aria-current");
+  const row = state.logRows[active];
+  row?.firstElementChild.setAttribute("aria-current", "step");
+  state.logActive = active;
+  revealCurrentLogRow();
+}
+
+function revealCurrentLogRow() {
+  const row = state.logRows[state.logActive];
+  if (!row || !$("action-log").open) return;
+  const list = $("log-rows");
+  const bottom = row.offsetTop + row.offsetHeight;
+  if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
+  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+}
+
+function showGameDetails() {
+  const { game, robotView } = state;
+  if (!game) return;
+  const directed = game.scenario.flatbreads.filter((bread) => bread.direction_deg !== null).length;
+  const orientation = robotView ? "" : ` · 定向 ${directed} 枚`;
+  const version = game.algorithm_commit ? ` · 算法 ${game.algorithm_commit.slice(0, 8)}` : "";
+  const detail = $("map-detail");
+  detail.textContent = `第 ${game.scenario.question} 问 · 种子 ${game.scenario.seed}${orientation}${version}`;
+  detail.hidden = false;
 }
 
 function render() {
   const playback = stateAt(state.time);
   draw(playback);
+  renderLog(playback.completed);
   seek.value = state.time;
   $("clock").textContent = `${formatTime(state.time)} / ${formatTime(state.end)}`;
-  $("eaten").textContent = state.game ? `${playback.eaten.size}/${state.game.result.total}` : "—";
-  $("activity").textContent = describe(playback.action, state.game);
+  const result = state.game?.result;
+  const showResult = result && (!state.robotView || state.time >= state.end);
+  $("eaten").textContent = !result ? "—" : showResult ? `${playback.eaten.size}/${result.total}` : String(playback.eaten.size);
+  $("duration").textContent = showResult ? formatTime(result.collection_time_s) : "—";
+  $("mean").textContent = showResult ? result.seconds_per_flatbread.toFixed(1) : "—";
+  $("verdict").hidden = !showResult;
+  const activity = playback.action ? describe(playback.action, state.robotView) : result ? "回放结束" : "";
+  const confirmation = result && !state.robotView && playback.action && state.time > result.collection_time_s && result.complete;
+  $("activity").textContent = confirmation ? `${activity} · 覆盖确认` : activity;
 }
 
 function tick(now) {
@@ -235,14 +370,21 @@ function play() {
   if (state.time >= state.end) state.time = 0;
   state.playing = true;
   state.lastFrame = 0;
-  $("play").textContent = "暂停";
+  setPlaybackIcon(true);
   state.frame = requestAnimationFrame(tick);
 }
 
 function pause() {
   state.playing = false;
   cancelAnimationFrame(state.frame);
-  $("play").textContent = "播放";
+  setPlaybackIcon(false);
+}
+
+function setPlaybackIcon(playing) {
+  $("play-icon").setAttribute("href", playing ? "#i-pause" : "#i-play");
+  const label = playing ? "暂停" : "播放";
+  $("play").setAttribute("aria-label", label);
+  $("play").title = label;
 }
 
 function jump(time) { pause(); state.time = time; render(); }
@@ -350,6 +492,14 @@ $("restart").addEventListener("click", () => jump(0));
 $("finish").addEventListener("click", () => jump(state.game.result.collection_time_s));
 seek.addEventListener("input", () => jump(Number(seek.value)));
 for (const id of ["show-targets", "show-cover", "show-route"]) $(id).addEventListener("change", render);
+$("action-log").addEventListener("toggle", revealCurrentLogRow);
+$("robot-view").addEventListener("click", () => {
+  state.robotView = !state.robotView;
+  $("robot-view").setAttribute("aria-pressed", String(state.robotView));
+  $("show-cover").disabled = $("show-route").disabled = state.robotView;
+  showGameDetails();
+  render();
+});
 $("quit").addEventListener("click", async () => {
   if (state.busy) return;
   pause();
