@@ -15,6 +15,7 @@ MODULES = (
     "flatbread_q3.py",
     "flatbread_q3_global.py",
     "flatbread_q4_belief.py",
+    "flatbread_q4_contact.py",
     "flatbread_q4_local.py",
     "question2_certify.py",
 )
