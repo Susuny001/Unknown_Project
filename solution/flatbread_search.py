@@ -736,6 +736,16 @@ class Search:
         reverse_worst = math.dist(position, second.point) / SPEED + 5. + switch_needed + next_stop
         if reverse_worst > time_budget:
             return plan
+        reversed_plan = replace(plan, sites=plan.sites[::-1], worst_seconds=reverse_worst)
+        if plan.radius_m < IDENTIFY_RADIUS:
+            from flatbread_q4_beacon_policy import certified_beacon_time
+
+            forward = certified_beacon_time(position, track, plan, switch_needed=switch_needed)
+            reverse = certified_beacon_time(position, track, reversed_plan, switch_needed=switch_needed)
+            if forward.upper_seconds < reverse.lower_seconds:
+                return plan
+            if reverse.upper_seconds < forward.lower_seconds:
+                return reversed_plan
 
         def expectation(a: BearingSite, b: BearingSite) -> float:
             reached = a.hearing_mass
@@ -744,7 +754,7 @@ class Search:
             return math.dist(position, a.point) / SPEED + float(continuation / belief.total)
 
         if expectation(second, first) < expectation(first, second) - .05:
-            return replace(plan, sites=plan.sites[::-1], worst_seconds=reverse_worst)
+            return reversed_plan
         return plan
 
     @staticmethod

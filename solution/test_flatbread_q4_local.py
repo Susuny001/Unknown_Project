@@ -1,5 +1,6 @@
 import math
 import unittest
+from dataclasses import replace
 
 from flatbread_q4_contact import certified_contact_policy, contact_dominates
 from flatbread_q4_local import (
@@ -8,6 +9,7 @@ from flatbread_q4_local import (
     shortest_optical_tour, smallest_bearing_disk, strip_optical_tour,
 )
 from flatbread_search import Search, Track
+from flatbread_q4_beacon_policy import certified_beacon_time
 from flatbread_simulator import Flatbread, Scenario, Simulator
 
 
@@ -229,6 +231,18 @@ class ContinuousContactPolicyTests(unittest.TestCase):
         self.assertTrue(contact_dominates((-40., 0.), polygon, (west, east), (irrelevant, west, east)))
         self.assertFalse(contact_dominates((-40., 0.), polygon, (west, east), (east, west)))
         self.assertFalse(contact_dominates((-40., 0.), polygon, (irrelevant,), (west, east)))
+
+    def test_beacon_order_certificate_includes_both_misses_and_the_actual_contact_walk(self):
+        polygon = [(-4., 40.), (4., 40.), (4., 90.), (-4., 90.)]
+        start = (-50., 65.)
+        track = Track(polygon=polygon, axis=(0., 1.), first_station=(0., 0.), positive=[(0., 0.)])
+        plan = plan_bearing_finish(start, polygon, track.positive, track.axis, 17.)
+        self.assertIsNotNone(plan)
+        forward = certified_beacon_time(start, track, plan)
+        backward = certified_beacon_time(start, track, replace(plan, sites=plan.sites[::-1]))
+        self.assertLess(forward.upper_seconds, backward.lower_seconds)
+        self.assertLess(forward.upper_seconds - forward.lower_seconds, 1e-5)
+        self.assertGreater(forward.lower_seconds, plan.worst_seconds + 5.)
 
 
 if __name__ == "__main__":
