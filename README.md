@@ -14,6 +14,7 @@
 ## 第三、四问模拟
 
 - [搜索策略、覆盖证明、运行和验收说明](solution/flatbread-search.md)
+- [第三问补扫站与取食顺序的全局搜索](solution/replays/q3/global-last-sweep.md)
 - [本地模拟器和随机位置生成器](solution/flatbread_simulator.py)与[连续局验收脚本](solution/flatbread_benchmark.py)
 - [随机开局、历史记录与回放软件](solution/flatbread_replay.py)
 - [Windows 64 位构建与下载](https://github.com/Susuny001/Unknown_Project/actions/workflows/build-flatbread-replay.yml)
@@ -21,6 +22,8 @@
 ### 公开在线测试
 
 公开页使用 GitHub Pages。选择第三问或第四问，可随机开局、输入种子复跑、验收十个连续种子，以及查看和导出逐动作回放。正式验收逐局要求全吃完。第三问每局 `t ≤ 200 秒/个`，第四问每局 `t ≤ 300 秒/个`。连续十局都满足才通过。[烧饼搜寻在线测试](https://susuny001.github.io/Unknown_Project/)
+
+频道号写在烧饼圆标中。烧饼的蓝、橙、紫色分别表示一测、二测和三测及以上，已取食为灰绿。开启机器狗视角后，方向线来自已经完成的测向，只有实际识别后才显示烧饼坐标。动作日志可折叠，点击其中一行可跳到该动作。
 
 算法在浏览器内运行，回放历史保存在当前浏览器。开始测试时加载最新发布的算法提交。连续十局固定使用开始时的同一版本，导出的 JSON 带有提交号。网页和桌面版共用 Python 模拟与搜索代码。浏览器的 WebAssembly 运行环境与桌面 Python 有少量浮点差异，部分种子的动作时间可能略有差别。
 
@@ -38,6 +41,12 @@ python3 -m http.server 18010 --bind 127.0.0.1 --directory /tmp/flatbread-web
 第三问把用户原稿的未知频道覆盖、二测和取食排进同一条路线。我们用接收圆并集检查全场覆盖，把部分扫站向取食路线挪近，按未发现目标的概率估计最后一口用时。只补已知频道的站保留其他频道的后续覆盖任务。固定小点集可求严格的最短开放顺序，实际执行时按机器狗收到的读数重排。[用户原稿](solution/notes/第三问第四问.md) · [模型与运行说明](solution/flatbread-search.md)
 
 第三问逐局复盘记录了 32215 的路线缩短和 32211 的复扫反例。近距离阶段，若保守定位域可由至多四个光学站覆盖，就比较逐站识别和继续补测的用时。保留预计更快的识别顺序，覆盖仍由实际几何条件保证。13983 在联合路线中保留原有的扫站及取食次序，只调整局部定位就由 202.943 降至 199.224 秒/个，15 个全部取食。这些是开发复盘，第三问还需连续十局逐局验收。[联合路线对照](solution/replays/q3/joint-route-review.md) · [识别与补测逐局对照](solution/replays/q3/local-contact-review.md)
+
+实际取食停点也可参加扫站选址。规划器先验证这个位置和剩余候选站的接收圆能全场覆盖，必要时挪动一处相邻扫站，再按路线耗时比较。32302 两次利用取食停点扫频，14 个全部取食，`t` 从 203.338 降至 197.764 秒/个。规划器也直接求覆盖缺口的站位，让测站尽量靠近相邻行走路线。[取食停点回放](solution/replays/q3/shared-pickup-station-review.md) · [连续缺口回放](solution/replays/q3/sweep-gap-review.md)
+
+第三问也提供整条路线启发式的单局入口。它用读数允许的多个烧饼位置估算行走，将新发现目标插入后续路线的代价与覆盖、补测、取食一并计价。[命令与开发对照回放](solution/replays/q3/whole-route-heuristic.md)
+
+第三问已复核两段独立连续验收。冻结版 `03d0322` 的 60000–60009 全部取食，四局达标，最长连续三局。冻结版 `ede3c65` 的 60010–60019 全部取食，十局均超时。[第一段逐局回放](solution/replays/q3/acceptance-60000-60009.md) · [第二段逐局回放](solution/replays/q3/acceptance-60010-60019.md)
 
 我们用保守几何条件找出能给多个频道二测的共用站，并用实际读数更新候选域。160 米是二测后的规划精度，最终识别范围为 20 米。在保证接收的候选圆心补测时，保守半径每次最多保留 `1/(2 cos 1°)`，从 160 米出发四次可降到 20 米以内。[共享二测判据与同局回放](solution/replays/q3/joint-bearing-review.md)
 

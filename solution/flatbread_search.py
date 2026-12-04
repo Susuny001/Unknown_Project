@@ -449,8 +449,12 @@ class Search:
             track = self.tracks[channel]
             center, radius = track.location()
             if (station not in track.observed and radius > 14 and math.dist(station, center) <= 1200
-                    and track.angular_span(station, center) > 3.0 * ERROR):
+                    and track.angular_span(station, center) > 3.0 * ERROR
+                    and self.worth_refining_after_survey(track, center, radius)):
                 self.observe(channel)
+
+    def worth_refining_after_survey(self, track: Track, center: Point, radius: float) -> bool:
+        return True
 
     def opportunistic_scout(self, station: Point) -> None:
         found = len(self.tracks) + len(self.eaten)

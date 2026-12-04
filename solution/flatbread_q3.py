@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import combinations, permutations
 
 import numpy as np
 
+from flatbread_q3_global import (
+    StopSite, SurveyRoute, TwoSurveyRoute, plan_fixed_sites, plan_one_survey_sites, plan_two_surveys,
+)
 from flatbread_route import precedence_route
-from flatbread_search import ERROR, Search, Track, covered_omni, dot, offset, ring, route_order
+from flatbread_search import (
+    ERROR, OPTICAL_CLEARANCE, Search, Track, UnknownCover, covered_omni, dot, offset, ring, route_order,
+)
 from flatbread_simulator import (
     ARENA_RADIUS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION,
     SPEED, STRONG_RADIUS, Point, Robot,
 )
+
+SWEEP_GAP_RADIUS = MIN_RECEPTION - 0.01
+MAX_SWEEP_ANGLE = 2 * math.asin(SWEEP_GAP_RADIUS / ARENA_RADIUS)
 
 
 def field_covered(stations: set[Point]) -> bool:
@@ -82,7 +91,7 @@ class SurveyArcs:
         self.origin_surveyed = (0., 0.) in surveyed
 
     @staticmethod
-    def intervals(point: Point) -> list[tuple[float, float]]:
+    def intervals(point: Point, rotation: float = 0.) -> list[tuple[float, float]]:
         x, y = point
         distance = math.hypot(x, y)
         if not distance:
@@ -91,7 +100,7 @@ class SurveyArcs:
                      for radius in (MIN_RECEPTION, ARENA_RADIUS))
         if cosine >= 1:
             return []
-        angle, spread = math.atan2(y, x) % math.tau, math.acos(cosine)
+        angle, spread = (math.atan2(y, x) - rotation) % math.tau, math.acos(cosine)
         left, right = angle - spread, angle + spread
         result = [(max(0., left), min(math.tau, right))]
         if left < 0.:
@@ -115,6 +124,114 @@ class SurveyArcs:
             if self.scanned | self.union(remaining) == self.full:
                 needed = remaining
         return [point for point in ring_stops if point in needed]
+
+
+def survey_gaps(stations: set[Point], rotation: float) -> list[tuple[float, float]]:
+    covered = sorted(interval for point in stations for interval in SurveyArcs.intervals(point, rotation))
+    gaps = []
+    end = 0.
+    for left, right in covered:
+        if left > end:
+            gaps.append((end, left))
+        end = max(end, right)
+    if end < math.tau:
+        gaps.append((end, math.tau))
+    return gaps
+
+
+class SweepGap:
+    """A convex set of station positions that cover a radial angular interval."""
+
+    def __init__(self, left: float, right: float) -> None:
+        self.disks = [((radius * math.cos(angle), radius * math.sin(angle)), SWEEP_GAP_RADIUS)
+                      for radius in (MIN_RECEPTION, ARENA_RADIUS) for angle in (left, right)]
+        self.disks.append(((0., 0.), ARENA_RADIUS - 0.01))
+        extrema = [(center[0] + sign * radius, center[1]) for center, radius in self.disks for sign in (-1, 1)]
+        for (a, r), (b, s) in combinations(self.disks, 2):
+            distance = math.dist(a, b)
+            if not distance or not abs(r - s) <= distance <= r + s:
+                continue
+            direction = ((b[0] - a[0]) / distance, (b[1] - a[1]) / distance)
+            along = (r*r - s*s + distance*distance) / (2 * distance)
+            middle = offset(a, direction, along)
+            reach = math.sqrt(max(0., r*r - along*along))
+            cross = (-direction[1], direction[0])
+            extrema.extend(offset(middle, cross, sign * reach) for sign in (-1, 1))
+        xs = [point[0] for point in extrema
+              if all(math.dist(point, center) <= radius + 1e-8 for center, radius in self.disks)]
+        self.x_bounds = (min(xs), max(xs)) if xs else None
+
+    def closest_on_route(self, start: Point, finish: Point | None = None) -> Point | None:
+        if self.x_bounds is None:
+            return None
+        finish = start if finish is None else finish
+
+        def at_x(x: float) -> tuple[float, Point]:
+            lower, upper = -math.inf, math.inf
+            for (cx, cy), radius in self.disks:
+                reach = math.sqrt(max(0., radius*radius - (x - cx)**2))
+                lower = max(lower, cy - reach)
+                upper = min(upper, cy + reach)
+            before, after = abs(x - start[0]), abs(x - finish[0])
+            # Reflect one endpoint about the vertical slice if both lie on
+            # the same side. Clamp its straight-line crossing to the segment.
+            y = ((after * start[1] + before * finish[1]) / (before + after)
+                 if before + after else (start[1] + finish[1]) / 2)
+            point = (x, min(max(lower, y), upper))
+            return math.dist(start, point) + math.dist(point, finish), point
+
+        # The sum of the leg lengths, minimized over feasible y, is convex in x.
+        left, right = self.x_bounds
+        for _ in range(48):
+            x1, x2 = (2 * left + right) / 3, (left + 2 * right) / 3
+            if at_x(x1)[0] <= at_x(x2)[0]:
+                right = x2
+            else:
+                left = x1
+        return at_x((left + right) / 2)[1]
+
+
+def sweep_gap_bounds(surveyed: set[Point]) -> tuple[float, float] | None:
+    for station in sorted(surveyed, key=lambda point: (-math.hypot(*point), point)):
+        if not SurveyArcs.intervals(station):
+            continue
+        rotation = math.atan2(station[1], station[0])
+        gaps = survey_gaps(surveyed, rotation)
+        if gaps:
+            return rotation + gaps[0][0], rotation + gaps[-1][1]
+        break
+    return None
+
+
+def short_confirmation(position: Point, surveyed: set[Point]) -> list[Point]:
+    gap = sweep_gap_bounds(surveyed)
+    if gap is None:
+        return []
+    left, right = gap
+    if right - left <= MAX_SWEEP_ANGLE:
+        point = SweepGap(left, right).closest_on_route(position)
+        return [point] if point is not None and field_covered(surveyed | {point}) else []
+    low, high = right - MAX_SWEEP_ANGLE, left + MAX_SWEEP_ANGLE
+    if low >= high:
+        return []
+    candidates = []
+    for fraction in (.1, .3, .5, .7, .9):
+        split = low + fraction * (high - low)
+        a, b = SweepGap(left, split), SweepGap(split, right)
+        if a.x_bounds is None or b.x_bounds is None:
+            continue
+        for first, last in ((a, b), (b, a)):
+            point = first.closest_on_route(position)
+            assert point is not None
+            finish = last.closest_on_route(point)
+            for _ in range(8):
+                point = first.closest_on_route(position, finish)
+                assert point is not None
+                finish = last.closest_on_route(point)
+            assert finish is not None
+            if field_covered(surveyed | {point, finish}):
+                candidates.append([point, finish])
+    return min(candidates, key=lambda route: math.dist(position, route[0]) + math.dist(route[0], route[1]), default=[])
 
 
 def guaranteed_bearing_radius(track: Track, station: Point) -> float | None:
@@ -157,6 +274,10 @@ def second_bearing_sites(track: Track, position: Point) -> Iterable[Point]:
         point = offset(position, approach, fraction)
         for displacement in (-360., -180., -80., 80., 180., 360.):
             yield offset(point, track.cross_axis, displacement)
+    if track.first_station is not None:
+        midpoint = offset(track.first_station, track.axis, 675.)
+        yield offset(midpoint, track.cross_axis, 375.)
+        yield offset(midpoint, track.cross_axis, -375.)
 
 
 def shared_second_bearings(tracks: dict[int, Track], stations: Iterable[Point],
@@ -195,8 +316,7 @@ class OmniSearch(Search):
                 self.observe(channel)
         return pending
 
-    def survey_near_origin(self) -> None:
-        """Take one nearby bearing baseline for several tracks before the outer tour."""
+    def near_origin_station(self) -> Point:
         estimates = [(track, *track.location()) for track in self.tracks.values()]
         stations = [point for radius in (220, 420, 620) for point in ring(12, radius)]
 
@@ -209,7 +329,11 @@ class OmniSearch(Search):
             new_signals = 1.2 * self.cover.gain(point) * len(self.unknown)
             return (improvement + new_signals) / (1 + math.hypot(*point) / 420)
 
-        station = max(stations, key=value)
+        return max(stations, key=value)
+
+    def survey_near_origin(self) -> None:
+        """Take one nearby bearing baseline for several tracks before the outer tour."""
+        station = self.near_origin_station()
         remaining_area = max(1e-8, float(self.cover.remaining.mean()))
         expected = self.cover.gain(station) / remaining_area * self.cover.remaining_count(len(self.tracks))
         if expected >= 1.5:
@@ -324,12 +448,51 @@ class Visit:
     bearings: tuple[int, ...] = ()
 
 
+class RangeIntegratedCover(UnknownCover):
+    """Integrate the remaining reception-radius interval at each arena point."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.remaining = self.remaining.astype(float)
+        self.absent_mass: dict[Point, np.ndarray] = {}
+
+    def after(self, point: Point, remaining: np.ndarray) -> np.ndarray:
+        if point not in self.absent_mass:
+            distance = np.hypot(self.x - point[0], self.y - point[1])
+            self.absent_mass[point] = np.clip((distance - MIN_RECEPTION) / (MAX_RECEPTION - MIN_RECEPTION), 0., 1.)
+        return np.minimum(remaining, self.absent_mass[point])
+
+    def gain(self, point: Point) -> float:
+        return float((self.remaining - self.after(point, self.remaining)).mean())
+
+    def add(self, point: Point) -> None:
+        self.remaining = self.after(point, self.remaining)
+
+
 class JointOmniSearch(OmniSearch):
     """Replan collection, candidate bearings, and certified coverage together."""
 
     def __init__(self, robot: Robot) -> None:
         super().__init__(robot, 3)
+        self.range_cover = RangeIntegratedCover()
         self.planned_surveys: tuple[Point, ...] = ()
+        self.planned_route: list[Visit] = []
+
+    def scout(self, station: Point) -> None:
+        super().scout(station)
+        self.range_cover.add(station)
+
+    def worth_refining_after_survey(self, track: Track, center: Point, radius: float) -> bool:
+        if len(self.tracks) != 1 or radius > OPTICAL_CLEARANCE:
+            return True
+
+        x, y, weights = track.omnidirectional_samples(11, 48)
+        if not weights.any():
+            return True
+        # Going through the optical center adds at most twice its distance
+        # to the target. A reading cannot save more than this expected detour.
+        mean_gap = float(np.average(np.hypot(x - center[0], y - center[1]), weights=weights))
+        return 2 * mean_gap / SPEED >= 5.
 
     def contact_before_bearing(self, channel: int, track: Track, station: Point) -> list[Point] | None:
         """Prefer a short, complete optical route when a bearing would cost more."""
@@ -390,6 +553,64 @@ class JointOmniSearch(OmniSearch):
         points = [position, *(visit.point for visit in visits)]
         return sum(math.dist(a, b) for a, b in zip(points, points[1:])) / SPEED
 
+    def continuing_route(self, position: Point, pickups: list[Visit], needs_survey: bool) -> list[Visit]:
+        if not self.planned_route:
+            return []
+        by_channel = {visit.pickup: visit for visit in pickups}
+        tail = []
+        for visit in self.planned_route:
+            if visit.pickup in by_channel:
+                tail.append(by_channel.pop(visit.pickup))
+            elif visit.survey and needs_survey and visit.point not in self.scouted:
+                tail.append(visit)
+        if needs_survey and not field_covered(self.scouted | {visit.point for visit in tail if visit.survey}):
+            return []
+        for pickup in by_channel.values():
+            points = [position, *(visit.point for visit in tail)]
+            costs = [math.dist(left, pickup.point) + math.dist(pickup.point, right) - math.dist(left, right)
+                     for left, right in zip(points, points[1:])]
+            costs.append(math.dist(points[-1], pickup.point))
+            tail.insert(min(range(len(costs)), key=costs.__getitem__), pickup)
+        return tail
+
+    def survey_here(self, position: Point, surveys: list[Visit]) -> Iterable[list[Visit]]:
+        """Reuse the current stop if it can replace a proposed survey."""
+        remaining = {visit.point for visit in surveys}
+        if position in self.scouted or position in remaining or not SurveyArcs.intervals(position):
+            return
+        actual = self.scouted | {position}
+        for site in sorted(remaining, key=lambda point: (-math.dist(position, point), point)):
+            if field_covered(actual | (remaining - {site})):
+                remaining.remove(site)
+        here = Visit(position, survey=True)
+        if len(remaining) < len(surveys):
+            yield [here, *(visit for visit in surveys if visit.point in remaining)]
+            return
+        if len(remaining) < 2 or (0., 0.) not in actual:
+            return
+
+        # The real stop can replace a nearby proposed station if its neighbor
+        # moves to cover the remaining angular gap. Retain all other stations.
+        replaced = min(remaining, key=lambda point: (math.dist(position, point), point))
+        neighbors = sorted(remaining - {replaced}, key=lambda point: (math.dist(replaced, point), point))
+        rotation = math.atan2(position[1], position[0])
+        radius = 1280.
+        cosine = (radius**2 + ARENA_RADIUS**2 - MIN_RECEPTION**2) / (2 * radius * ARENA_RADIUS)
+        spread = math.acos(cosine) - 1e-5
+        for neighbor in neighbors[:2]:
+            fixed = actual | (remaining - {replaced, neighbor})
+            gaps = survey_gaps(fixed, rotation)
+            if not gaps:
+                continue
+            left, right = gaps[-1][1] - spread, gaps[0][0] + spread
+            if left <= right:
+                old_angle = (math.atan2(neighbor[1], neighbor[0]) - rotation) % math.tau
+                angle = rotation + min(max(left, old_angle), right)
+                moved = (radius * math.cos(angle), radius * math.sin(angle))
+                if field_covered(fixed | {moved}):
+                    yield [here, Visit(moved, survey=True),
+                           *(visit for visit in surveys if visit.point not in (replaced, neighbor))]
+
     def place_on_route(self, position: Point, route: list[Visit], surveys: list[Visit]) -> list[Visit]:
         """Move one proposed sweep toward the pickup route while preserving coverage."""
         for index, visit in enumerate(route):
@@ -419,42 +640,257 @@ class JointOmniSearch(OmniSearch):
                 return [Visit(point, survey=True) if stop == visit else stop for stop in surveys]
         return surveys
 
-    def forecast(self, position: Point, visits: list[Visit], radii: dict[int, float],
-                 effects: dict[Point, dict[int, float]]) -> float:
-        pending = dict(radii)
-        samples = self.cover.remaining
-        uncovered = max(1, int(samples.sum()))
-        mass = uncovered / len(samples)
+    def fit_survey_on_route(self, position: Point, route: list[Visit], surveys: list[Visit]) -> list[Visit]:
+        best_saving = SPEED
+        fitted = surveys
+        for index, visit in enumerate(route):
+            if not visit.survey:
+                continue
+            other = self.scouted | {stop.point for stop in surveys if stop != visit}
+            gap = sweep_gap_bounds(other)
+            if gap is None or gap[1] - gap[0] > MAX_SWEEP_ANGLE:
+                continue
+            previous = route[index - 1].point if index else position
+            next_site = route[index + 1].point if index + 1 < len(route) else None
+            point = SweepGap(*gap).closest_on_route(previous, next_site)
+            if point is None or not field_covered(other | {point}):
+                continue
+            saving = math.dist(previous, visit.point) - math.dist(previous, point)
+            if next_site is not None:
+                saving += math.dist(visit.point, next_site) - math.dist(point, next_site)
+            if saving > best_saving:
+                best_saving = saving
+                fitted = [Visit(point, survey=True) if stop == visit else stop for stop in surveys]
+        return fitted
+
+    def count_weights(self, mass: float) -> tuple[list[tuple[int, float]], float]:
         found = len(self.eaten) + len(self.tracks)
         counts = range(max(10, found), MAX_FLATBREADS + 1)
         weights = [(count - found, math.comb(count, found) * mass**(count - found)) for count in counts]
-        normalization = sum(weight for _, weight in weights)
+        return weights, sum(weight for _, weight in weights)
+
+    def forecast_leg(self, position: Point, visit: Visit, pending: dict[int, float],
+                     effects: dict[Point, dict[int, float]]) -> float:
+        step = math.dist(position, visit.point) / SPEED
+        if visit.survey:
+            step += 6 * len(self.unknown)
+        for channel, bound in effects.get(visit.point, {}).items():
+            if channel in pending and (visit.survey or channel in visit.bearings):
+                if self.service(pending[channel]) - self.service(bound) > 6 or channel in visit.bearings:
+                    pending[channel] = min(pending[channel], bound)
+                    step += 6.
+        if visit.pickup is not None:
+            step += self.service(pending.pop(visit.pickup))
+        return step
+
+    def coverage_after(self, point: Point, samples: np.ndarray, integrate_range: bool) -> np.ndarray:
+        if integrate_range:
+            return self.range_cover.after(point, samples)
+        return samples & ~self.cover.visible(point)
+
+    def forecast(self, position: Point, visits: list[Visit], radii: dict[int, float],
+                 effects: dict[Point, dict[int, float]], *, integrate_range: bool = False) -> float:
+        pending = dict(radii)
+        samples = self.range_cover.remaining if integrate_range else self.cover.remaining
+        uncovered = max(1e-8, float(samples.sum()))
+        weights, normalization = self.count_weights(uncovered / len(samples))
         chance_left = 1 - next((weight for count, weight in weights if count == 0), 0.) / normalization
         total = expected = 0.
         for visit in visits:
-            step = math.dist(position, visit.point) / SPEED
-            if visit.survey:
-                step += 6 * len(self.unknown)
-            for channel, bound in effects.get(visit.point, {}).items():
-                if channel in pending and (visit.survey or channel in visit.bearings):
-                    if self.service(pending[channel]) - self.service(bound) > 6 or channel in visit.bearings:
-                        pending[channel] = min(pending[channel], bound)
-                        step += 6.
-            if visit.pickup is not None:
-                step += self.service(pending[visit.pickup])
-            expected += step * (1. if pending else chance_left)
+            weight = 1. if pending else chance_left
+            step = self.forecast_leg(position, visit, pending, effects)
+            expected += step * weight
             total += step
-            if visit.pickup is not None:
-                del pending[visit.pickup]
             if visit.survey:
-                samples = samples & ~self.cover.visible(visit.point)
-                observed_fraction = 1 - int(samples.sum()) / uncovered
+                samples = self.coverage_after(visit.point, samples, integrate_range)
+                observed_fraction = 1 - float(samples.sum()) / uncovered
                 chance_left = sum(weight * (1 - observed_fraction**count)
                                   for count, weight in weights) / normalization
             position = visit.point
         return expected + 0.35 * total
 
+    def exact_forecast_route(self, position: Point, visits: list[Visit], radii: dict[int, float],
+                             effects: dict[Point, dict[int, float]], opening_penalty: Callable[[Visit], float],
+                             *, integrate_range: bool = False) -> tuple[float, list[Visit]]:
+        """Minimize the forecast over all orders of these fixed visits."""
+        full = (1 << len(visits)) - 1
+        initial = self.range_cover.remaining if integrate_range else self.cover.remaining
+        uncovered = max(1e-8, float(initial.sum()))
+        weights, normalization = self.count_weights(uncovered / len(initial))
+        survey_mask = sum(1 << index for index, visit in enumerate(visits) if visit.survey)
+        prerequisites = [sum(1 << index for index, other in enumerate(visits) if visit.pickup in other.bearings)
+                         for visit in visits]
+
+        @lru_cache(maxsize=None)
+        def remaining(surveyed: int) -> np.ndarray:
+            if not surveyed:
+                return initial
+            bit = surveyed & -surveyed
+            visit = visits[bit.bit_length() - 1]
+            return self.coverage_after(visit.point, remaining(surveyed ^ bit), integrate_range)
+
+        @lru_cache(maxsize=None)
+        def chance_left(surveyed: int) -> float:
+            if not surveyed:
+                return 1 - next((weight for count, weight in weights if count == 0), 0.) / normalization
+            observed = 1 - float(remaining(surveyed).sum()) / uncovered
+            return sum(weight * (1 - observed**count) for count, weight in weights) / normalization
+
+        @lru_cache(maxsize=None)
+        def best(visited: int, last: int, pending: tuple[tuple[int, float], ...]) -> tuple[float, tuple[int, ...]]:
+            if visited == full:
+                return 0., ()
+            start = position if last == -1 else visits[last].point
+            weight = (1. if pending else chance_left(visited & survey_mask)) + 0.35
+            result = math.inf, ()
+            # Two orders with the same visited stops can retain different
+            # known-channel radii because weak extra readings are skipped.
+            for index, visit in enumerate(visits):
+                bit = 1 << index
+                if visited & bit or prerequisites[index] & ~visited:
+                    continue
+                updated = dict(pending)
+                step = self.forecast_leg(start, visit, updated, effects)
+                rest, order = best(visited | bit, index, tuple(updated.items()))
+                score = step * weight + rest
+                if not visited:
+                    score += opening_penalty(visit)
+                if score < result[0]:
+                    result = score, (index, *order)
+            return result
+
+        score, order = best(0, -1, tuple(radii.items()))
+        return score, [visits[index] for index in order]
+
+    @staticmethod
+    def needs_certified_bearing(track: Track, radius: float) -> bool:
+        return (track.first_station is not None and radius > OPTICAL_CLEARANCE
+                and (len(track.positive) == 1 or radius > 160.))
+
+    @staticmethod
+    def certified_bearing_sites(track: Track, position: Point) -> dict[Point, float]:
+        offers = {}
+        for station in dict.fromkeys(second_bearing_sites(track, position)):
+            bound = guaranteed_bearing_radius(track, station)
+            if bound is not None and bound < 160.:
+                offers[station] = bound
+        return offers
+
+    def global_collection_route(self, position: Point) -> list[Visit] | None:
+        """Optimize all remaining visits after full coverage or 16 discoveries."""
+        if len(self.tracks) > 14:
+            return None
+        visits = []
+        tasks = []
+        requirements = []
+        for channel, track in self.tracks.items():
+            center, radius = track.location()
+            pickup = track.route_estimate(center, radius)
+            predecessor = 0
+            pickup_seconds = self.service(radius)
+            if self.needs_certified_bearing(track, radius):
+                offers = self.certified_bearing_sites(track, position)
+                if not offers:
+                    return None
+                predecessor = 1 << len(tasks)
+                pickup_seconds = 5.
+                tasks.append([StopSite(station, 6. + self.service(bound) - pickup_seconds)
+                              for station, bound in offers.items()])
+                visits.append([Visit(station, bearings=(channel,)) for station in offers])
+                requirements.append(0)
+            tasks.append([StopSite(pickup, pickup_seconds)])
+            visits.append([Visit(pickup, pickup=channel)])
+            requirements.append(predecessor)
+        if len(tasks) > 10 and any(len(sites) > 1 for sites in tasks):
+            return None
+        plan = plan_fixed_sites(position, tasks, requirements)
+        if plan is None:
+            return None
+        _, order = plan
+        return [visits[task][site] for task, site in order]
+
+    def globally_bounded_two_route(self, position: Point) -> tuple[list[Visit], TwoSurveyRoute] | None:
+        visits = []
+        for channel, track in self.tracks.items():
+            center, radius = track.location()
+            if self.needs_certified_bearing(track, radius):
+                return None
+            visits.append(Visit(track.route_estimate(center, radius), pickup=channel))
+        remaining = tuple(point for point in self.planned_surveys if point not in self.scouted)
+        if len(remaining) != 2 or not field_covered(self.scouted | set(remaining)):
+            remaining = tuple(short_confirmation(position, self.scouted))
+            if len(remaining) != 2:
+                return None
+        tolerance_m = 1.
+        plan = plan_two_surveys(position, [visit.point for visit in visits], [0] * len(visits), self.scouted,
+                                remaining, tolerance_m=tolerance_m, node_limit=650)
+        if (plan is None or plan.upper_m - plan.lower_m > tolerance_m
+                or not field_covered(self.scouted | set(plan.stations))):
+            return None
+        if plan.upper_m > plan.fixed_only_m + SPEED * (6 * len(self.unknown) - 3.):
+            return None
+        visits.extend(Visit(point, survey=True) for point in plan.stations)
+        return [visits[index] for index in plan.order], plan
+
+    def globally_bounded_route(self, position: Point) -> tuple[list[Visit], SurveyRoute | TwoSurveyRoute] | None:
+        """Use a global location-and-order bound for the last surveys."""
+        if len(self.tracks) > 4 or len(self.scouted) < 4:
+            return None
+        gap = sweep_gap_bounds(self.scouted)
+        if gap is None:
+            return None
+        if gap[1] - gap[0] > MAX_SWEEP_ANGLE:
+            return self.globally_bounded_two_route(position)
+        station = SweepGap(*gap).closest_on_route(position)
+        if station is None:
+            return None
+
+        visits = []
+        requirements = []
+        for channel, track in self.tracks.items():
+            center, radius = track.location()
+            pickup = track.route_estimate(center, radius)
+            predecessor = 0
+            if self.needs_certified_bearing(track, radius):
+                offers = self.certified_bearing_sites(track, position)
+                if not offers:
+                    return None
+                predecessor = 1 << len(visits)
+                visits.append([Visit(bearing_station, bearings=(channel,)) for bearing_station in offers])
+                requirements.append(0)
+            visits.append([Visit(pickup, pickup=channel)])
+            requirements.append(predecessor)
+        if len(visits) > 6:
+            return None
+
+        tolerance_m = 0.5
+        plan = plan_one_survey_sites(position, [[visit.point for visit in sites] for sites in visits],
+                                     [*requirements, 0], self.scouted, station, tolerance_m=tolerance_m)
+        if (plan is None or plan.upper_m - plan.lower_m > tolerance_m
+                or not field_covered(self.scouted | {plan.station})):
+            return None
+        # In the fixed-task model, each sweep checks all still-unknown
+        # channels. Only its first channel can avoid a switch.
+        sweep_seconds = 6 * len(self.unknown)
+        additional_sweep_m = SPEED * (sweep_seconds - 2.)
+        if plan.upper_m > plan.fixed_only_m + additional_sweep_m:
+            return None
+        visits.append([Visit(plan.station, survey=True)])
+        return [visits[index][site] for index, site in zip(plan.order, plan.choices)], plan
+
     def choose_visit(self, position: Point, rings: list[tuple[Point, ...]], needs_survey: bool) -> Visit:
+        if needs_survey:
+            bounded = self.globally_bounded_route(position)
+            if bounded is not None:
+                self.planned_route, _ = bounded
+                self.planned_surveys = tuple(visit.point for visit in self.planned_route if visit.survey)
+                return self.planned_route[0]
+        else:
+            route = self.global_collection_route(position)
+            if route:
+                self.planned_route = route
+                self.planned_surveys = ()
+                return route[0]
         locations = {channel: track.location() for channel, track in self.tracks.items()}
         radii = {channel: radius for channel, (_, radius) in locations.items()}
         pickups = [Visit(self.tracks[channel].route_estimate(*location), pickup=channel)
@@ -464,31 +900,78 @@ class JointOmniSearch(OmniSearch):
             provisional = set(self.planned_surveys) - self.scouted
             if field_covered(self.scouted | provisional):
                 choices.append(sorted(provisional))
+        if needs_survey and not pickups and len(self.scouted) >= 4:
+            confirmation = short_confirmation(position, self.scouted)
+            if confirmation:
+                choices.append(confirmation)
         ranked = []
         for stops in dict.fromkeys(tuple(stops) for stops in choices):
             surveys = [Visit(point, survey=True) for point in stops]
             visits = self.ordered(position, pickups + surveys)
             cost = self.travel(position, visits) + 6 * len(self.unknown) * len(surveys)
             ranked.append((cost, visits, surveys))
+        following = self.continuing_route(position, pickups, needs_survey)
+        if following:
+            surveys = [visit for visit in following if visit.survey]
+            cost = self.travel(position, following) + 6 * len(self.unknown) * len(surveys)
+            ranked.append((cost, following, surveys))
         shortlisted = sorted(ranked, key=lambda row: row[0])[:3]
+        if needs_survey:
+            reused_routes = []
+            for _, _, surveys in ranked:
+                for reused in self.survey_here(position, surveys):
+                    route = self.ordered(position, pickups + reused)
+                    cost = self.travel(position, route) + 6 * len(self.unknown) * len(reused)
+                    reused_routes.append((cost, route, reused))
+            shortlisted.extend(sorted(reused_routes, key=lambda row: row[0])[:3])
         # Limit continuous relocations while keeping the finite coverage fallback.
         if pickups and needs_survey and len(self.scouted) < 7:
             _, route, surveys = shortlisted[0]
-            adjusted = self.place_on_route(position, route, surveys)
-            if adjusted != surveys:
-                route = self.ordered(position, pickups + adjusted)
-                shortlisted.append((self.travel(position, route), route, adjusted))
+            for adjusted in (self.place_on_route(position, route, surveys),
+                             self.fit_survey_on_route(position, route, surveys)):
+                if adjusted != surveys:
+                    sequence = self.ordered(position, pickups + adjusted)
+                    shortlisted.append((self.travel(position, sequence), sequence, adjusted))
         sites = [visit.point for _, _, surveys in shortlisted for visit in surveys]
         shared = shared_second_bearings(self.tracks, [position, *sites])
+        remaining_mass = max(1e-8, float(self.cover.remaining.mean()))
+        ready_nearby = any(radii[visit.pickup] <= 29. and math.dist(position, visit.point) <= 600.
+                           for visit in pickups)
+
+        def opening_penalty(first: Visit) -> float:
+            if ready_nearby and first.survey and self.cover.gain(first.point) <= 0.07 * remaining_mass:
+                # A difference of one channel reading is too small to prefer a
+                # mostly overlapping sweep to an already localized pickup.
+                return 6.
+            return 0.
+
+        def comparable_cost(candidate):
+            score, sequence, _ = candidate
+            return score + opening_penalty(sequence[0])
+
         candidates = []
+        exact_sets = set()
         for _, visits, surveys in shortlisted:
-            candidates.append((self.forecast(position, visits, radii, shared), visits[0], surveys))
+            alternatives = [(self.forecast(position, visits, radii, shared), visits, surveys)]
             if pickups and surveys:
                 take_first = self.ordered(position, pickups)
                 finish_surveys = self.ordered(take_first[-1].point, surveys)
                 sequence = take_first + finish_surveys
-                candidates.append((self.forecast(position, sequence, radii, shared), sequence[0], surveys))
-        remaining_mass = max(1e-8, float(self.cover.remaining.mean()))
+                alternatives.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
+            candidates.extend(alternatives)
+            key = frozenset(visits)
+            if 1 < len(visits) <= 8 and key not in exact_sets:
+                exact_sets.add(key)
+                score, sequence = self.exact_forecast_route(position, visits, radii, shared, opening_penalty)
+                if score + 1e-8 < min(map(comparable_cost, alternatives)):
+                    candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
+        _, visits, surveys = shortlisted[0]
+        if 1 < len(visits) <= 9:
+            order = precedence_route(position, [visit.point for visit in visits], [0] * len(visits))
+            if order is None:
+                raise ArithmeticError("an unconstrained route always exists")
+            sequence = [visits[index] for index in order]
+            candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
         for site, bound in shared.items():
             if site != position and (len(bound) < 2 or self.cover.gain(site) > 0.07 * remaining_mass):
                 continue
@@ -511,22 +994,25 @@ class JointOmniSearch(OmniSearch):
                 else:
                     sequence = [bearing, *self.ordered(site, base)]
                 if sequence[0] == bearing:
-                    candidates.append((self.forecast(position, sequence, radii, shared), bearing, surveys))
-        ready_nearby = any(radii[visit.pickup] <= 29. and math.dist(position, visit.point) <= 600.
-                           for visit in pickups)
+                    candidates.append((self.forecast(position, sequence, radii, shared), sequence, surveys))
+        _, selected, surveys = min(candidates, key=comparable_cost)
+        if selected[0].survey:
+            # Refine the station in the same neighborhood. A different finite
+            # quadrature alone should not move the search to another sector.
+            local = [(sequence, stops) for _, sequence, stops in [*candidates, *ranked]
+                     if sequence[0].survey and math.dist(selected[0].point, sequence[0].point) <= 350.]
+            if len(local) > 1:
+                local_effects = shared_second_bearings(self.tracks, (stop.point for _, stops in local for stop in stops))
 
-        def comparable_cost(candidate):
-            score, first, _ = candidate
-            if (ready_nearby and first.survey
-                    and self.cover.gain(first.point) <= 0.07 * remaining_mass):
-                # A difference of one channel reading is too small to prefer a
-                # mostly overlapping sweep to an already localized pickup.
-                return score + 6.
-            return score
+                def integrated_cost(candidate):
+                    sequence, stops = candidate
+                    cost = self.forecast(position, sequence, radii, local_effects, integrate_range=True)
+                    return comparable_cost((cost, sequence, stops))
 
-        _, first, surveys = min(candidates, key=comparable_cost)
+                selected, surveys = min(local, key=integrated_cost)
+        self.planned_route = selected
         self.planned_surveys = tuple(survey.point for survey in surveys)
-        return first
+        return selected[0]
 
     def run(self) -> None:
         self.scout(self.robot.position())
