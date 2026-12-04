@@ -16,6 +16,7 @@
 - [搜索策略、覆盖证明、运行和验收说明](solution/flatbread-search.md)
 - [第三问补扫站与取食顺序的全局搜索](solution/replays/q3/global-last-sweep.md)
 - [第三问二测点好区图](solution/question3-good-region.png)：固定首测在原点、示向 +y，色带为二测后外接圆半径的保证上界；160 m 等值线外侧的两瓣为好区。
+- [第三问二测好区随门槛 R 的变化](solution/question3-good-region-thresholds.png)：R=20、40、80、160、320 m 并排对比；20、40 m 无好区，80 m 起出现两瓣。
 - [本地模拟器和随机位置生成器](solution/flatbread_simulator.py)与[连续局验收脚本](solution/flatbread_benchmark.py)
 - [随机开局、历史记录与回放软件](solution/flatbread_replay.py)
 - [Windows 64 位构建与下载](https://github.com/Susuny001/Unknown_Project/actions/workflows/build-flatbread-replay.yml)
