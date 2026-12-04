@@ -58,14 +58,33 @@ class JointDirectionalSearch(Search):
                                         if point not in known))
         current = self.forecast.actual
         scan_time = 6 * len(self.unknown)
-        scored = []
-        for point in candidates:
+
+        def value(point: Point) -> float:
             after = self.forecast.remaining(current.combined(self.forecast.footprint(point)))
             expected = unknown.expected_between(unknown.remaining, after)
-            if expected >= 0.012:
-                travel = math.dist(position, point) / SPEED
-                scored.append((expected / (scan_time + travel), point))
-        return tuple(point for _, point in sorted(scored, reverse=True)[:9])
+            if expected < 0.012:
+                return 0.
+            return expected / (scan_time + math.dist(position, point) / SPEED)
+
+        scored = sorted(((value(point), point) for point in candidates), reverse=True)
+        choices = [point for gain, point in scored[:9] if gain]
+        if 0.015 < unknown.remaining < 0.25:
+            # Sample nearby positions in the surviving cones. Compare only
+            # meaningful improvements and keep them as rival full routes.
+            for initial, point in scored[:3]:
+                distance = math.dist(position, point)
+                if initial <= 0. or distance <= 100.:
+                    continue
+                forward = ((point[0] - position[0]) / distance, (point[1] - position[1]) / distance)
+                sideways = (-forward[1], forward[0])
+                neighbors = [offset(offset(point, forward, shift), sideways, cross)
+                             for shift, cross in ((-180., 0.), (140., 0.), (0., 180.), (0., -180.),
+                                                  (-90., 125.), (-90., -125.))]
+                improved, best = max(((value(site), site) for site in neighbors if site not in known),
+                                     default=(0., point))
+                if improved >= 1.12 * initial:
+                    choices.append(best)
+        return tuple(dict.fromkeys(choices))
 
     def _shared_sweeps(self, position: Point, required: tuple[Point, ...], optional: tuple[Point, ...],
                        trials: dict[int, tuple[Trial, ...]], unknown: UnknownCount) -> tuple[Point, ...]:
