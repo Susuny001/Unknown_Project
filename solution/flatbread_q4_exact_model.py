@@ -9,6 +9,7 @@ from itertools import count
 from flatbread_q4_bands import JointBearingRegion, bearing_bands, elementary_intervals
 from flatbread_q4_coverage import CoverageWitness
 from flatbread_q4_exact import Action, ExactCoverageRoute, Implication, plan_exact_coverage_route, plan_exact_route
+from flatbread_q4_single import plan_single_bearing
 from flatbread_search import Track
 from flatbread_simulator import Point
 from minimum_disk import minimum_disk
@@ -33,6 +34,7 @@ class ExactSnapshot:
     sweep_indices: frozenset[int]
     prior_sweeps: tuple[Point, ...]
     require_survey: bool
+    single_bearing: JointBearingRegion | None = None
 
     def solve(self, *, state_limit: int | None = None, witness_limit: int | None = None,
               prior_witnesses: tuple[CoverageWitness, ...] = ()) -> ExactCoverageRoute:
@@ -42,8 +44,11 @@ class ExactSnapshot:
                 current_channel=self.channel, state_limit=state_limit, witness_limit=witness_limit,
                 implications=self.implications, completed=self.completed, prior_witnesses=prior_witnesses,
             )
-        route = plan_exact_route(self.start, self.actions, self.required, current_channel=self.channel,
-                                 state_limit=state_limit, implications=self.implications, completed=self.completed)
+        if self.single_bearing is None:
+            route = plan_exact_route(self.start, self.actions, self.required, current_channel=self.channel,
+                                     state_limit=state_limit, implications=self.implications, completed=self.completed)
+        else:
+            route = plan_single_bearing(self.start, self.channel, self.single_bearing, self.actions, state_limit)
         return ExactCoverageRoute(route, (), True)
 
 
@@ -76,6 +81,7 @@ def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int,
     actions = []
     waypoints = []
     rules = []
+    single_bearing = None
     required = completed = 0
     bit_indices = count()
     for channel, track in sorted(tracks.items()):
@@ -85,6 +91,8 @@ def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int,
             region = None if first is None else bearing_bands(first, track.axis, track.polygon)
             if region is None:
                 raise ValueError(f"channel {channel} has no certified joint bearing region")
+            if len(tracks) == 1 and region.low < region.high:
+                single_bearing = region
             rule_set = _append_bearings(region, channel, track.observed, bit_indices, actions, waypoints)
             parts, necessary_reads, observed, band_rules = rule_set
             requires |= parts
@@ -106,7 +114,7 @@ def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int,
                 actions.append(Action(point, 0, channels=unknown))
                 waypoints.append(Waypoint("sweep", point))
     return ExactSnapshot(position, active_channel, tuple(actions), tuple(waypoints), required, completed,
-                         tuple(rules), frozenset(sweeps), tuple(sorted(surveyed)), require_survey)
+                         tuple(rules), frozenset(sweeps), tuple(sorted(surveyed)), require_survey, single_bearing)
 
 
 def _append_bearings(region: JointBearingRegion, channel: int, observed: set[Point], bit_indices,

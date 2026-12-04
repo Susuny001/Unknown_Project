@@ -17,7 +17,8 @@ class MandatoryPath:
     expanded: int
 
 
-def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> MandatoryPath:
+def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None, *,
+                        last_index: int | None = None) -> MandatoryPath:
     """Certify a shortest path starting at points[0], with any endpoint.
 
     A zero-length dummy return closes a path to a tour. Removing the
@@ -26,6 +27,8 @@ def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> Ma
     two and cancel in every tour, irrespective of how they were chosen.
     """
     end = len(points)
+    if last_index is not None and not 0 < last_index < end:
+        raise ValueError("a fixed destination must be an index after the start")
     if end < 3:
         return MandatoryPath(tuple(range(end)), True, 0)
     bits = 44
@@ -47,15 +50,19 @@ def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> Ma
 
     best_order = [0]
     waiting = set(range(1, end))
+    if last_index is not None:
+        waiting.remove(last_index)
     while waiting:
         nearest = min(waiting, key=lambda point: costs[edge(best_order[-1], point)])
         best_order.append(nearest)
         waiting.remove(nearest)
+    if last_index is not None:
+        best_order.append(last_index)
     best_order.append(end)
     while True:
         improvement = 0
         for i, (a, b) in enumerate(zip(best_order, best_order[1:])):
-            for j in range(i + 2, end):
+            for j in range(i + 2, end - (last_index is not None)):
                 c, d = best_order[j], best_order[j + 1]
                 saved = costs[edge(a, b)] + costs[edge(c, d)] - costs[edge(a, c)] - costs[edge(b, d)]
                 if saved > improvement:
@@ -138,7 +145,10 @@ def mandatory_open_path(points: tuple[Point, ...], node_limit: int | None) -> Ma
             previous = vertex
         return order
 
-    pending = [(frozenset({edge(0, end)}), frozenset(), (0,) * (end + 1))]
+    endpoint_edges = {edge(0, end)}
+    if last_index is not None:
+        endpoint_edges.add(edge(last_index, end))
+    pending = [(frozenset(endpoint_edges), frozenset(), (0,) * (end + 1))]
     expanded = 0
     while pending:
         forced, excluded, penalties = pending.pop()
