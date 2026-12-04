@@ -109,6 +109,12 @@ class Action:
 
 
 @dataclass(frozen=True)
+class Implication:
+    requires: int
+    covers: int
+
+
+@dataclass(frozen=True)
 class ScheduledAction:
     index: int
     channels: tuple[int, ...]
@@ -155,7 +161,8 @@ class _State:
 
 
 def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, current_channel: int = 1,
-                     completed: int = 0, state_limit: int | None = None) -> ExactRoute:
+                     completed: int = 0, state_limit: int | None = None,
+                     implications: tuple[Implication, ...] = ()) -> ExactRoute:
     """Jointly select actions, sites and order. Certify travel with exact comparisons.
 
     Every action completes the bits in its cover. A pickup is represented
@@ -167,6 +174,8 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
     if any(action.covers <= 0 or action.requires < 0 or action.service_seconds < 0 or
            len(action.channels) != len(set(action.channels)) for action in actions):
         raise ValueError("action masks, channels and costs must allow finite progress")
+    if any(rule.requires <= 0 or rule.covers <= 0 for rule in implications):
+        raise ValueError("logical consequences must use positive masks")
 
     points = tuple(dict.fromkeys((start, *(action.point for action in actions))))
     point_indices = {point: index for index, point in enumerate(points)}
@@ -183,10 +192,28 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
             yield bit
             mask ^= bit
 
-    providers = {bit: tuple(index for index, action in enumerate(actions) if action.covers & bit)
-                 for bit in bits(goal & ~completed)}
-    if any(not options for options in providers.values()):
+    @lru_cache(maxsize=16384)
+    def closure(mask: int) -> int:
+        while True:
+            previous = mask
+            for rule in implications:
+                if rule.requires & mask == rule.requires:
+                    mask |= rule.covers
+            if mask == previous:
+                return mask
+
+    completed = closure(completed)
+    derived = 0
+    possible = completed
+    for rule in implications:
+        derived |= rule.covers
+    for action in actions:
+        possible |= action.covers
+    if goal & ~closure(possible):
         return ExactRoute((), None, True, None, 0)
+    explicit_goal = goal & ~derived
+    providers = {bit: tuple(index for index, action in enumerate(actions) if action.covers & bit)
+                 for bit in bits(explicit_goal & ~completed)}
 
     @lru_cache(maxsize=8192)
     def obligations(mask: int) -> tuple[tuple[int, ...], tuple[int, ...], int]:
@@ -214,7 +241,7 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
         return total
 
     def bound(state: _State) -> int:
-        missing = goal & ~state.visited
+        missing = explicit_goal & ~state.visited
         lower, _ = state.time.bounds()
         sites, ordinary, service = obligations(missing)
         approach = distances[state.place]
@@ -248,7 +275,7 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
             if not action.covers & ~state.visited or action.requires & ~state.visited:
                 continue
             place = locations[index]
-            visited = state.visited | action.covers
+            visited = closure(state.visited | action.covers)
             for ending, order, duration in channel_orders(action.channels, state.channel):
                 time = state.time.plus(action.service_seconds + duration, squares[state.place][place])
                 signature = (visited, place, ending)
@@ -268,7 +295,9 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
 def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal: int,
                               sweeps: frozenset[int], surveyed: tuple[Point, ...] = (), *,
                               current_channel: int = 1, state_limit: int | None = None,
-                              witness_limit: int | None = None) -> ExactCoverageRoute:
+                              witness_limit: int | None = None,
+                              implications: tuple[Implication, ...] = (),
+                              completed: int = 0) -> ExactCoverageRoute:
     """Prove the shortest route for the supplied sites with continuous arena coverage.
 
     A witness adds a necessary requirement. When the cheapest relaxed
@@ -280,13 +309,15 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
     if witness_limit is not None and witness_limit <= 0:
         raise ValueError("the optional witness limit must be positive")
     actions = list(candidates)
-    next_bit = 1 << max([goal.bit_length(), *(a.covers.bit_length() for a in actions),
-                         *(a.requires.bit_length() for a in actions)])
+    next_bit = 1 << max([goal.bit_length(), completed.bit_length(), *(a.covers.bit_length() for a in actions),
+                         *(a.requires.bit_length() for a in actions), *(r.covers.bit_length() for r in implications),
+                         *(r.requires.bit_length() for r in implications)])
     witnesses: list[CoverageWitness] = []
     while True:
         active = [index for index, action in enumerate(actions) if action.covers]
         result = plan_exact_route(start, tuple(actions[index] for index in active), goal,
-                                  current_channel=current_channel, state_limit=state_limit)
+                                  current_channel=current_channel, state_limit=state_limit,
+                                  implications=implications, completed=completed)
         result = replace(result, actions=tuple(replace(step, index=active[step.index]) for step in result.actions))
         if result.time is None:
             return ExactCoverageRoute(result, tuple(witnesses), False)
