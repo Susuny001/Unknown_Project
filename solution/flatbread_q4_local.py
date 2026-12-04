@@ -183,3 +183,33 @@ def plan_bearing_finish(start: Point, polygon: Sequence[Point], positives: Seque
             points = tuple(sorted((world(a, height), world(b, height)), key=lambda p: math.dist(start, p)))
             plans.append(plan(points, ((sign * dx, sign * dy), sign * height)))
     return min(plans, key=lambda option: option.worst_seconds, default=None)
+
+
+def smallest_bearing_disk(start: Point, polygon: Sequence[Point], positives: Sequence[Point], axis: Point,
+                          radius_limit_m: float, budget_seconds: float, *,
+                          switch_needed: bool = False) -> BearingFinish | None:
+    """Find the smallest certified disk under a time budget to within a centimetre."""
+    lower = IDENTIFY_RADIUS - 1e-4
+    if radius_limit_m < lower:
+        return None
+
+    def affordable(radius: float) -> BearingFinish | None:
+        option = plan_bearing_finish(start, polygon, positives, axis, radius, switch_needed=switch_needed)
+        if option is not None and option.worst_seconds <= budget_seconds:
+            return option
+        return None
+
+    terminal = affordable(lower)
+    if terminal is not None:
+        return terminal
+    best = affordable(radius_limit_m)
+    if best is None:
+        return None
+    while best.radius_m - lower > .01:
+        middle = (lower + best.radius_m) / 2
+        option = affordable(middle)
+        if option is None:
+            lower = middle
+        else:
+            best = option
+    return best

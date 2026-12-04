@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from flatbread_q4_local import optical_finish
+from flatbread_q4_local import optical_finish, smallest_bearing_disk
 from flatbread_route import plan_confirmation_route, route_order
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
@@ -186,6 +186,14 @@ class Track:
         px, py = self.position_grid(5, 21)
         if not len(px):
             return fallback
+        weight, _ = self.directional_weights(px, py)
+        if not weight.any():
+            return fallback
+        return float(np.average(px, weights=weight)), float(np.average(py, weights=weight))
+
+    def directional_weights(self, px: np.ndarray, py: np.ndarray, receiver: Point | None = None
+                            ) -> tuple[np.ndarray, np.ndarray | None]:
+        """Weight the observed positions and, optionally, a future missed reception."""
         shape = (len(px), len(TRACK_RADIUS_SAMPLES))
         omni = np.ones(shape, dtype=bool)
         possible = omni.copy()
@@ -205,10 +213,15 @@ class Track:
                 low = np.where(in_range, new_low, low)
                 high = np.where(in_range, new_high, high)
                 unconstrained &= ~in_range
-        weight = (omni + possible * np.maximum(0, high - low) / math.tau).sum(axis=1)
-        if not weight.any():
-            return fallback
-        return float(np.average(px, weights=weight)), float(np.average(py, weights=weight))
+        weight = omni + possible * np.maximum(0, high - low) / math.tau
+        if receiver is None:
+            return weight.sum(axis=1), None
+        dx, dy = receiver[0] - px, receiver[1] - py
+        in_range = (dx**2 + dy**2)[:, None] <= TRACK_RADIUS_SAMPLES
+        angle = np.arctan2(dy, dx)[:, None]
+        new_low, new_high = intersect_half_circle(low, high, unconstrained, angle)
+        hit_weight = in_range * (omni + possible * np.maximum(0, new_high - new_low) / math.tau)
+        return weight.sum(axis=1), np.maximum(0, weight - hit_weight).sum(axis=1)
 
     def angular_span(self, station: Point, center: Point) -> float:
         if math.dist(station, center) < 0.01:
@@ -497,10 +510,8 @@ class Search:
 
     def collect(self, channel: int) -> None:
         track = self.tracks[channel]
-        if self.question == 4:
-            contact = optical_finish(self.robot.position(), track.polygon)
-            if contact is not None and self.identify_and_eat(channel, contact.point):
-                return
+        if self.question == 4 and self.collect_directional_local(channel, track):
+            return
         if self.question == 4 and len(track.positive) == 1 and track.location()[1] > 90:
             for _ in range(3):
                 self.directional_pair(channel, track)
@@ -559,6 +570,81 @@ class Search:
             if self.identify_and_eat(channel, site):
                 return
         raise ArithmeticError("optical sites must cover the tracked flatbread")
+
+    def collect_directional_local(self, channel: int, track: Track) -> bool:
+        """Use certified probes when a likely miss makes a speculative bearing costly."""
+        position = self.robot.position()
+        contact = optical_finish(position, track.polygon)
+        if contact is not None:
+            return self.identify_and_eat(channel, contact.point)
+        center, radius = track.location()
+        if len(track.positive) < 2 or radius > IDENTIFY_RADIUS * (2 * math.cos(ERROR))**3:
+            return False
+        ordinary = self.local_station(track, center, radius)
+        if ordinary is None:
+            return False
+        budget = (math.dist(position, ordinary) / SPEED + 5. + (channel != self.robot.channel())
+                  + self.directional_miss_cost(track, ordinary))
+
+        for _ in range(3):
+            plan = smallest_bearing_disk(position, track.polygon, track.positive, track.axis, radius - .01,
+                                         budget, switch_needed=channel != self.robot.channel())
+            if plan is None or any(station in track.positive for station in plan.sites):
+                return False
+
+            hits = len(track.positive)
+            for station in plan.sites:
+                if station in track.negative:
+                    continue
+                self.robot.move(station)
+                self.observe(channel)
+                if len(track.positive) > hits:
+                    break
+            else:
+                if plan.negative_cut is not None:
+                    normal, cutoff = plan.negative_cut
+                    reduced = clip(track.polygon, -normal[0], -normal[1], -cutoff - 1e-5)
+                    if reduced:
+                        track.polygon = reduced
+                        track._expected_position = None
+
+            position = self.robot.position()
+            contact = optical_finish(position, track.polygon)
+            if contact is not None:
+                return self.identify_and_eat(channel, contact.point)
+            _, updated_radius = track.location()
+            if updated_radius >= radius - .01:
+                return False
+            radius = updated_radius
+            sites = track.identify_sites(position)
+            order = route_order(position, sites)
+            path = [position, *(sites[index] for index in order)]
+            budget = (sum(math.dist(a, b) for a, b in zip(path, path[1:])) / SPEED
+                      + 3. * len(sites) + IDENTIFY_RADIUS / SPEED - 3.)
+        return False
+
+    @staticmethod
+    def directional_miss_cost(track: Track, receiver: Point) -> float:
+        """Estimate extra optical work after a missed bearing from compatible worlds."""
+        x, y = track.position_grid(9, 32)
+        weight, misses = track.directional_weights(x, y, receiver)
+        if not weight.any() or misses is None or not misses.any():
+            return 0.
+
+        pending = misses > 0
+        sites = track.identify_sites(receiver)
+        direct = np.hypot(x - receiver[0], y - receiver[1]) / SPEED + 5.
+        previous, elapsed, extra = receiver, 0., 0.
+        while sites and pending.any():
+            station = min(sites, key=lambda site: math.dist(previous, site))
+            sites.remove(station)
+            elapsed += math.dist(previous, station) / SPEED + 3.
+            distance = np.hypot(x - station[0], y - station[1])
+            found = pending & (distance <= IDENTIFY_RADIUS)
+            extra += misses[found] @ (elapsed + distance[found] / SPEED + 2. - direct[found])
+            pending &= ~found
+            previous = station
+        return float(extra / weight.sum())
 
     def contact_before_bearing(self, channel: int, track: Track, station: Point) -> list[Point] | None:
         return None
