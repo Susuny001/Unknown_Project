@@ -3,9 +3,69 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 
-from flatbread_search import ERROR, Search, Track, covered_omni, offset, ring, route_order
-from flatbread_simulator import MAX_FLATBREADS, MAX_RECEPTION, SPEED, Point, Robot
+from flatbread_search import ERROR, Search, Track, covered_omni, dot, offset, ring, route_order
+from flatbread_simulator import MAX_FLATBREADS, MAX_RECEPTION, MIN_RECEPTION, SPEED, STRONG_RADIUS, Point, Robot
+
+
+def guaranteed_bearing_radius(track: Track, station: Point) -> float | None:
+    """Bound the remaining bounding-box radius for any reading at a Q3 site."""
+    first = track.first_station
+    if first is None or not track.omnidirectional or station in track.observed:
+        return None
+    distance = max(math.dist(station, vertex) for vertex in track.polygon)
+    if distance > MIN_RECEPTION - 1e-5:
+        # The squared-distance difference is affine in the target position.
+        # Checking the vertices proves reception whenever the first site heard it.
+        if any(math.dist(station, point)**2 >= math.dist(first, point)**2 - 1e-4
+               for point in track.polygon):
+            return None
+    x0, x1, y0, y1 = track.bounds()
+    sx, sy = dot(station, track.cross_axis), dot(station, track.axis)
+    width, length = x1 - x0, y1 - y0
+    gap_x, gap_y = max(x0 - sx, sx - x1), max(y0 - sy, sy - y1)
+    reach_x, reach_y = max(abs(x0 - sx), abs(x1 - sx)), max(abs(y0 - sy), abs(y1 - sy))
+    cross_bound = distance**2 * math.sin(2 * ERROR + 1e-8)
+    # Two feasible directions for the same reported bearing differ by at most
+    # two degrees. Bound their displacement using the cross product at the site.
+    for _ in range(2):
+        if gap_x > 1e-5:
+            length = min(length, (cross_bound + reach_y * width) / (gap_x - 1e-6) + 1e-5)
+        if gap_y > 1e-5:
+            width = min(width, (cross_bound + reach_x * length) / (gap_y - 1e-6) + 1e-5)
+    # A strong reading uses a small polygon circumscribing the five-metre disk.
+    strong_bound = math.sqrt(2) * (STRONG_RADIUS + 1e-6) / math.cos(math.pi / 16)
+    return min(track.location()[1], max(math.hypot(width, length) / 2, strong_bound))
+
+
+def second_bearing_sites(track: Track, position: Point) -> Iterable[Point]:
+    """Offer approach-side baselines to the joint route planner."""
+    center, radius = track.location()
+    estimate = track.route_estimate(center, radius)
+    approach = (estimate[0] - position[0], estimate[1] - position[1])
+    yield position
+    for fraction in (.4, .7, 1.):
+        point = offset(position, approach, fraction)
+        for displacement in (-360., -180., -80., 80., 180., 360.):
+            yield offset(point, track.cross_axis, displacement)
+
+
+def shared_second_bearings(tracks: dict[int, Track], stations: Iterable[Point],
+                           limit: float = 160.) -> dict[Point, dict[int, float]]:
+    """Keep the qualifying channels at every station, including existing route stops."""
+    unresolved = {channel: track for channel, track in tracks.items()
+                  if len(track.positive) == 1 and track.location()[1] > limit}
+    offers = {}
+    for station in dict.fromkeys(stations):
+        radii = {}
+        for channel, track in unresolved.items():
+            bound = guaranteed_bearing_radius(track, station)
+            if bound is not None and bound < limit:
+                radii[channel] = bound
+        if radii:
+            offers[station] = radii
+    return offers
 
 
 class OmniSearch(Search):

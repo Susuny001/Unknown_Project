@@ -2,12 +2,35 @@ import math
 import unittest
 from dataclasses import asdict
 
-from flatbread_q3 import solve_q3
+from flatbread_q3 import guaranteed_bearing_radius, shared_second_bearings, solve_q3
 from flatbread_q3_bound import minimum_travel_floor_mm, replay_deadline
-from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Flatbread, Scenario, Simulator
+from flatbread_search import Track
+from flatbread_simulator import ARENA_RADIUS, MIN_RECEPTION, Flatbread, Reading, Scenario, Simulator
 
 
 class Question3Tests(unittest.TestCase):
+    def test_one_station_certifies_second_bearings_for_two_channels(self):
+        origin = (0., 0.)
+        station = (700., 500.)
+        tracks = {channel: Track(omnidirectional=True) for channel in (3, 6)}
+        for channel, track in tracks.items():
+            track.add(origin, Reading("bearing", {3: 0., 6: 10.}[channel]))
+        options = shared_second_bearings(tracks, [origin, station, station, (-2000., 0.)])
+        self.assertEqual(list(options), [station])
+        self.assertEqual(set(options[station]), set(tracks))
+        for channel, angle in ((3, 0.), (6, 10.)):
+            for radius in (300., 1500.):
+                for error in (-1., 1.):
+                    track = Track(omnidirectional=True)
+                    track.add(origin, Reading("bearing", angle))
+                    target = (radius * math.cos(math.radians(angle + error)),
+                              radius * math.sin(math.radians(angle + error)))
+                    bearing = math.degrees(math.atan2(target[1] - station[1], target[0] - station[0]))
+                    bound = guaranteed_bearing_radius(track, station)
+                    self.assertIsNotNone(bound)
+                    track.add(station, Reading("bearing", (bearing + error) % 360))
+                    self.assertLessEqual(track.location()[1], bound)
+
     def test_blind_survey_finds_every_channel_at_minimum_range(self):
         # Obstinate edge targets, a saturated contact reading at the start,
         # and ten unused channels exercise discovery and termination.
