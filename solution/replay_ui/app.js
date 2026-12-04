@@ -58,7 +58,8 @@ function loadGame(game, autoplay = false) {
   controls.forEach((control) => { control.disabled = false; });
   const verdict = $("verdict");
   verdict.classList.toggle("pass", game.result.passes);
-  verdict.textContent = game.result.passes ? `本局达标 ≤${game.result.threshold_seconds}s` : `本局超线 ${game.result.threshold_seconds}s`;
+  const comparison = game.result.threshold_inclusive === false ? "<" : "≤";
+  verdict.textContent = game.result.passes ? `本局达标 ${comparison}${game.result.threshold_seconds}s` : `本局未达标 ${game.result.threshold_seconds}s`;
   if (!game.result.complete) verdict.textContent = "本局有漏吃";
   const download = $("download");
   if (online) {
