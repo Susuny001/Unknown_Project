@@ -18,6 +18,7 @@ class OpticalFinish:
     point: Point
     max_target_distance_m: float
     worst_seconds: float
+    polygon: tuple[Point, ...]
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,7 @@ def optical_finish(start: Point, polygon: Sequence[Point], *, clearance_m: float
         return max(math.dist(point, vertex) for vertex in vertices)
 
     def result(point: Point, radius: float) -> OpticalFinish:
-        return OpticalFinish(point, radius, (math.dist(start, point) + radius) / SPEED + 5.)
+        return OpticalFinish(point, radius, (math.dist(start, point) + radius) / SPEED + 5., vertices)
 
     at_start = maximum_distance(start)
     if at_start <= clearance_m:
