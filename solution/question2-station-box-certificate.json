@@ -1,0 +1,25 @@
+{
+  "case": "station_box",
+  "prior_max_range_m": "1500",
+  "second_station_box_m": {
+    "x": [
+      "520",
+      "540"
+    ],
+    "y": [
+      "805",
+      "825"
+    ]
+  },
+  "worst_radius_lower_m": "59.321972351",
+  "worst_radius_upper_m": "59.999333648",
+  "witness_station_m": [
+    "16655/32",
+    "12885/16"
+  ],
+  "witness_reading_slope": "78383903/64000000",
+  "station_reading_panels": 6205,
+  "arc_segments": 16,
+  "radius_threshold_m": "60",
+  "threshold_classification": "within"
+}

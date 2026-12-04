@@ -1,0 +1,52 @@
+import unittest
+from dataclasses import asdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from flatbread_replay import ReplayStore
+from flatbread_replay_audit import audit
+from flatbread_simulator import Flatbread, Scenario, Simulator
+
+
+class ReplayTests(unittest.TestCase):
+    def test_a_generated_game_is_available_on_reopening(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            saved = ReplayStore(directory).save_game(4, 3444)
+            self.assertTrue(saved["result"]["complete"])
+            self.assertEqual(saved["result"]["eaten"], 10)
+
+            reopened = ReplayStore(directory)
+            history = reopened.history()
+            self.assertEqual([record["id"] for record in history], [saved["id"]])
+            replay = reopened.load(history[0]["id"])
+            self.assertEqual(replay["scenario"]["seed"], 3444)
+            self.assertEqual(sum(action["action"] == "eat" and action["result"] is True
+                                 for action in replay["result"]["actions"]), 10)
+
+    def test_audit_distinguishes_discovery_and_confirmation(self):
+        scenario = Scenario(4, 0, (Flatbread(2, (3.0, 0.0), 1000.0),))
+        sim = Simulator(scenario, log=True)
+        sim.robot.listen(2)
+        sim.robot.identify(2)
+        sim.robot.move((3.0, 0.0))
+        sim.robot.eat(2)
+        sim.robot.listen(3)
+        sim.robot.move((900.0, 0.0))
+        sim.robot.listen(3)
+        sim.robot.move((3.0, 0.0))
+        sim.robot.listen(3)
+
+        report = audit({"scenario": asdict(scenario), "result": sim.result()})
+        timed, *confirmation = report["survey_stops"]
+        self.assertEqual(timed["new_detections"], [{"channel": 2, "action_index": 1, "elapsed_s": 6.0}])
+        self.assertFalse(timed["after_last_bite"])
+        self.assertEqual(len(confirmation), 3)
+        self.assertTrue(all(stop["after_last_bite"] for stop in confirmation))
+        self.assertEqual(confirmation[-1]["rechecked_channels_at_same_position"], [3])
+        self.assertEqual(report["longest_moves_through_last_bite"][0]["distance_m"], 3.0)
+        self.assertEqual(report["longest_moves"][0]["distance_m"], 897.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

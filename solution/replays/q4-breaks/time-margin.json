@@ -1,0 +1,573 @@
+[
+  {
+    "seed": 22284,
+    "deadline_s": 3900.0,
+    "initial": {
+      "action_index": null,
+      "action": "start",
+      "elapsed_s": 0,
+      "position_m": [
+        0.0,
+        0.0
+      ],
+      "move_m": 0,
+      "remaining_count": 13,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 9292896,
+      "margin_upper_bound_ms": 1976421,
+      "cannot_pass": false
+    },
+    "first_miss": {
+      "action_index": 335,
+      "action": "move",
+      "elapsed_s": 3636.0170106616624,
+      "position_m": [
+        1087.6360955212372,
+        1515.0157503205432
+      ],
+      "move_m": 1865.0,
+      "remaining_count": 1,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 3407872,
+      "margin_upper_bound_ms": -422591,
+      "cannot_pass": true
+    },
+    "before_first_miss": {
+      "action_index": 334,
+      "action": "listen",
+      "elapsed_s": 3263.0170106616624,
+      "position_m": [
+        -768.2240791505141,
+        1699.428363954581
+      ],
+      "move_m": 0,
+      "remaining_count": 1,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 2946915,
+      "margin_upper_bound_ms": 42600,
+      "cannot_pass": false
+    },
+    "largest_losses_before_first_miss": [
+      {
+        "action_index": 335,
+        "action": "move",
+        "elapsed_s": 3636.0170106616624,
+        "position_m": [
+          1087.6360955212372,
+          1515.0157503205432
+        ],
+        "move_m": 1865.0,
+        "remaining_count": 1,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 3407872,
+        "margin_upper_bound_ms": -422591,
+        "cannot_pass": true,
+        "lost_margin_ms": 465191
+      },
+      {
+        "action_index": 286,
+        "action": "move",
+        "elapsed_s": 2771.356631857018,
+        "position_m": [
+          -1358.2886382499123,
+          -25.19969392066886
+        ],
+        "move_m": 1031.6198100651764,
+        "remaining_count": 3,
+        "known_uneaten": [
+          1,
+          16
+        ],
+        "remaining_travel_lower_bound_mm": 4000613,
+        "margin_upper_bound_ms": 313521,
+        "cannot_pass": false,
+        "lost_margin_ms": 407653
+      },
+      {
+        "action_index": 318,
+        "action": "move",
+        "elapsed_s": 3215.0170106616624,
+        "position_m": [
+          -768.2240791505141,
+          1699.428363954581
+        ],
+        "move_m": 380.195269034896,
+        "remaining_count": 1,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 2946915,
+        "margin_upper_bound_ms": 90600,
+        "cannot_pass": false,
+        "lost_margin_ms": 150050
+      },
+      {
+        "action_index": 277,
+        "action": "move",
+        "elapsed_s": 2465.023588822959,
+        "position_m": [
+          -1113.7826473978946,
+          -628.2442146282533
+        ],
+        "move_m": 429.89428840394686,
+        "remaining_count": 4,
+        "known_uneaten": [
+          1,
+          15,
+          16
+        ],
+        "remaining_travel_lower_bound_mm": 3379781,
+        "margin_upper_bound_ms": 739021,
+        "cannot_pass": false,
+        "lost_margin_ms": 142505
+      },
+      {
+        "action_index": 39,
+        "action": "move",
+        "elapsed_s": 273.662393371862,
+        "position_m": [
+          -771.7772227964196,
+          48.69616474076909
+        ],
+        "move_m": 773.3119668593099,
+        "remaining_count": 13,
+        "known_uneaten": [
+          5,
+          6,
+          9,
+          11,
+          17,
+          18
+        ],
+        "remaining_travel_lower_bound_mm": 9112299,
+        "margin_upper_bound_ms": 1738878,
+        "cannot_pass": false,
+        "lost_margin_ms": 118543
+      }
+    ]
+  },
+  {
+    "seed": 22289,
+    "deadline_s": 3300.0,
+    "initial": {
+      "action_index": null,
+      "action": "start",
+      "elapsed_s": 0,
+      "position_m": [
+        0.0,
+        0.0
+      ],
+      "move_m": 0,
+      "remaining_count": 11,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 7083482,
+      "margin_upper_bound_ms": 1828304,
+      "cannot_pass": false
+    },
+    "first_miss": {
+      "action_index": 315,
+      "action": "move",
+      "elapsed_s": 2912.7040450984587,
+      "position_m": [
+        -827.6502820380991,
+        -505.8606632683104
+      ],
+      "move_m": 2180.7902007762077,
+      "remaining_count": 2,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 3624224,
+      "margin_upper_bound_ms": -347548,
+      "cannot_pass": true
+    },
+    "before_first_miss": {
+      "action_index": 314,
+      "action": "listen",
+      "elapsed_s": 2476.546004943217,
+      "position_m": [
+        1353.0859095271285,
+        -521.2087119754843
+      ],
+      "move_m": 0,
+      "remaining_count": 2,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 1503356,
+      "margin_upper_bound_ms": 512783,
+      "cannot_pass": false
+    },
+    "largest_losses_before_first_miss": [
+      {
+        "action_index": 315,
+        "action": "move",
+        "elapsed_s": 2912.7040450984587,
+        "position_m": [
+          -827.6502820380991,
+          -505.8606632683104
+        ],
+        "move_m": 2180.7902007762077,
+        "remaining_count": 2,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 3624224,
+        "margin_upper_bound_ms": -347548,
+        "cannot_pass": true,
+        "lost_margin_ms": 860331
+      },
+      {
+        "action_index": 39,
+        "action": "move",
+        "elapsed_s": 272.60184687354155,
+        "position_m": [
+          -474.4662502311321,
+          603.9204926690941
+        ],
+        "move_m": 768.0092343677077,
+        "remaining_count": 11,
+        "known_uneaten": [
+          1,
+          5,
+          11,
+          12
+        ],
+        "remaining_travel_lower_bound_mm": 7292684,
+        "margin_upper_bound_ms": 1513862,
+        "cannot_pass": false,
+        "lost_margin_ms": 195442
+      },
+      {
+        "action_index": 121,
+        "action": "move",
+        "elapsed_s": 722.0200537116917,
+        "position_m": [
+          56.68481806486529,
+          890.3371354345516
+        ],
+        "move_m": 300.0002,
+        "remaining_count": 10,
+        "known_uneaten": [
+          1,
+          11,
+          12,
+          14,
+          19
+        ],
+        "remaining_travel_lower_bound_mm": 6532820,
+        "margin_upper_bound_ms": 1221416,
+        "cannot_pass": false,
+        "lost_margin_ms": 59306
+      },
+      {
+        "action_index": 253,
+        "action": "move",
+        "elapsed_s": 1814.332360337127,
+        "position_m": [
+          157.86559769593273,
+          -1206.6619043677238
+        ],
+        "move_m": 363.1468235882944,
+        "remaining_count": 4,
+        "known_uneaten": [
+          6,
+          20
+        ],
+        "remaining_travel_lower_bound_mm": 3392043,
+        "margin_upper_bound_ms": 787260,
+        "cannot_pass": false,
+        "lost_margin_ms": 58492
+      },
+      {
+        "action_index": 255,
+        "action": "move",
+        "elapsed_s": 1879.332400337127,
+        "position_m": [
+          436.758794707,
+          -1096.1236546032824
+        ],
+        "move_m": 300.0002,
+        "remaining_count": 4,
+        "known_uneaten": [
+          6,
+          20
+        ],
+        "remaining_travel_lower_bound_mm": 3380118,
+        "margin_upper_bound_ms": 724644,
+        "cannot_pass": false,
+        "lost_margin_ms": 57616
+      }
+    ]
+  },
+  {
+    "seed": 22732,
+    "deadline_s": 4800.0,
+    "initial": {
+      "action_index": null,
+      "action": "start",
+      "elapsed_s": 0,
+      "position_m": [
+        0.0,
+        0.0
+      ],
+      "move_m": 0,
+      "remaining_count": 16,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 10441276,
+      "margin_upper_bound_ms": 2631745,
+      "cannot_pass": false
+    },
+    "first_miss": {
+      "action_index": 406,
+      "action": "move",
+      "elapsed_s": 4388.204587113818,
+      "position_m": [
+        -741.1940161803338,
+        -1711.3902040091461
+      ],
+      "move_m": 965.3950382324028,
+      "remaining_count": 1,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 2944312,
+      "margin_upper_bound_ms": -182066,
+      "cannot_pass": true
+    },
+    "before_first_miss": {
+      "action_index": 405,
+      "action": "listen",
+      "elapsed_s": 4195.125579467337,
+      "position_m": [
+        -1497.5879491497567,
+        -1111.5103843695863
+      ],
+      "move_m": 0,
+      "remaining_count": 1,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 2810202,
+      "margin_upper_bound_ms": 37835,
+      "cannot_pass": false
+    },
+    "largest_losses_before_first_miss": [
+      {
+        "action_index": 328,
+        "action": "move",
+        "elapsed_s": 3264.7727667847403,
+        "position_m": [
+          -1750.0,
+          250.0
+        ],
+        "move_m": 1401.4794611879145,
+        "remaining_count": 3,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 4572511,
+        "margin_upper_bound_ms": 605726,
+        "cannot_pass": false,
+        "lost_margin_ms": 233145
+      },
+      {
+        "action_index": 274,
+        "action": "move",
+        "elapsed_s": 2641.916359151987,
+        "position_m": [
+          -760.0019535253856,
+          602.7412634270179
+        ],
+        "move_m": 620.5101810340298,
+        "remaining_count": 4,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 4980210,
+        "margin_upper_bound_ms": 1142042,
+        "cannot_pass": false,
+        "lost_margin_ms": 230460
+      },
+      {
+        "action_index": 406,
+        "action": "move",
+        "elapsed_s": 4388.204587113818,
+        "position_m": [
+          -741.1940161803338,
+          -1711.3902040091461
+        ],
+        "move_m": 965.3950382324028,
+        "remaining_count": 1,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 2944312,
+        "margin_upper_bound_ms": -182066,
+        "cannot_pass": true,
+        "lost_margin_ms": 219901
+      },
+      {
+        "action_index": 86,
+        "action": "move",
+        "elapsed_s": 872.4797060035476,
+        "position_m": [
+          173.73458571781902,
+          -1492.203175776821
+        ],
+        "move_m": 1055.740893714725,
+        "remaining_count": 14,
+        "known_uneaten": [
+          4,
+          5,
+          9,
+          12,
+          13,
+          14,
+          19
+        ],
+        "remaining_travel_lower_bound_mm": 9004385,
+        "margin_upper_bound_ms": 2056644,
+        "cannot_pass": false,
+        "lost_margin_ms": 135545
+      },
+      {
+        "action_index": 395,
+        "action": "move",
+        "elapsed_s": 4165.125579467337,
+        "position_m": [
+          -1497.5879491497567,
+          -1111.5103843695863
+        ],
+        "move_m": 341.9641232259047,
+        "remaining_count": 1,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 2810202,
+        "margin_upper_bound_ms": 67835,
+        "cannot_pass": false,
+        "lost_margin_ms": 135247
+      }
+    ]
+  },
+  {
+    "seed": 22737,
+    "deadline_s": 4800.0,
+    "initial": {
+      "action_index": null,
+      "action": "start",
+      "elapsed_s": 0,
+      "position_m": [
+        0.0,
+        0.0
+      ],
+      "move_m": 0,
+      "remaining_count": 16,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 11302996,
+      "margin_upper_bound_ms": 2459401,
+      "cannot_pass": false
+    },
+    "first_miss": {
+      "action_index": 385,
+      "action": "move",
+      "elapsed_s": 4289.679249996888,
+      "position_m": [
+        1461.2389048844873,
+        -1158.8812979990591
+      ],
+      "move_m": 1086.1757047689646,
+      "remaining_count": 1,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 2652305,
+      "margin_upper_bound_ms": -25140,
+      "cannot_pass": true
+    },
+    "before_first_miss": {
+      "action_index": 384,
+      "action": "listen",
+      "elapsed_s": 4072.4441090430946,
+      "position_m": [
+        550.0,
+        -1750.0
+      ],
+      "move_m": 0,
+      "remaining_count": 1,
+      "known_uneaten": [],
+      "remaining_travel_lower_bound_mm": 3176049,
+      "margin_upper_bound_ms": 87347,
+      "cannot_pass": false
+    },
+    "largest_losses_before_first_miss": [
+      {
+        "action_index": 204,
+        "action": "move",
+        "elapsed_s": 2063.682310689773,
+        "position_m": [
+          -126.14561570211131,
+          1305.3703134028735
+        ],
+        "move_m": 763.9299362448235,
+        "remaining_count": 9,
+        "known_uneaten": [
+          4,
+          9,
+          19
+        ],
+        "remaining_travel_lower_bound_mm": 6799835,
+        "margin_upper_bound_ms": 1331351,
+        "cannot_pass": false,
+        "lost_margin_ms": 272981
+      },
+      {
+        "action_index": 364,
+        "action": "move",
+        "elapsed_s": 3829.053219897237,
+        "position_m": [
+          -350.0,
+          -1550.0
+        ],
+        "move_m": 1224.7671565417488,
+        "remaining_count": 1,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 3186915,
+        "margin_upper_bound_ms": 328564,
+        "cannot_pass": false,
+        "lost_margin_ms": 243304
+      },
+      {
+        "action_index": 168,
+        "action": "move",
+        "elapsed_s": 1691.078205635847,
+        "position_m": [
+          488.8285644617205,
+          594.6437480460125
+        ],
+        "move_m": 1045.8593275700578,
+        "remaining_count": 10,
+        "known_uneaten": [
+          1,
+          9,
+          19
+        ],
+        "remaining_travel_lower_bound_mm": 6747426,
+        "margin_upper_bound_ms": 1709437,
+        "cannot_pass": false,
+        "lost_margin_ms": 194206
+      },
+      {
+        "action_index": 375,
+        "action": "move",
+        "elapsed_s": 4043.4441090430946,
+        "position_m": [
+          550.0,
+          -1750.0
+        ],
+        "move_m": 921.9544457292888,
+        "remaining_count": 1,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 3176049,
+        "margin_upper_bound_ms": 116347,
+        "cannot_pass": false,
+        "lost_margin_ms": 182217
+      },
+      {
+        "action_index": 385,
+        "action": "move",
+        "elapsed_s": 4289.679249996888,
+        "position_m": [
+          1461.2389048844873,
+          -1158.8812979990591
+        ],
+        "move_m": 1086.1757047689646,
+        "remaining_count": 1,
+        "known_uneaten": [],
+        "remaining_travel_lower_bound_mm": 2652305,
+        "margin_upper_bound_ms": -25140,
+        "cannot_pass": true,
+        "lost_margin_ms": 112487
+      }
+    ]
+  }
+]

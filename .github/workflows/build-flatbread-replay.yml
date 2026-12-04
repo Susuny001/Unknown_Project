@@ -1,0 +1,67 @@
+name: Build Windows flatbread replay
+
+on:
+  push:
+    branches: [codex/bearing-geometry]
+    paths:
+      - .github/workflows/build-flatbread-replay.yml
+      - solution/flatbread_replay.py
+      - solution/flatbread_game.py
+      - solution/flatbread_simulator.py
+      - solution/flatbread_route.py
+      - solution/flatbread_search.py
+      - solution/flatbread_q3.py
+      - solution/question2_certify.py
+      - solution/replay_ui/**
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Package the replay app
+        run: |
+          python -m pip install numpy==2.2.6 pyinstaller==6.13.0
+          python -m PyInstaller --noconfirm --clean --name FlatbreadReplay --onefile --windowed --add-data 'solution/replay_ui:replay_ui' solution/flatbread_replay.py
+      - name: Run a new game with the Windows executable
+        shell: pwsh
+        run: |
+          $history = Join-Path $env:RUNNER_TEMP 'flatbread-test-replays'
+          $proc = Start-Process -FilePath '.\dist\FlatbreadReplay.exe' -ArgumentList "--no-browser --port 18251 --history-dir `"$history`"" -PassThru
+          $base = 'http://127.0.0.1:18251'
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 35 -and !$ready; $i++) {
+              try { $ready = (Invoke-WebRequest "$base/" -TimeoutSec 2).StatusCode -eq 200 }
+              catch { Start-Sleep -Seconds 1 }
+            }
+            if (!$ready) { throw 'The packaged replay server did not start.' }
+            $game = Invoke-RestMethod "$base/api/games" -Method Post -ContentType 'application/json' -Body '{"question":4,"seed":3444}'
+            if (!$game.result.complete -or $game.result.eaten -ne 10) { throw 'The packaged simulator did not finish the test case.' }
+            $historyRecords = @(Invoke-RestMethod "$base/api/history")
+            if ($historyRecords[0].id -ne $game.id) { throw 'The replay was not listed in history.' }
+            $saved = Invoke-RestMethod "$base/api/games/$($game.id)"
+            if ($saved.result.actions.Count -lt 10) { throw 'The action log was not saved.' }
+            Invoke-RestMethod "$base/api/quit" -Method Post -ContentType 'application/json' -Body '{}' | Out-Null
+          } finally {
+            if (!$proc.WaitForExit(10000)) { Stop-Process -Id $proc.Id }
+          }
+      - name: Record checksum
+        shell: pwsh
+        run: |
+          $digest = (Get-FileHash '.\dist\FlatbreadReplay.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  FlatbreadReplay.exe" | Set-Content '.\dist\SHA256.txt' -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlatbreadReplay-Windows-x64
+          path: |
+            dist/FlatbreadReplay.exe
+            dist/SHA256.txt
+          if-no-files-found: error
