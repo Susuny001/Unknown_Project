@@ -10,7 +10,8 @@
   --first: #2469b8;
   --second: #ae5424;
   --repeat: #804caa;
-  --empty: #83988d;
+  --food: #efb55f;
+  --eaten: #536b62;
   --radius: 6px;
   font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
   font-synthesis: none;
@@ -59,11 +60,11 @@ input[type="checkbox"], input[type="range"] { accent-color: var(--green); }
 .legend span { display: inline-flex; gap: 5px; align-items: center; }
 .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .dot.robot { background: var(--green); }
-.dot.food { background: #e6aa57; }
+.dot.food { background: var(--food); }
 .dot.first { background: var(--first); }
 .dot.second { background: var(--second); }
 .dot.repeat { background: var(--repeat); }
-.dot.empty { background: var(--empty); }
+.dot.eaten { background: var(--eaten); }
 .loading {
   position: absolute; inset: 0; background: #f8fbf8d9; display: flex; align-items: center; justify-content: center; gap: 12px;
   color: var(--green-dark); font-weight: 650; backdrop-filter: blur(2px);
