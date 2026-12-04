@@ -129,7 +129,7 @@ class JointRoute:
                 pending.remove(stop.pickup)
         return route
 
-    def _score(self, route: list[Stop]) -> float:
+    def score(self, route: list[Stop]) -> float:
         seconds = 0.
         position = self.position
         pending = len(self.pickups)
@@ -176,7 +176,7 @@ class JointRoute:
 
     def _improve(self, route: list[Stop]) -> list[Stop]:
         """Move or reverse entire groups of stops using the same time cost."""
-        best = self._score(route)
+        best = self.score(route)
         # Changes late in the grid confirmation have little effect on the
         # next movement. Search the mixed-task prefixes of the full route.
         count = min(len(route), 13)
@@ -188,7 +188,7 @@ class JointRoute:
                     for candidate in (reversed_group, route[:first] + [route[last]] + route[first:last] + route[last + 1:],
                                       route[:first] + route[first + 1:last + 1] + [route[first]] + route[last + 1:]):
                         if self._legal(candidate):
-                            score = self._score(candidate)
+                            score = self.score(candidate)
                             if score < best - 1e-7:
                                 best, updated = score, candidate
             if updated is route:
@@ -227,7 +227,7 @@ class JointRoute:
             if first not in seen:
                 drafts.append(self._draft(1.25, first))
                 seen.add(first)
-        best = min(drafts, key=self._score)
+        best = min(drafts, key=self.score)
         if self.pickups:
             best = self._improve(best)
         if len(best) > 1:

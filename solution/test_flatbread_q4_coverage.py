@@ -3,6 +3,7 @@ import unittest
 import numpy as np
 
 from flatbread_q4_coverage import SweepCoverage, certifies_arena
+from flatbread_q4_forecast import SweepForecast
 from flatbread_search import survey_anchors
 
 
@@ -28,3 +29,19 @@ class DirectionalCoverageTests(unittest.TestCase):
             anchors = survey_anchors(4, rotation)
             self.assertTrue(certifies_arena(((0., 0.), *anchors)))
             self.assertFalse(certifies_arena(((0., 0.), *anchors[1:])))
+
+    def test_replacement_must_cover_the_continuous_field(self):
+        anchors = survey_anchors(4, 0.)
+        swept = {(0., 0.), anchors[0]}
+        pending = anchors[1:]
+        forecast = SweepForecast()
+        for point in swept:
+            forecast.add(point)
+        near = tuple(value * 0.96 for value in anchors[-1])
+        far = tuple(value * 0.60 for value in anchors[-1])
+        replacement = forecast.replacement(swept, pending, (near,), near, [])
+        self.assertIsNotNone(replacement)
+        self.assertIn(near, replacement)
+        self.assertNotIn(anchors[-1], replacement)
+        self.assertTrue(certifies_arena(swept | set(replacement)))
+        self.assertIsNone(forecast.replacement(swept, pending, (far,), far, []))

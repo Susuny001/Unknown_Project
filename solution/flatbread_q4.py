@@ -20,6 +20,7 @@ class JointDirectionalSearch(Search):
         self.trace = trace
         self.stalled_trials: dict[int, int] = {}
         self.extra_sweeps = 0
+        self.required_sweeps: set[Point] = set()
 
     def scout(self, station: Point) -> None:
         self.robot.move(station)
@@ -113,24 +114,37 @@ class JointDirectionalSearch(Search):
                 estimates[channel] = beliefs[channel].mean_position(estimates[channel][0]), radius
         centers = [point for point, _ in estimates.values()]
         optional = self._survey_choices(position, required, extras, centers, unknown)
+        replacement = self.forecast.replacement(self.scouted, required, (position, *centers, *optional),
+                                               position, centers)
+        alternative = () if replacement is None else tuple(point for point in replacement if point not in required)
         trials = {}
         pickups = {}
         for channel, (point, radius) in estimates.items():
             belief = beliefs.get(channel)
             options = () if belief is None else self._bearings(channel, self.tracks[channel], belief, position,
-                     (*required, *optional), point, [other for other in centers if other != point])
+                     (*required, *optional, *alternative), point, [other for other in centers if other != point])
             if options:
                 trials[channel] = options
             distance_reserve = min(radius, LOCALIZED_RADIUS) / 15.
             if belief is not None and not options:
                 distance_reserve = min(180., radius / 3.)
             pickups[channel] = Pickup(point, 6. + distance_reserve)
-        return JointRoute(position, pickups, trials, required, optional, self.forecast,
-                          unknown, len(self.unknown)).plan()
+        networks = (required,) if replacement is None else (required, replacement)
+        best = math.inf
+        route = []
+        for network in networks:
+            choices = tuple(point for point in optional if point not in network)
+            planner = JointRoute(position, pickups, trials, network, choices, self.forecast, unknown, len(self.unknown))
+            candidate = planner.plan()
+            score = planner.score(candidate)
+            if score < best:
+                best, route = score, candidate
+                self.required_sweeps = set(network)
+        return route
 
-    def _perform(self, stop: Stop, anchors: tuple[Point, ...]) -> None:
+    def _perform(self, stop: Stop) -> None:
         if stop.sweep:
-            if stop.point not in anchors:
+            if stop.point not in self.required_sweeps:
                 self.extra_sweeps += 1
             self.scout(stop.point)
         elif stop.trials:
@@ -170,7 +184,7 @@ class JointDirectionalSearch(Search):
                     "plan": [{"position": stop.point, "sweep": stop.sweep, "pickup": stop.pickup,
                               "bearings": [trial.channel for trial in stop.trials]} for stop in plan],
                 })
-            self._perform(plan[0], anchors)
+            self._perform(plan[0])
 
 
 def solve_q4(robot: Robot) -> None:
