@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from flatbread_q4_local import bearing_gap_interval, optical_finish, plan_bearing_finish
+from flatbread_q4_local import bearing_gap_interval, optical_finish, plan_bearing_finish, smallest_bearing_disk
 
 
 class OpticalFinishTests(unittest.TestCase):
@@ -68,6 +68,15 @@ class BearingFinishTests(unittest.TestCase):
         self.assertIsNone(plan.negative_cut)
         self.assertEqual(len(plan.sites), 1)
         self.assertAlmostEqual(plan.worst_seconds, 6.8, places=4)
+
+    def test_smallest_disk_uses_the_time_budget_without_rounding_away_the_cut(self):
+        inputs = ((0., 80.), self.polygon, ((0., 0.),), (0., 1.), 30.)
+        self.assertIsNone(smallest_bearing_disk(*inputs, 8.))
+        plan = smallest_bearing_disk(*inputs, 13.)
+        self.assertIsNotNone(plan)
+        smallest = math.hypot(8., 40.) / 2
+        self.assertGreaterEqual(plan.radius_m, smallest)
+        self.assertLessEqual(plan.radius_m - smallest, .01)
 
 
 if __name__ == "__main__":
