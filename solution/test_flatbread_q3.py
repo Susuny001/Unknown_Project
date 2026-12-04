@@ -86,6 +86,21 @@ class Question3Tests(unittest.TestCase):
         cost = (math.dist(origin, station) + math.dist(station, position)) / 5 + 6 + search.service(80.)
         self.assertAlmostEqual(estimate.cost((0, 1)), cost)
 
+    def test_heuristic_skips_an_unneeded_bearing_with_multiple_pending_targets(self):
+        origin = (0., 0.)
+        scenario = Scenario(3, 0, (Flatbread(3, (550., 25.), MIN_RECEPTION),
+                                   Flatbread(5, (600., 310.), MIN_RECEPTION)))
+        simulation = Simulator(scenario)
+        search = HeuristicOmniSearch(simulation.robot)
+        search.scout(origin)
+        simulation.robot.move((340., 260.))
+        search.observe(3)
+        track = search.tracks[3]
+        self.assertEqual(len(search.tracks), 2)
+        center, radius = track.location()
+        self.assertLess(radius, 20.)
+        self.assertFalse(search.worth_refining_after_survey(track, center, radius))
+
     def test_shifted_survey_can_cover_using_two_disks_on_a_ray(self):
         regular = ring(6, 1150.)
         shifted = ring(6, 1780.)[-1]
@@ -157,6 +172,16 @@ class Question3Tests(unittest.TestCase):
                     self.assertIsNotNone(bound)
                     track.add(station, Reading("bearing", (bearing + error) % 360))
                     self.assertLessEqual(track.location()[1], bound)
+
+    def test_good_region_figure_sites(self):
+        track = Track(omnidirectional=True)
+        track.add((0., 0.), Reading("bearing", 90.))
+        good = guaranteed_bearing_radius(track, (450., 750.))
+        bad = guaranteed_bearing_radius(track, (0., 750.))
+        self.assertIsNotNone(good)
+        self.assertIsNotNone(bad)
+        self.assertLess(good, 160.)
+        self.assertGreater(bad, 160.)
 
     def test_shared_station_skips_previously_observed_channels(self):
         origin, station = (0., 0.), (700., 500.)
