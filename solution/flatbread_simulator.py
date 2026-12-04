@@ -192,6 +192,7 @@ class Simulator:
             "fraction_eaten": eaten / total, "complete": complete,
             "collection_time_s": elapsed, "time_until_strategy_stops_s": self._seconds,
             "seconds_per_flatbread": mean, "practice_seconds_per_eaten": elapsed / eaten if eaten else None,
+            "seconds_per_flatbread_until_stop": self._seconds / total,
             "action_seconds": self._time_at_last_bite if complete else self._times.copy(),
             "threshold_seconds": TIME_LIMITS[self._question],
             "threshold_inclusive": False,
