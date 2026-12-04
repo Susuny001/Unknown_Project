@@ -94,7 +94,7 @@ class NorthOrderComparison(EarlyNorthSweep):
         return [plan[step.index] for step in mixed.actions]
 
 
-def choose_sweeps(source, seed, prefix_actions):
+def choose_sweeps(source, seed, prefix_actions, *, south_first=False):
     simulation = Simulator(generate(4, seed), log=True)
     search = CertifiedDirectionalSearch(simulation.robot)
     restore_observations(simulation, search, source["result"]["actions"][:prefix_actions])
@@ -128,14 +128,38 @@ def choose_sweeps(source, seed, prefix_actions):
             waypoints.append(("pickup", point, pickup))
             goal |= bit
 
-    report = plan_exact_coverage_route(simulation.robot.position(), tuple(actions), goal, frozenset(swept),
-                                       tuple(sorted(search.scouted)), current_channel=simulation.robot.channel(),
+    position, tuner = simulation.robot.position(), simulation.robot.channel()
+    covered = set(search.scouted)
+    prefix = []
+    prefix_square = Fraction(0)
+    prefix_service = 0
+    if south_first:
+        point = tuple(plan[0]["position"])
+        first = next(index for index in swept if actions[index].point == point)
+        channels = actions[first].channels
+        group = set(channels)
+        if any(group.intersection(action.channels) and not group.issubset(action.channels) for action in actions):
+            raise ArithmeticError("the first sweep's ending channels are distinguishable in the suffix")
+        # If the sweep hears nothing, any ending channel in the group
+        # has the same suffix cost by relabeling the common sweep channels.
+        tuner, _, prefix_service = min(channel_orders(channels, tuner), key=lambda choice: choice[2])
+        _, squares = exact_movement_squares((position, point))
+        prefix_square = squares[0][1]
+        position = point
+        covered.add(point)
+        swept.remove(first)
+        prefix.append(waypoints[first])
+
+    report = plan_exact_coverage_route(position, tuple(actions), goal, frozenset(swept),
+                                       tuple(sorted(covered)), current_channel=tuner,
                                        state_limit=85000, cover_basis=frozenset(swept))
-    if not report.route.optimal or not report.field_covered:
+    if not report.route.optimal or not report.field_covered or report.route.time is None:
         raise ArithmeticError("the variable sweep choice did not finish its proof")
-    return {"prefix_actions": prefix_actions, "candidate_actions": len(actions), "sweep_options": len(swept),
-            "time_bounds_s": seconds(report.route.time), "states": report.route.expanded_states,
-            "witnesses": len(report.witnesses), "route": [waypoints[step.index] for step in report.route.actions]}
+    total = report.route.time.plus(prefix_service, prefix_square)
+    return {"prefix_actions": prefix_actions, "candidate_actions": len(actions),
+            "sweep_options": len(swept) + len(prefix), "time_bounds_s": seconds(total),
+            "states": report.route.expanded_states, "witnesses": len(report.witnesses),
+            "route": [*prefix, *(waypoints[step.index] for step in report.route.actions)]}
 
 
 def main() -> None:
@@ -143,6 +167,8 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--choose-sweeps", action="store_true",
                       help="Prove optional sweep selection at the recorded checkpoint.")
+    mode.add_argument("--south-first-proof", action="store_true",
+                      help="Prove the shortest nominal route constrained to sweep south first.")
     mode.add_argument("--detection-bounds", action="store_true",
                       help="Compare certified detection probabilities for the two first sweeps.")
     args = parser.parse_args()
@@ -152,8 +178,9 @@ def main() -> None:
         source = json.loads(replays.read("64127-early-north.json"))
         if args.detection_bounds:
             proof = json.loads(replays.read("64127-optional-sweeps-proof.json"))
-    if args.choose_sweeps:
-        print(json.dumps(choose_sweeps(source, seed, prefix_actions), separators=(",", ":")))
+    if args.choose_sweeps or args.south_first_proof:
+        report = choose_sweeps(source, seed, prefix_actions, south_first=args.south_first_proof)
+        print(json.dumps(report, separators=(",", ":")))
         return
     old = source["result"]["actions"]
     game = Simulator(generate(4, seed), log=True)
