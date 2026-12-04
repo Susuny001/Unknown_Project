@@ -136,3 +136,14 @@
 
     python3 solution/flatbread_benchmark.py --question 4 --q4-joint --seed 64126 --rounds 2 --clock stop --log-dir /tmp/q4-joint-64126
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_sweep.py
+
+### 64127 第二次测到 18 后，比对剩余整条路线
+
+继续固定提前补扫方案的前 141 个动作。此时还没取食，18、12、10 已定位。原排程的 31 项动作包含补扫、二测和取食。先复核它们的补扫站能全场覆盖，再在相同坐标和前置条件下精确比较访问顺序。只移动已定位的取食时，假定路线少 35.33 秒，第一步仍向南。补扫、二测、取食一起换序时，假定路线从 7566.81 秒降至 5425.57 秒，最短顺序先去东缘 `(1484,1129)`。
+
+模拟器执行这一步后按实际读数重排。向东缘的补扫落空，直到动作 173 在 `(767,-594)` 才听到一个新频道。向南的原走法在这个时刻前已听到 3、6、7、8、17，并可开始处理它们。东缘方案最终仍全吃完，用时 5360.82 秒，比前一版慢 709.35 秒。名义路线的最短性对这一组 31 个固定动作成立，真实先发现哪些频道会改变后续路线。此分岔保留作诊断，没有更换开发入口的默认走法。[同前缀联合换序回放](64126-64127-replays.zip)
+
+把 23 处补扫放开为可选，二测与取食仍与补扫一起排程。全域证明选出 21 处，假定用时进一步降到 5285.57 秒，第一步仍是相同的东缘补扫。相同首步的实际读数和后续重排已由上面的模拟核对。
+
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --choose-sweeps
