@@ -1,4 +1,4 @@
-"""Global bounds for an open route with one continuously placed survey stop."""
+"""Global bounds for an open route with movable survey stops."""
 
 from __future__ import annotations
 
@@ -31,6 +31,15 @@ class SurveyRoute:
 class StopSite:
     point: Point
     seconds: float = 0.
+
+
+@dataclass(frozen=True)
+class TwoSurveyRoute:
+    stations: tuple[Point, Point]
+    order: tuple[int, ...]
+    lower_m: float
+    upper_m: float
+    fixed_only_m: float
 
 
 def plan_fixed_sites(start: Point, tasks: list[list[StopSite]],
@@ -112,6 +121,16 @@ def boundary_point(angle: float) -> Point:
     return (ARENA_RADIUS - EPS) * math.cos(angle), (ARENA_RADIUS - EPS) * math.sin(angle)
 
 
+def boundary_witnesses(stations: set[Point]) -> list[Point]:
+    witnesses = []
+    for left, right in uncovered_arcs(stations, MIN_RECEPTION + 2 * EPS):
+        for fraction in (1e-6, .25, .5, .75, 1 - 1e-6):
+            point = boundary_point(left + (right - left) * fraction)
+            if all(math.dist(point, site) > MIN_RECEPTION + EPS for site in stations):
+                witnesses.append(point)
+    return witnesses
+
+
 def uncovered_point(stations: set[Point], radius: float) -> Point | None:
     """Find an uncovered arena point using boundary arcs and Voronoi vertices."""
     if not stations:
@@ -141,6 +160,27 @@ def distance_to_box(point: Point, box: Box) -> float:
     left, right, bottom, top = box
     x, y = point
     return math.hypot(max(left - x, 0., x - right), max(bottom - y, 0., y - top))
+
+
+def witness_box(points: list[Point], radius: float) -> Box:
+    """An outer box for the common part of equal-radius witness disks."""
+    r = radius + 2 * EPS
+    cardinal = [(x + dx * r, y + dy * r) for x, y in points for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+    boundary = cardinal
+    for a, b in combinations(points, 2):
+        distance = math.dist(a, b)
+        if not 0. < distance < 2 * r:
+            continue
+        x, y = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+        reach = math.sqrt(max(0., r*r - distance*distance / 4)) / distance
+        dx, dy = (b[1] - a[1]) * reach, (a[0] - b[0]) * reach
+        boundary.extend(((x + dx, y + dy), (x - dx, y - dy)))
+    feasible = [(x, y) for x, y in boundary if all(math.dist((x, y), point) <= r + EPS for point in points)]
+    if feasible:
+        return (min(x for x, _ in feasible) - EPS, max(x for x, _ in feasible) + EPS,
+                min(y for _, y in feasible) - EPS, max(y for _, y in feasible) + EPS)
+    return (max(x - r for x, _ in points), min(x + r for x, _ in points),
+            max(y - r for _, y in points), min(y + r for _, y in points))
 
 
 def route_gaps(start: Point, stops: list[list[Point]], prerequisites: list[int]) -> tuple[RouteGaps, float]:
@@ -239,12 +279,7 @@ def plan_one_survey_sites(start: Point, stops: list[list[Point]], prerequisites:
 
     best = feasible_station
     upper, order = exact_cost(best)
-    witnesses = [witness]
-    for left, right in uncovered_arcs(scanned, MIN_RECEPTION + 2 * EPS):
-        for fraction in (1e-6, .25, .75, 1 - 1e-6):
-            point = boundary_point(left + (right - left) * fraction)
-            if all(math.dist(point, site) > MIN_RECEPTION + EPS for site in scanned):
-                witnesses.append(point)
+    witnesses = [witness, *boundary_witnesses(scanned)]
     radius = MIN_RECEPTION + EPS
     region = (max(x - radius for x, _ in witnesses), min(x + radius for x, _ in witnesses),
               max(y - radius for _, y in witnesses), min(y + radius for _, y in witnesses))
@@ -303,3 +338,188 @@ def plan_one_survey_sites(start: Point, stops: list[list[Point]], prerequisites:
     frontier = queue[0][0] if queue else math.inf
     indexes, choices = zip(*order)
     return SurveyRoute(best, indexes, min(upper, removed_lower, frontier), upper, fixed_only, choices)
+
+
+def plan_two_surveys(start: Point, stops: list[Point], prerequisites: list[int], scanned: set[Point],
+                     feasible_stations: tuple[Point, Point], *, tolerance_m: float = 1.,
+                     node_limit: int = 2500) -> TwoSurveyRoute | None:
+    """Bound two movable sweeps when two uncovered points are over 2 km apart."""
+    first = len(stops)
+    second = first + 1
+    if (first > 4 or len(prerequisites) != first or tolerance_m <= 0.
+            or any(mask < 0 or mask >> first for mask in prerequisites)):
+        raise ValueError("provide at most four fixed stops and their prerequisite masks")
+    witnesses = boundary_witnesses(scanned)
+    pairs = combinations(witnesses, 2)
+    anchors = max(pairs, key=lambda pair: math.dist(*pair), default=None)
+    radius = MIN_RECEPTION + EPS
+    if anchors is None or math.dist(*anchors) <= 2 * radius:
+        return None
+    def covers(points: tuple[Point, Point]) -> bool:
+        return (all(math.hypot(*point) <= ARENA_RADIUS for point in points)
+                and uncovered_point(scanned | set(points), MIN_RECEPTION - 1e-6) is None)
+
+    if not covers(feasible_stations):
+        return None
+    if math.dist(feasible_stations[0], anchors[0]) > radius:
+        feasible_stations = feasible_stations[::-1]
+
+    fixed = [*stops, start]
+
+    def fixed_point(index: int) -> Point:
+        return fixed[index]
+
+    portions = {}
+    fixed_only = math.inf
+    for order in permutations(range(first + 2)):
+        visited = 0
+        for index in order:
+            if index < first and prerequisites[index] & ~visited:
+                break
+            visited |= 1 << index
+        else:
+            previous = -1
+            movable = []
+            segments = []
+            base = 0.
+            for index in order:
+                if index >= first:
+                    movable.append(index)
+                else:
+                    if movable:
+                        segments.append((previous, *movable, index))
+                        movable.clear()
+                    else:
+                        base += math.dist(fixed_point(previous), fixed_point(index))
+                    previous = index
+            if movable:
+                segments.append((previous, *movable))
+            key = tuple(segments)
+            if key not in portions or base < portions[key][0]:
+                portions[key] = base, order
+            fixed_only = min(fixed_only, base + sum(
+                math.dist(fixed_point(segment[0]), fixed_point(segment[-1]))
+                for segment in segments if segment[-1] < first
+            ))
+    if not portions:
+        return None
+
+    def route_cost(edge_length) -> tuple[float, tuple[int, ...]]:
+        best = math.inf, ()
+        for segments, (base, order) in portions.items():
+            length = base
+            for segment in segments:
+                bound = sum(edge_length(a, b) for a, b in zip(segment, segment[1:]))
+                if segment[-1] < first:
+                    bound = max(bound, math.dist(fixed_point(segment[0]), fixed_point(segment[-1])))
+                length += bound
+            if length < best[0]:
+                best = length, order
+        return best
+
+    def exact_cost(points: tuple[Point, Point]) -> tuple[float, tuple[int, ...]]:
+        def point(index):
+            return fixed_point(index) if index < first else points[index - first]
+
+        return route_cost(lambda a, b: math.dist(point(a), point(b)))
+
+    def box_cost(boxes: tuple[Box, Box]) -> float:
+        a, b = boxes
+        between = math.hypot(max(a[0] - b[1], b[0] - a[1], 0.), max(a[2] - b[3], b[2] - a[3], 0.))
+        distances = {index: [distance_to_box(fixed_point(index), box) for box in boxes]
+                     for index in range(-1, first)}
+
+        def edge(u, v):
+            if u >= first and v >= first:
+                return between
+            if u < first:
+                return distances[u][v - first]
+            return distances[v][u - first]
+
+        return route_cost(edge)[0] - EPS
+
+    def tighten(boxes: tuple[Box, Box]) -> tuple[Box, Box] | None:
+        limits = list(boxes)
+        for x, y in witnesses:
+            allowed = [index for index, box in enumerate(limits) if distance_to_box((x, y), box) <= radius]
+            if not allowed:
+                return None
+            if len(allowed) == 1:
+                index = allowed[0]
+                left, right, bottom, top = limits[index]
+                limits[index] = (max(left, x - radius), min(right, x + radius),
+                                 max(bottom, y - radius), min(top, y + radius))
+        return limits[0], limits[1]
+
+    first_anchor, second_anchor = anchors
+    initial = tighten(tuple(witness_box([anchor, *(point for point in witnesses if math.dist(point, other) > 2 * radius)],
+                                        radius)
+                            for anchor, other in ((first_anchor, second_anchor), (second_anchor, first_anchor))))
+    if initial is None:
+        return None
+    best = feasible_stations
+    upper, order = exact_cost(best)
+    # A one-stop search with the other sensor fixed can supply a tighter
+    # feasible incumbent for the joint search.
+    for index in (0, 1):
+        other = best[1 - index]
+        single = plan_one_survey(start, [*stops, other], [*prerequisites, 0, 0],
+                                 scanned | {other}, best[index], tolerance_m=tolerance_m, node_limit=80)
+        if single is not None:
+            option = (single.station, other) if index == 0 else (other, single.station)
+            length, proposed_order = exact_cost(option)
+            if length < upper and covers(option):
+                best, upper, order = option, length, proposed_order
+    serial = count()
+    pending = [(box_cost(initial), next(serial), initial)]
+    removed_lower = math.inf
+    for _ in range(node_limit):
+        if not pending or pending[0][0] >= upper - tolerance_m:
+            break
+        lower, _, boxes = heapq.heappop(pending)
+        boxes = tighten(boxes)
+        if boxes is None:
+            continue
+        a, b = boxes
+        midpoint = ((a[0] + a[1]) / 2, (a[2] + a[3]) / 2), ((b[0] + b[1]) / 2, (b[2] + b[3]) / 2)
+        trial_cost, trial_order = exact_cost(midpoint)
+        if trial_cost < upper:
+            hole = uncovered_point(scanned | set(midpoint), MIN_RECEPTION - 1e-6)
+            if hole is None and all(math.hypot(*point) <= ARENA_RADIUS for point in midpoint):
+                best, upper, order = midpoint, trial_cost, trial_order
+            else:
+                if (hole is not None and all(math.dist(hole, site) > radius for site in scanned)
+                        and all(math.dist(hole, point) > EPS for point in witnesses)):
+                    witnesses.append(hole)
+                if trial_cost < upper - tolerance_m:
+                    # Try improving the incumbent toward this box. Each trial
+                    # is checked because the two-sweep feasible set is nonconvex.
+                    low, high = 0., 1.
+                    initial_best = best
+                    for _ in range(12):
+                        t = (low + high) / 2
+                        candidate = tuple((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+                                          for a, b in zip(initial_best, midpoint))
+                        if covers(candidate):
+                            low = t
+                            value, path = exact_cost(candidate)
+                            if value < upper:
+                                best, upper, order = candidate, value, path
+                        else:
+                            high = t
+
+        index, axis = max(((index, axis) for index in range(2) for axis in (0, 2)),
+                          key=lambda item: boxes[item[0]][item[1] + 1] - boxes[item[0]][item[1]])
+        for upper_side in (False, True):
+            divided = [list(box) for box in boxes]
+            divided[index][axis + (0 if upper_side else 1)] = midpoint[index][axis // 2]
+            child = tighten((tuple(divided[0]), tuple(divided[1])))
+            if child is None:
+                continue
+            value = max(lower, box_cost(child))
+            if value < upper - tolerance_m:
+                heapq.heappush(pending, (value, next(serial), child))
+            else:
+                removed_lower = min(removed_lower, value)
+    frontier = pending[0][0] if pending else math.inf
+    return TwoSurveyRoute(best, order, min(upper, removed_lower, frontier), upper, fixed_only)

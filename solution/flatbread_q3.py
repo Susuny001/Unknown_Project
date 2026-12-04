@@ -10,7 +10,9 @@ from itertools import combinations, permutations
 
 import numpy as np
 
-from flatbread_q3_global import StopSite, SurveyRoute, plan_fixed_sites, plan_one_survey_sites
+from flatbread_q3_global import (
+    StopSite, SurveyRoute, TwoSurveyRoute, plan_fixed_sites, plan_one_survey_sites, plan_two_surveys,
+)
 from flatbread_route import precedence_route
 from flatbread_search import (
     ERROR, OPTICAL_CLEARANCE, Search, Track, UnknownCover, covered_omni, dot, offset, ring, route_order,
@@ -804,13 +806,38 @@ class JointOmniSearch(OmniSearch):
         _, order = plan
         return [visits[task][site] for task, site in order]
 
-    def globally_bounded_route(self, position: Point) -> tuple[list[Visit], SurveyRoute] | None:
-        """Use a global location-and-order bound when one last survey suffices."""
+    def globally_bounded_two_route(self, position: Point) -> tuple[list[Visit], TwoSurveyRoute] | None:
+        visits = []
+        for channel, track in self.tracks.items():
+            center, radius = track.location()
+            if self.needs_certified_bearing(track, radius):
+                return None
+            visits.append(Visit(track.route_estimate(center, radius), pickup=channel))
+        remaining = tuple(point for point in self.planned_surveys if point not in self.scouted)
+        if len(remaining) != 2 or not field_covered(self.scouted | set(remaining)):
+            remaining = tuple(short_confirmation(position, self.scouted))
+            if len(remaining) != 2:
+                return None
+        tolerance_m = 1.
+        plan = plan_two_surveys(position, [visit.point for visit in visits], [0] * len(visits), self.scouted,
+                                remaining, tolerance_m=tolerance_m, node_limit=650)
+        if (plan is None or plan.upper_m - plan.lower_m > tolerance_m
+                or not field_covered(self.scouted | set(plan.stations))):
+            return None
+        if plan.upper_m > plan.fixed_only_m + SPEED * (6 * len(self.unknown) - 3.):
+            return None
+        visits.extend(Visit(point, survey=True) for point in plan.stations)
+        return [visits[index] for index in plan.order], plan
+
+    def globally_bounded_route(self, position: Point) -> tuple[list[Visit], SurveyRoute | TwoSurveyRoute] | None:
+        """Use a global location-and-order bound for the last surveys."""
         if len(self.tracks) > 4 or len(self.scouted) < 4:
             return None
         gap = sweep_gap_bounds(self.scouted)
-        if gap is None or gap[1] - gap[0] > MAX_SWEEP_ANGLE:
+        if gap is None:
             return None
+        if gap[1] - gap[0] > MAX_SWEEP_ANGLE:
+            return self.globally_bounded_two_route(position)
         station = SweepGap(*gap).closest_on_route(position)
         if station is None:
             return None
@@ -852,8 +879,8 @@ class JointOmniSearch(OmniSearch):
         if needs_survey:
             bounded = self.globally_bounded_route(position)
             if bounded is not None:
-                self.planned_route, certificate = bounded
-                self.planned_surveys = (certificate.station,)
+                self.planned_route, _ = bounded
+                self.planned_surveys = tuple(visit.point for visit in self.planned_route if visit.survey)
                 return self.planned_route[0]
         else:
             route = self.global_collection_route(position)
