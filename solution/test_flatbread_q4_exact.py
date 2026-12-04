@@ -31,7 +31,7 @@ class ExactRouteTests(unittest.TestCase):
         self.assertEqual(proof.time.compare(expected), 0)
 
     def test_cross_region_pickups_share_the_route_with_the_last_outer_probe(self):
-        # Observed candidate centres and survey sites after action 351 in
+        # Observed candidate centres and survey sites after action 352 in
         # development replay 64124, before channel 13 had been heard.
         start = (561.8206360827628, -1484.6463551185846)
         channels = (8, 13, 16, 19, 20)
