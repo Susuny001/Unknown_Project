@@ -15,6 +15,8 @@ from flatbread_route import distance_floor_units
 from flatbread_simulator import IDENTIFY_RADIUS, SPEED, Point
 
 MARGIN_M = 1e-6
+DISTANCE_UNITS = 1_000_000_000
+UNITS_PER_SECOND = round(DISTANCE_UNITS * SPEED)
 
 
 @dataclass(frozen=True)
@@ -32,29 +34,67 @@ class ContactThrough:
     upper_seconds: float
 
 
+@dataclass(frozen=True)
+class _ContactBounds:
+    point: Point
+    lower: int
+    upper: int
+
+    def seconds(self) -> ContactThrough:
+        return ContactThrough(self.point, math.nextafter(self.lower / UNITS_PER_SECOND, -math.inf),
+                              math.nextafter(self.upper / UNITS_PER_SECOND, math.inf))
+
+
 def contact_through(start: Point, onward: Point, polygon: Sequence[Point], *,
                     tolerance_seconds: float = .01, node_limit: int = 1600) -> ContactThrough | None:
     """Jointly bound a guaranteed identification, pickup, and trip to the next point."""
+    vertices = tuple(dict.fromkeys(polygon))
+    floors = tuple(distance_floor_units(vertex, onward, DISTANCE_UNITS) for vertex in vertices)
+    tails = tuple((low, low + (vertex != onward)) for vertex, low in zip(vertices, floors))
+    result = _contact_with_tail(start, vertices, tails, tolerance_seconds, node_limit)
+    return None if result is None else result.seconds()
+
+
+def contact_pair_orders(start: Point, first: Sequence[Point], second: Sequence[Point], *,
+                        tolerance_seconds: float = .01, node_limit: int = 1600
+                        ) -> tuple[ContactThrough | None, ContactThrough | None]:
+    """Bound both visit orders for two independent polygons, each with one guaranteed identification."""
+    a, b = tuple(dict.fromkeys(first)), tuple(dict.fromkeys(second))
+
+    def collect_in_order(current: tuple[Point, ...], after: tuple[Point, ...]) -> ContactThrough | None:
+        tails = []
+        for vertex in current:
+            second_pickup = _contact_with_tail(vertex, after, ((0, 0),) * len(after),
+                                               tolerance_seconds / 2, node_limit)
+            if second_pickup is None:
+                return None
+            tails.append((second_pickup.lower, second_pickup.upper))
+        result = _contact_with_tail(start, current, tails, tolerance_seconds / 2, node_limit)
+        return None if result is None else result.seconds()
+
+    return collect_in_order(a, b), collect_in_order(b, a)
+
+
+def _contact_with_tail(start: Point, vertices: tuple[Point, ...], tails: Sequence[tuple[int, int]],
+                       tolerance_seconds: float, node_limit: int) -> _ContactBounds | None:
+    """Bound one guaranteed pickup and a convex continuation sampled at its vertices."""
     if tolerance_seconds <= 0. or node_limit < 0:
         raise ValueError("use a positive tolerance and a nonnegative search budget")
-    entry = optical_finish(start, polygon)
+    entry = optical_finish(start, vertices)
     if entry is None:
         return None
     clearance = IDENTIFY_RADIUS - MARGIN_M
-    vertices = tuple(dict.fromkeys(polygon))
-    tail = [math.dist(point, onward) for point in vertices]
-    scale = 1_000_000_000
-    radius_units = round(IDENTIFY_RADIUS * scale)
+    radius_units = round(IDENTIFY_RADIUS * DISTANCE_UNITS)
+    lower_tails, upper_tails = zip(*tails)
 
     def distance(a: Point, b: Point) -> int:
-        return distance_floor_units(a, b, scale)
+        return distance_floor_units(a, b, DISTANCE_UNITS)
 
-    tails = [distance(vertex, onward) for vertex in vertices]
-    direct_lower = max(distance(start, vertex) + remaining for vertex, remaining in zip(vertices, tails))
+    direct_lower = max(distance(start, vertex) + remaining for vertex, remaining in zip(vertices, lower_tails))
 
     def cost(point: Point) -> float:
-        return math.dist(start, point) + max(math.dist(point, vertex) + remaining
-                                             for vertex, remaining in zip(vertices, tail))
+        return math.dist(start, point) + max(math.dist(point, vertex) + remaining / DISTANCE_UNITS
+                                             for vertex, remaining in zip(vertices, upper_tails))
 
     def distance_to_box(point: Point, box: Box) -> int:
         left, right, low, high = box
@@ -64,7 +104,7 @@ def contact_through(start: Point, onward: Point, polygon: Sequence[Point], *,
     def add_box(queue: list[tuple[int, Box]], box: Box, parent_bound: int) -> None:
         vertex_bounds = [distance_to_box(vertex, box) for vertex in vertices]
         if max(vertex_bounds) <= radius_units:
-            via = max(length + remaining for length, remaining in zip(vertex_bounds, tails))
+            via = max(length + remaining for length, remaining in zip(vertex_bounds, lower_tails))
             heapq.heappush(queue, (max(parent_bound, distance_to_box(start, box) + via), box))
 
     def fits(point: Point) -> bool:
@@ -79,9 +119,9 @@ def contact_through(start: Point, onward: Point, polygon: Sequence[Point], *,
     queue: list[tuple[int, Box]] = []
     add_box(queue, initial, direct_lower)
     unresolved = math.inf
-    tolerance_units = tolerance_seconds * SPEED * scale
+    tolerance_units = tolerance_seconds * UNITS_PER_SECOND
     for _ in range(node_limit):
-        if not queue or queue[0][0] >= upper * scale - tolerance_units:
+        if not queue or queue[0][0] >= upper * DISTANCE_UNITS - tolerance_units:
             break
         bound, box = heapq.heappop(queue)
         left, right, low, high = box
@@ -118,11 +158,9 @@ def contact_through(start: Point, onward: Point, polygon: Sequence[Point], *,
     legs = [distance(best, vertex) for vertex in vertices]
     if max(legs) >= radius_units:
         return None
-    upper_units = distance(start, best) + max(length + remaining for length, remaining in zip(legs, tails)) + 3
+    upper_units = distance(start, best) + max(length + remaining for length, remaining in zip(legs, upper_tails)) + 2
     lower_units = min(upper_units, frontier, unresolved)
-    denominator = scale * SPEED
-    return ContactThrough(best, math.nextafter((lower_units + 5 * denominator) / denominator, -math.inf),
-                          math.nextafter((upper_units + 5 * denominator) / denominator, math.inf))
+    return _ContactBounds(best, lower_units + 5 * UNITS_PER_SECOND, upper_units + 5 * UNITS_PER_SECOND)
 
 
 def circle_crossings(a: Point, r: float, b: Point, s: float) -> tuple[Point, ...]:

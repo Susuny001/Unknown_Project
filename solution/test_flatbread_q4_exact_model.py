@@ -43,15 +43,40 @@ class ExactSnapshotTests(unittest.TestCase):
         self.assertTrue(simulation.result()["complete"])
         self.assertEqual(len(certificates), 16)
         self.assertTrue(all(decision["route"][0]["kind"] == "pickup" for decision in certificates))
-        for decision in certificates[:-1]:
-            pickup = decision["pickup_through_next"]
-            self.assertIsNotNone(pickup)
-            self.assertEqual(pickup["onward_position"], decision["route"][1]["position"])
         self.assertIsNone(certificates[-1]["pickup_through_next"])
         identifications = [step for step in simulation.result()["actions"] if step["action"] == "identify"]
         self.assertEqual(len(identifications), 16)
         for decision, action in zip(certificates[:-1], identifications):
-            self.assertEqual(action["position_m"], decision["pickup_through_next"]["identification_position"])
+            pair = decision["optical_pickup_pair"]
+            if pair is not None:
+                self.assertEqual(action["channel"], pair["order"][0])
+                self.assertEqual(action["position_m"], pair["identification_position"])
+            else:
+                pickup = decision["pickup_through_next"]
+                self.assertIsNotNone(pickup)
+                self.assertEqual(pickup["onward_position"], decision["route"][1]["position"])
+                self.assertEqual(action["position_m"], pickup["identification_position"])
+
+    def test_final_two_pickups_use_a_proved_order_over_the_actual_candidate_regions(self):
+        breads = (Flatbread(1, (19., 0.), 1000.), Flatbread(2, (-11., 0.), 1000.),
+                  *(Flatbread(channel, (0., 0.), 1000.) for channel in range(3, 17)))
+        simulation = Simulator(Scenario(4, 0, breads), log=True)
+        certificates = []
+        search = CertifiedDirectionalSearch(simulation.robot, trace=certificates.append)
+        for channel in range(3, 17):
+            search.tracks[channel] = Track(polygon=[(0., 0.)])
+            self.assertTrue(search.identify_and_eat(channel, (0., 0.)))
+        search.tracks[1] = Track(polygon=[(1., -.01), (19., -.01), (19., .01), (1., .01)])
+        search.tracks[2] = Track(polygon=[(-11., 0.)])
+        search.unknown.clear()
+        search.run()
+        decision = certificates[0]
+        self.assertEqual([entry["channel"] for entry in decision["route"]], [1, 2])
+        self.assertEqual(decision["optical_pickup_pair"]["order"], (2, 1))
+        result = simulation.result()
+        self.assertTrue(result["complete"])
+        self.assertEqual([action["channel"] for action in result["actions"] if action["action"] == "eat"][-2:], [2, 1])
+        self.assertAlmostEqual(result["time_until_strategy_stops_s"] - 14 * 5., 18.2)
 
     def test_final_channel_band_chain_matches_the_general_route_proof(self):
         origin, position = (0., 0.), (650., 10.)
