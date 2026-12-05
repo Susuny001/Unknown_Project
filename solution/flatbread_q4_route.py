@@ -314,7 +314,7 @@ class JointRoute:
                                       set(self.required), set(self.optional), self.forecast.actual, 1.),
                         key=lambda option: -option[0])
         seen = {draft[0] for draft in drafts if draft}
-        for _, first in starts[:8]:
+        for _, first in starts[:40]:
             if first not in seen:
                 drafts.append(self._draft(1.25, first))
                 seen.add(first)
