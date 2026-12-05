@@ -377,9 +377,6 @@ class JointRoute:
             return self._fixed_route()
         self.optional = ()
         drafts = [self._draft(appetite) for appetite in (0.12, 0.50, 1., 1.55, 2.25)]
-        ring = self._insertion_route()
-        if ring:
-            drafts.append(ring)
         starts = sorted(self._actions(self.position, set(self.pickups), set(self.trials),
                                       set(self.required), set(self.optional), self.forecast.actual, 1.),
                         key=lambda option: -option[0])
@@ -395,7 +392,6 @@ class JointRoute:
             best = self._verify_small_route(best)
         from flatbread_q4_branch import optimize
         best, self.proved = optimize(self, best)
-        best = self._ring_order(best)
         if len(best) > 1:
             first, second = best[:2]
             if (first.point == second.point and first.sweep != second.sweep
