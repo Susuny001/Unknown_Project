@@ -254,8 +254,7 @@ class JointRoute:
         costs a perimeter instead of the zig-zag a value-greedy draft leaves.
         """
         slots = [index for index, stop in enumerate(route)
-                 if stop.sweep and not stop.trials and stop.pickup is None
-                 and math.dist(stop.point, (0., 0.)) >= 1799.]
+                 if stop.sweep and not stop.trials and stop.pickup is None]
         if len(slots) < 3:
             return route
         ring = [route[index] for index in slots]
