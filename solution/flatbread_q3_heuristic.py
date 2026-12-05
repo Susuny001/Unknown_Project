@@ -422,7 +422,7 @@ def main() -> None:
     simulation = Simulator(scenario, log=args.log is not None)
     HeuristicOmniSearch(simulation.robot).run()
     result = simulation.result()
-    result.update(seed=args.seed, threshold_seconds=200.)
+    result.update(seed=args.seed)
     if args.log is not None:
         args.log.parent.mkdir(parents=True, exist_ok=True)
         args.log.write_text(json.dumps({"scenario": asdict(scenario), "result": result}) + "\n", encoding="utf-8")

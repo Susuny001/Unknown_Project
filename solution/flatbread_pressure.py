@@ -239,10 +239,10 @@ def run_batch(task):
                 count["evaluated"] += 1
             result = simulator.result()
             actions = result.pop("actions")
-            cutoff = result["collection_time_s"]
+            cutoff = result["collection_time_s"] if result["complete"] else result["time_until_strategy_stops_s"]
             flags = diagnose(actions, cutoff)
             item.update(n=result["total"], e=result["eaten"], t=result["seconds_per_flatbread"],
-                        bite_s=cutoff, stop_s=result["time_until_strategy_stops_s"],
+                        bite_s=result["collection_time_s"], stop_s=result["time_until_strategy_stops_s"],
                         pass_case=result["passes"] and "error" not in item,
                         trace=trace_actions(actions), action_count=len(actions), diag=flags)
             if "error" not in item:

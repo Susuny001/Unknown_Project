@@ -67,7 +67,11 @@ class ReplayStore:
             try:
                 game = self.load(path.stem)
                 result = game["result"]
-                summary = {key: result[key] for key in ("question", "seed", "eaten", "total", "seconds_per_flatbread", "passes")}
+                summary = {key: result[key] for key in ("question", "seed", "eaten", "total",
+                                                        "time_until_strategy_stops_s", "passes")}
+                if summary["total"] <= 0:
+                    continue
+                summary["seconds_per_flatbread"] = summary["time_until_strategy_stops_s"] / summary["total"]
                 summary.update(id=game["id"], created_at=game["created_at"])
                 games.append(summary)
             except (OSError, ValueError, KeyError, TypeError):

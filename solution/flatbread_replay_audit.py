@@ -20,7 +20,7 @@ def segment_gap(target: Point, start: Point, end: Point) -> float:
     return math.dist(target, (start[0] + t * dx, start[1] + t * dy))
 
 
-def survey_stops(actions: list[dict], cutoff: float) -> list[dict]:
+def survey_stops(actions: list[dict], cutoff: float | None) -> list[dict]:
     """Group unknown-channel attempts at one station and track first detections."""
     reports = []
     heard: set[int] = set()
@@ -30,7 +30,7 @@ def survey_stops(actions: list[dict], cutoff: float) -> list[dict]:
     for index in range(1, len(actions) + 1):
         if index < len(actions):
             action = actions[index]
-            crossed_cutoff = actions[index - 1]["elapsed_s"] <= cutoff < action["elapsed_s"]
+            crossed_cutoff = cutoff is not None and actions[index - 1]["elapsed_s"] <= cutoff < action["elapsed_s"]
             if action["action"] != "move" and not crossed_cutoff:
                 continue
         stop = actions[stop_start:index]
@@ -58,7 +58,7 @@ def survey_stops(actions: list[dict], cutoff: float) -> list[dict]:
                 "position_m": position,
                 "arrival_s": first["elapsed_s"] if first["action"] == "move" else first["elapsed_s"] - first["duration_s"],
                 "incoming_move_m": first.get("distance_m", 0.0),
-                "after_last_bite": first["elapsed_s"] > cutoff,
+                "after_last_bite": cutoff is not None and first["elapsed_s"] > cutoff,
                 "known_on_arrival": known_on_arrival,
                 "unknown_channels_checked": sorted(attempts),
                 "all_unknown_channels_checked": attempts == unknown,
@@ -81,7 +81,6 @@ def audit(game: dict) -> dict:
     moves = []
     heard_at = {}
     eaten_at = {}
-    last_bite = result["collection_time_s"]
 
     for index, action in enumerate(actions):
         action_type = action["action"]
@@ -119,10 +118,11 @@ def audit(game: dict) -> dict:
 
     order = sorted(breads, key=lambda channel: eaten_at.get(channel, math.inf))
     ranked_moves = sorted(moves, key=lambda move: move["distance_m"], reverse=True)
-    timed_moves = [move for move in ranked_moves if move["end_time_s"] <= last_bite]
+    last_bite = max(eaten_at.values(), default=None)
+    timed_moves = [move for move in ranked_moves if last_bite is not None and move["end_time_s"] <= last_bite]
     after_bite_totals = {}
     for action in actions:
-        if action["elapsed_s"] > last_bite:
+        if last_bite is not None and action["elapsed_s"] > last_bite:
             action_type = action["action"]
             after_bite_totals[action_type] = after_bite_totals.get(action_type, 0.0) + action["duration_s"]
     return {

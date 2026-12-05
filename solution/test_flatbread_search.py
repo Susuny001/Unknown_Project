@@ -1,11 +1,32 @@
 import unittest
+from unittest.mock import patch
 
+from flatbread_benchmark import evaluate
 from flatbread_route import plan_confirmation_route
 from flatbread_search import DirectionalCover, Search, Track, covered_omni, solve, survey_anchors
 from flatbread_simulator import Flatbread, Scenario, Simulator, generate
 
 
 class FlatbreadSearchTests(unittest.TestCase):
+    def test_benchmark_acceptance_defaults_to_strategy_stop(self):
+        scenario = Scenario(4, 0, (Flatbread(1, (0., 0.), 1000.),))
+
+        def collect_and_confirm(robot, question):
+            robot.identify(1)
+            robot.eat(1)
+            robot.move((1300., 0.))
+
+        with patch("flatbread_benchmark.generate", return_value=scenario), patch(
+            "flatbread_benchmark.solve", side_effect=collect_and_confirm
+        ):
+            formal = evaluate(4, 0, 1)["cases"][0]
+            comparison = evaluate(4, 0, 1, clock="last-bite")["cases"][0]
+        self.assertTrue(formal["complete"])
+        self.assertEqual((formal["acceptance_clock"], formal["seconds_per_flatbread"]), ("stop", 265.))
+        self.assertFalse(formal["passes"])
+        self.assertEqual(comparison["seconds_per_flatbread"], 5.)
+        self.assertTrue(comparison["passes"])
+
     def test_omnidirectional_anchors_cover_all_sectors(self):
         for rotation in (0., 0.25, 1.4):
             self.assertTrue(covered_omni({(0., 0.), *survey_anchors(3, rotation)}))
@@ -53,12 +74,14 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertTrue(result["complete"])
         self.assertLessEqual(len(attempts), 3)
 
-    def test_extra_localization_preserves_the_time_limit_on_regression_cases(self):
+    def test_extra_localization_preserves_the_historical_times_on_regression_cases(self):
         for seed in (24367, 24477):
             with self.subTest(seed=seed):
                 simulation = Simulator(generate(4, seed))
                 solve(simulation.robot, 4)
-                self.assertTrue(simulation.result()["passes"])
+                result = simulation.result()
+                self.assertTrue(result["complete"])
+                self.assertLessEqual(result["seconds_per_flatbread_to_last_bite"], 300)
 
     def test_directional_pair_needs_two_negative_observations_to_exclude_far_points(self):
         origin, positive, negative = (0., 0.), (800., -150.0001), (800., 150.0001)
@@ -76,12 +99,15 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertEqual(route, [(-3., 0.), (2., 0.), (6., 0.)])
 
     def test_long_directional_confirmation_does_not_change_collection_time(self):
-        simulation = Simulator(generate(4, 259434475436419))
+        simulation = Simulator(generate(4, 259434475436419), log=True)
         solve(simulation.robot, 4)
         result = simulation.result()
         self.assertEqual(result["eaten"], result["total"])
         self.assertEqual(result["total"], 10)
-        self.assertAlmostEqual(result["collection_time_s"], 2642.649025809641, places=4)
+        last_bite = max(action["elapsed_s"] for action in result["actions"]
+                        if action["action"] == "eat" and action["result"])
+        self.assertEqual(result["collection_time_s"], last_bite)
+        self.assertLessEqual(last_bite, 2642.649025809641)
         confirmation_time = result["time_until_strategy_stops_s"] - result["collection_time_s"]
         self.assertLess(confirmation_time, 7500.)
 

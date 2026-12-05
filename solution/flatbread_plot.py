@@ -16,7 +16,7 @@ from question2_plot import INK, MUTED, plt, style_axes
 
 def draw_case(ax, record):
     scenario, result = record["scenario"], record["result"]
-    finish = result["collection_time_s"]
+    finish = result["collection_time_s"] if result["complete"] else result["time_until_strategy_stops_s"]
     route = [(0., 0.)]
     listening = set()
     collected = []

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from flatbread_q4_contact import certified_contact_policy, contact_dominates
+from flatbread_q4_local import (
+    BearingFinish, OpticalFinish, OpticalTour, narrow_after_miss, narrow_after_miss_pair, optical_finish,
+    optimize_bearing_transect, shortest_optical_tour, smallest_bearing_disk, strip_optical_tour,
+)
 from flatbread_route import plan_confirmation_route, route_order
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
@@ -17,6 +22,7 @@ from question2_certify import clip
 ERROR = math.radians(1)
 OPTICAL_CLEARANCE = IDENTIFY_RADIUS - 0.001
 TRACK_RADIUS_SAMPLES = (MIN_RECEPTION + (np.arange(10) + 0.5) * ((MAX_RECEPTION - MIN_RECEPTION) / 10))**2
+THREE_LOCAL_READS_RADIUS = IDENTIFY_RADIUS * (2 * math.cos(ERROR))**3
 
 
 def offset(point: Point, axis: Point, distance: float) -> Point:
@@ -31,6 +37,27 @@ def ring(count: int, radius: float, angle: float = 0) -> tuple[Point, ...]:
     return tuple((radius * math.cos(angle + index * math.tau / count),
                   radius * math.sin(angle + index * math.tau / count))
                  for index in range(count))
+
+
+def nearest_optical_order(position: Point, sites: list[Point]) -> list[Point]:
+    remaining, order = sites.copy(), []
+    while remaining:
+        position = min(remaining, key=lambda point: math.dist(position, point))
+        order.append(position)
+        remaining.remove(position)
+    return order
+
+
+def optical_sample_times(position: Point, sites: list[Point], x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    times = np.full(len(x), np.inf)
+    elapsed = 0.
+    for station in sites:
+        elapsed += math.dist(position, station) / SPEED + 3.
+        distance = np.hypot(x - station[0], y - station[1])
+        found = np.isinf(times) & (distance <= IDENTIFY_RADIUS)
+        times[found] = elapsed + distance[found] / SPEED + 2.
+        position = station
+    return times
 
 
 def intersect_half_circle(low, high, unconstrained, angle):
@@ -496,12 +523,15 @@ class Search:
 
     def collect(self, channel: int) -> None:
         track = self.tracks[channel]
+        if self.question == 4 and self.collect_directional_local(channel, track):
+            return
         if self.question == 4 and len(track.positive) == 1 and track.location()[1] > 90:
             for _ in range(3):
                 self.directional_pair(channel, track)
                 if len(track.positive) > 1 or track.location()[1] <= 65:
                     break
         probed_on_way = False
+        checked_optical: list[Point] = []
         contact_sites = None
         for _ in range(2):
             center, radius = track.location()
@@ -519,22 +549,26 @@ class Search:
                     probed_on_way = True
                     if self.identify_and_eat(channel, probe):
                         return
+                    checked_optical.append(probe)
             self.robot.move(station)
             self.opportunistic_scout(station)
             if station not in track.observed:
                 self.observe(channel)
 
+        if self.question == 4:
+            contact = self.guaranteed_contact(track, self.robot.position())
+            if contact is not None and self.identify_and_eat(channel, contact.point):
+                return
         sites = track.identify_sites(self.robot.position()) if contact_sites is None else contact_sites
         if self.question == 4 and len(sites) > 14 and self.has_weak_bearing_baseline(track):
-            checked: set[Point] = set()
             if len(sites) <= 40:
                 # A moderate search region can yield quickly at the closest optical sites.
                 for _ in range(2):
                     site = min(sites, key=lambda point: math.dist(self.robot.position(), point))
                     sites.remove(site)
-                    checked.add(site)
                     if self.identify_and_eat(channel, site):
                         return
+                    checked_optical.append(site)
             for _ in range(3):
                 _, radius = track.location()
                 if radius <= 90:
@@ -542,7 +576,14 @@ class Search:
                 self.directional_pair(channel, track, sweep_unknown=False)
                 if track.location()[1] >= radius - 1e-5:
                     break
-            sites = [site for site in track.identify_sites(self.robot.position()) if site not in checked]
+            sites = [site for site in track.identify_sites(self.robot.position()) if site not in checked_optical]
+        if self.question == 4:
+            tour = self.choose_optical_tour(track, sites, checked_optical)
+            if tour is not None:
+                for site in tour.sites:
+                    if self.identify_and_eat(channel, site):
+                        return
+                sites = [site for site in sites if site not in tour.sites and site not in checked_optical]
         while sites:
             position = self.robot.position()
             site = min(sites, key=lambda point: math.dist(position, point)) if contact_sites is None else sites[0]
@@ -550,6 +591,192 @@ class Search:
             if self.identify_and_eat(channel, site):
                 return
         raise ArithmeticError("optical sites must cover the tracked flatbread")
+
+    @staticmethod
+    def guaranteed_contact(track: Track, position: Point) -> OpticalFinish | None:
+        """Only change optical plans when radio shadows enable a one-stop finish."""
+        direct = optical_finish(position, track.polygon)
+        if direct is not None or not track.positive or track.location()[1] > THREE_LOCAL_READS_RADIUS:
+            return direct
+        polygon = track.polygon
+        if len(track.positive) >= 2:
+            for previous_miss in track.negative:
+                polygon = narrow_after_miss(polygon, previous_miss, track.positive)
+        polygon = narrow_after_miss_pair(polygon, track.positive, track.negative)
+        if polygon is track.polygon:
+            return None
+        return optical_finish(position, polygon)
+
+    def choose_optical_tour(self, track: Track, sites: list[Point], checked: list[Point]) -> OpticalTour | None:
+        from flatbread_q4_belief import BearingBelief
+
+        if len(sites) <= 1:
+            return None
+        position = self.robot.position()
+        strip = strip_optical_tour(position, track.polygon, track.axis, checked)
+        if strip is None and len(sites) > 9:
+            return None
+        belief = BearingBelief(track, position_grid=(9, 32))
+        x, y = belief.points.T
+        weights = belief.weights.copy()
+        for a, b in checked:
+            weights[np.hypot(x - a, y - b) <= IDENTIFY_RADIUS] = 0.
+        active = weights > 0
+        if not active.any():
+            return None
+        ordinary = nearest_optical_order(position, [point for point in sites if point not in checked])
+        path = [position, *ordinary]
+        budget = (sum(math.dist(a, b) for a, b in zip(path, path[1:])) / SPEED
+                  + 3. * len(ordinary) + IDENTIFY_RADIUS / SPEED + 2. + 1e-8)
+        baseline = float(weights[active] @ optical_sample_times(position, ordinary, x[active], y[active])
+                         / weights[active].sum())
+        posterior = [((float(a), float(b)), float(weight))
+                     for a, b, weight in zip(x[active], y[active], weights[active])]
+        catalogs = [tuple(sites)]
+        if strip is not None:
+            catalogs.extend((strip.sites, tuple(dict.fromkeys((*sites, *strip.sites)))))
+        improved = []
+        for catalog in dict.fromkeys(catalogs):
+            tour = shortest_optical_tour(position, track.polygon, catalog, checked, posterior=posterior,
+                                         budget_seconds=budget, visit_limit=len(ordinary) - 1)
+            if tour is not None and tour.expected_seconds is not None and tour.expected_seconds < baseline - .05:
+                improved.append(tour)
+        selected = min(improved, key=lambda tour: (tour.expected_seconds, tour.worst_seconds), default=None)
+        reference = selected.sites if selected is not None else tuple(ordinary)
+        complete_catalog = catalogs[-1]
+        proof = certified_contact_policy(position, track.polygon, complete_catalog, checked)
+        if proof is None or not proof.optimal_order_proved:
+            return selected
+        if proof.sites == reference:
+            return OpticalTour(proof.sites, proof.upper_seconds,
+                               selected.expected_seconds if selected is not None else baseline)
+        reference_time = certified_contact_policy(position, track.polygon, reference, checked, fixed_order=True)
+        if reference_time is None or proof.upper_seconds >= reference_time.lower_seconds:
+            return selected
+        if not contact_dominates(position, track.polygon, proof.sites, reference, checked):
+            return selected
+        expected = float(weights[active] @ optical_sample_times(position, list(proof.sites), x[active], y[active])
+                         / weights[active].sum())
+        reference_expected = selected.expected_seconds if selected is not None else baseline
+        if expected > reference_expected + 1e-8:
+            return selected
+        return OpticalTour(proof.sites, proof.upper_seconds, expected)
+
+    def collect_directional_local(self, channel: int, track: Track) -> bool:
+        """Use certified probes when a likely miss makes a speculative bearing costly."""
+        position = self.robot.position()
+        contact = self.guaranteed_contact(track, position)
+        if contact is not None:
+            return self.identify_and_eat(channel, contact.point)
+        center, radius = track.location()
+        if len(track.positive) < 2 or radius > THREE_LOCAL_READS_RADIUS:
+            return False
+        ordinary = self.local_station(track, center, radius)
+        if ordinary is None:
+            return False
+        budget = (math.dist(position, ordinary) / SPEED + 5. + (channel != self.robot.channel())
+                  + self.directional_miss_cost(track, ordinary))
+
+        for _ in range(3):
+            plan = smallest_bearing_disk(position, track.polygon, track.positive, track.axis, radius - .01,
+                                         budget, switch_needed=channel != self.robot.channel())
+            if plan is None:
+                return False
+            transect = optimize_bearing_transect(position, track.polygon, track.positive, track.axis, plan.radius_m,
+                                                switch_needed=channel != self.robot.channel())
+            if (transect is not None and transect.plan.worst_seconds - transect.lower_seconds <= .05
+                    and transect.plan.worst_seconds < plan.worst_seconds - .05
+                    and all(station not in track.positive for station in transect.plan.sites)):
+                plan = transect.plan
+            if any(station in track.positive for station in plan.sites):
+                return False
+            if len(plan.sites) == 2 and all(station not in track.negative for station in plan.sites):
+                plan = self.expected_probe_order(track, position, plan, budget, channel != self.robot.channel())
+
+            hits = len(track.positive)
+            for station in plan.sites:
+                if station in track.negative:
+                    continue
+                self.robot.move(station)
+                self.observe(channel)
+                if len(track.positive) > hits:
+                    break
+            else:
+                if plan.negative_cut is not None:
+                    normal, cutoff = plan.negative_cut
+                    reduced = clip(track.polygon, -normal[0], -normal[1], -cutoff - 1e-5)
+                    if reduced:
+                        track.polygon = reduced
+                        track._expected_position = None
+
+            position = self.robot.position()
+            contact = self.guaranteed_contact(track, position)
+            if contact is not None:
+                return self.identify_and_eat(channel, contact.point)
+            _, updated_radius = track.location()
+            if updated_radius >= radius - .01:
+                return False
+            radius = updated_radius
+            sites = track.identify_sites(position)
+            order = route_order(position, sites)
+            path = [position, *(sites[index] for index in order)]
+            budget = (sum(math.dist(a, b) for a, b in zip(path, path[1:])) / SPEED
+                      + 3. * len(sites) + IDENTIFY_RADIUS / SPEED - 3.)
+        return False
+
+    @staticmethod
+    def expected_probe_order(track: Track, position: Point, plan: BearingFinish, time_budget: float,
+                             switch_needed: bool) -> BearingFinish:
+        """Compare both orders using the extra trip only in worlds where the first misses."""
+        from flatbread_q4_belief import BearingBelief, BearingSite
+
+        belief = BearingBelief(track, position_grid=(9, 32))
+        if not belief.total:
+            return plan
+        first, second = (belief.site(point) for point in plan.sites)
+        next_stop = 5. + math.dist(first.point, second.point) / SPEED
+        reverse_worst = math.dist(position, second.point) / SPEED + 5. + switch_needed + next_stop
+        if reverse_worst > time_budget:
+            return plan
+        reversed_plan = replace(plan, sites=plan.sites[::-1], worst_seconds=reverse_worst)
+        if plan.radius_m < IDENTIFY_RADIUS:
+            from flatbread_q4_radio_policy import certified_radio_time
+
+            forward = certified_radio_time(position, track, plan, switch_needed=switch_needed)
+            reverse = certified_radio_time(position, track, reversed_plan, switch_needed=switch_needed)
+            if forward.upper_seconds < reverse.lower_seconds:
+                return plan
+            if reverse.upper_seconds < forward.lower_seconds:
+                return reversed_plan
+
+        def expectation(a: BearingSite, b: BearingSite) -> float:
+            reached = a.hearing_mass
+            missed = np.maximum(0., belief.weights - reached)
+            continuation = reached @ (a.distance / SPEED) + missed @ (next_stop + b.distance / SPEED)
+            return math.dist(position, a.point) / SPEED + float(continuation / belief.total)
+
+        if expectation(second, first) < expectation(first, second) - .05:
+            return reversed_plan
+        return plan
+
+    @staticmethod
+    def directional_miss_cost(track: Track, receiver: Point) -> float:
+        """Estimate extra optical work after a missed bearing from compatible worlds."""
+        from flatbread_q4_belief import BearingBelief
+
+        belief = BearingBelief(track, position_grid=(9, 32))
+        if not belief.total:
+            return 0.
+        x, y = belief.points.T
+        misses = np.maximum(0., belief.weights - belief.site(receiver).hearing_mass)
+        if not misses.any():
+            return 0.
+
+        sites = nearest_optical_order(receiver, track.identify_sites(receiver))
+        times = optical_sample_times(receiver, sites, x, y)
+        supported = (misses > 0) & np.isfinite(times)
+        direct = np.hypot(x[supported] - receiver[0], y[supported] - receiver[1]) / SPEED + 5.
+        return float(misses[supported] @ (times[supported] - direct) / belief.total)
 
     def contact_before_bearing(self, channel: int, track: Track, station: Point) -> list[Point] | None:
         return None
