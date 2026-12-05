@@ -316,27 +316,34 @@ class JointRoute:
                             set(self.optional), self.forecast.actual, 0, 0.)
         return best
 
+    def _nearest_route(self) -> list[Stop]:
+        """Feasible start for the search: always take the nearest legal stop."""
+        position, covered = self.position, self.forecast.actual
+        pending, awaiting = set(self.pickups), set(self.trials)
+        required, optional = set(self.required), set(self.optional)
+        route: list[Stop] = []
+        while pending or required:
+            choices = self._actions(position, pending, awaiting, required, optional, covered, 1.)
+            options = [stop for _, stop in choices
+                       if not (stop.pickup is not None and stop.pickup in awaiting)]
+            if not options:
+                break
+            remaining = self.forecast.remaining(covered)
+            stop = min(options, key=lambda stop: self._step_seconds(position, stop, remaining))
+            route.append(stop)
+            position = stop.point
+            if stop.sweep:
+                required.discard(position)
+                optional.discard(position)
+                covered = covered.combined(self.forecast.footprint(position))
+            awaiting.difference_update(trial.channel for trial in stop.trials)
+            if stop.pickup is not None:
+                pending.discard(stop.pickup)
+        return route
+
     def plan(self) -> list[Stop]:
-        fixed_tasks = len(self.pickups) + len(self.trials)
-        if not self.required and not self.optional and (fixed_tasks <= 10 or not self.trials):
-            self.proved = True
-            return self._fixed_route()
-        self.optional = ()
-        drafts = [self._draft(appetite) for appetite in (0.12, 0.50, 1., 1.55, 2.25)]
-        starts = sorted(self._actions(self.position, set(self.pickups), set(self.trials),
-                                      set(self.required), set(self.optional), self.forecast.actual, 1.),
-                        key=lambda option: -option[0])
-        seen = {draft[0] for draft in drafts if draft}
-        for _, first in starts[:40]:
-            if first not in seen:
-                drafts.append(self._draft(1.25, first))
-                seen.add(first)
-        best = min(drafts, key=self.score)
-        if self.pickups:
-            best = self._improve(best)
-        if len(self.required) + len(self.pickups) + len(self.trials) <= 7 and len(self.optional) <= 4:
-            best = self._verify_small_route(best)
         from flatbread_q4_branch import optimize
+        best = self._nearest_route()
         best, self.proved = optimize(self, best)
         if len(best) > 1:
             first, second = best[:2]
