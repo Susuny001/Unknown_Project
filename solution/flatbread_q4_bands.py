@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import product
 
 from flatbread_simulator import MIN_RECEPTION, Point
 
@@ -41,7 +42,7 @@ def _radius_square(width: Fraction, offset: Fraction, depth: Fraction) -> Fracti
 
 
 def bearing_bands(first: Point, axis: Point, polygon: list[Point],
-                  radius: Fraction = Fraction(160)) -> JointBearingRegion | None:
+                  radius: Fraction = Fraction(160), *, shared_stops: tuple[Point, ...] = ()) -> JointBearingRegion | None:
     """Return overlapping probe-pair options covering the first-bearing depth.
 
     For each position in a band's depth interval, either the left or the
@@ -76,6 +77,12 @@ def bearing_bands(first: Point, axis: Point, polygon: list[Point],
     reach_square = norm * Fraction(MIN_RECEPTION)**2
     radius_square = norm * radius**2
     bands = []
+
+    def probe_bound(gap: Fraction, vertical: Fraction) -> Fraction | None:
+        if (gap + width)**2 + vertical**2 > reach_square:
+            return None
+        bound = _radius_square(width, gap, vertical)
+        return None if bound is None or bound >= radius_square else bound / norm
 
     for offset in map(Fraction, (90, 155, 260, 420)):
         def admissible(height: int) -> bool:
@@ -113,14 +120,52 @@ def bearing_bands(first: Point, axis: Point, polygon: list[Point],
             bounds = []
             for signed_lateral, depth in side_frames:
                 gap = min(abs(signed_lateral - left), abs(signed_lateral - right))
-                vertical = end - depth
-                bound = _radius_square(width, gap, vertical)
-                if (bound is None or bound >= radius_square or
-                        (gap + width)**2 + vertical**2 > reach_square):
+                bound = probe_bound(gap, end - depth)
+                if bound is None:
                     break
-                bounds.append(bound / norm)
+                bounds.append(bound)
             if len(bounds) == 2:
                 bands.append(BearingBand(start, end, stations, max(bounds)))
+
+    left_stops, right_stops = [], []
+    for point in dict.fromkeys(shared_stops):
+        lateral, depth = frame(point)
+        if not 0 < depth < top:
+            continue
+        if lateral < left:
+            left_stops.append((point, left - lateral, depth))
+        elif lateral > right:
+            right_stops.append((point, lateral - right, depth))
+
+    for (a, gap_a, depth_a), (b, gap_b, depth_b) in product(left_stops, right_stops):
+        start = max(bottom, depth_a, depth_b)
+
+        def pair_bound(end: Fraction) -> Fraction | None:
+            first_bound = probe_bound(gap_a, end - depth_a)
+            if first_bound is None:
+                return None
+            second_bound = probe_bound(gap_b, end - depth_b)
+            return None if second_bound is None else max(first_bound, second_bound)
+
+        # At any target depth in this interval, extend each side's ray
+        # from the first receiver up to that depth. Their segment spans
+        # the entire cross section. If both stops were behind the beacon,
+        # both extended points would be behind it as well, since the
+        # first receiver heard it. That segment could not contain it.
+        end = top
+        bound = pair_bound(end)
+        if bound is None:
+            low, high = 0, int(top - start) + 1
+            while low + 1 < high:
+                middle = (low + high) // 2
+                if pair_bound(start + middle) is None:
+                    high = middle
+                else:
+                    low = middle
+            end = start + low
+            bound = pair_bound(end)
+        if bound is not None and end > start:
+            bands.append(BearingBand(start, end, (a, b), bound))
     return JointBearingRegion(bottom, top, tuple(bands)) if bands else None
 
 

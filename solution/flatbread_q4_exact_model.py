@@ -92,12 +92,14 @@ def build_exact_snapshot(position: Point, active_channel: int, tracks: dict[int,
     bearing_tasks = []
     required = completed = 0
     bit_indices = count()
+    shared = (position, *survey_options, *sorted(surveyed)) if require_survey else ()
     for channel, track in sorted(tracks.items()):
         requires = 0
         region = None
         if not _localized(track):
             first = track.first_station
-            region = None if first is None else bearing_bands(first, track.axis, track.polygon, HANDOFF_RADIUS)
+            region = None if first is None else bearing_bands(first, track.axis, track.polygon, HANDOFF_RADIUS,
+                                                             shared_stops=shared)
             if region is None:
                 raise ValueError(f"channel {channel} has no certified joint bearing region")
             rule_set = _append_bearings(region, channel, track.observed, bit_indices, actions, waypoints)

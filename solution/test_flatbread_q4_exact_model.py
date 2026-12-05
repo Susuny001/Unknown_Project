@@ -33,6 +33,22 @@ class ExactSnapshotTests(unittest.TestCase):
         self.assertTrue(all(index < pickup for index in bearings))
         self.assertEqual([step.point for step in route if step.kind == "sweep"], [anchors[0]])
 
+    def test_required_sweep_and_an_old_read_complete_a_bearing_pair(self):
+        origin, first = (0., 0.), (1450., -270.)
+        anchors = survey_anchors(4, 0.)
+        station, old_read = anchors[0], anchors[12]
+        swept = {origin, *anchors} - {station}
+        track = Track(polygon=[(1438., 265.), (1462., 265.), (1462., 600.), (1438., 600.)],
+                      first_station=first, axis=(0., 1.), positive=[first], negative=[old_read],
+                      observed={first, old_read})
+        snapshot = build_exact_snapshot(station, 1, {5: track}, (3, 7), swept, (station,), require_survey=True)
+        proof = snapshot.solve()
+        self.assertTrue(proof.field_covered and proof.route.optimal)
+        steps = [snapshot.waypoints[action.index] for action in proof.route.actions]
+        self.assertEqual([step.point for step in steps if step.kind == "bearing"], [station])
+        self.assertEqual([step.point for step in steps if step.kind == "sweep"], [station])
+        self.assertEqual(steps[-1].kind, "pickup")
+
     def test_proved_routes_execute_through_the_simulator(self):
         breads = tuple(Flatbread(channel, (channel / 5, 0.), 1000.) for channel in range(1, 17))
         simulation = Simulator(Scenario(4, 0, breads), log=True)
