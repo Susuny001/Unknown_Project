@@ -57,6 +57,36 @@ class JointDirectionalRouteTests(unittest.TestCase):
         self.assertLessEqual(planner.score(route), planner.score(witness) + 1e-8)
         self.assertEqual(route[0].trials, (first,))
 
+    def test_combined_stop_uses_current_known_channel_before_unknown_sweep(self):
+        breads = (Flatbread(12, (150., 0.), 1000.), Flatbread(15, (180., 5.), 1000.))
+        new = Simulator(Scenario(4, 64127, breads), log=True)
+        old = Simulator(Scenario(4, 64127, breads), log=True)
+        point = (10., 0.)
+        trials = tuple(Trial(ch, point, 1., 1., 1., 0., None) for ch in (12, 15))
+        start = []
+        searches = []
+        for sim in (old, new):
+            search = JointDirectionalSearch(sim.robot)
+            search.observe(15)
+            search.observe(12)
+            start.append(len(sim.result()['actions']))
+            searches.append(search)
+        published, revised = searches
+        published.scout(point)
+        for trial in trials:
+            published._perform_trial(trial)
+        revised._perform(Stop(point, sweep=True, trials=trials))
+        old_steps, new_steps = (sim.result()['actions'][index:] for sim, index in zip((old, new), start))
+        listen = lambda rows: [(a['channel'], a['result'], a['bearing_deg']) for a in rows if a['action'] == 'listen']
+        self.assertEqual(listen(new_steps)[0][0], 12)
+        self.assertEqual(sorted(listen(old_steps)), sorted(listen(new_steps)))
+        self.assertEqual(old.robot.channel(), new.robot.channel())
+        self.assertEqual(new.robot.channel(), 15)
+        self.assertEqual(old.robot.elapsed_seconds()-new.robot.elapsed_seconds(), 1.)
+        self.assertEqual(revised._station_switch_seconds_saved, 1.)
+        self.assertEqual({ch: t.polygon for ch,t in published.tracks.items()},
+                         {ch: t.polygon for ch,t in revised.tracks.items()})
+
     def test_certified_wide_bearing_cut_waits_for_both_misses(self):
         robot = Simulator(Scenario(4, 0, (Flatbread(1, (600., 0.), 1000., 180.),))).robot
         search = JointDirectionalSearch(robot)

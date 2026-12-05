@@ -28,6 +28,9 @@ class JointDirectionalSearch(Search):
         self.extra_sweeps = 0
         self.required_sweeps: set[Point] = set()
         self.route_proved = False
+        # Keep the existing elapsed-sensitive route scoring for this local
+        # change; only the simulator clock benefits from the saved switch.
+        self._station_switch_seconds_saved = 0.
 
     def scout(self, station: Point) -> None:
         self.robot.move(station)
@@ -250,7 +253,8 @@ class JointDirectionalSearch(Search):
         best = math.inf
         route = []
         self.route_proved = True
-        elapsed = self.robot.elapsed_seconds() if self.robot.elapsed_seconds is not None else 0.
+        elapsed = (self.robot.elapsed_seconds() + self._station_switch_seconds_saved
+                   if self.robot.elapsed_seconds is not None else 0.)
         for network in networks:
             choices = tuple(point for point in optional if point not in network)
             planner = JointRoute(position, pickups, trials, network, choices, self.forecast, unknown,
@@ -263,30 +267,50 @@ class JointDirectionalSearch(Search):
                 self.required_sweeps = set(network)
         return route
 
+    def _perform_trial(self, trial: Trial) -> None:
+        channel = trial.channel
+        track = self.tracks[channel]
+        radius = track.location()[1]
+        if trial.certificate is not None:
+            self.bearing_cuts[channel] = trial.certificate
+        self.observe(channel)
+        self._apply_negative_cut(channel, track)
+        updated = track.location()[1]
+        if updated > 0.92 * radius:
+            self.stalled_trials[channel] = self.stalled_trials.get(channel, 0) + 1
+        else:
+            self.stalled_trials.pop(channel, None)
+        if updated >= LOCALIZED_RADIUS and trial.alternate is not None:
+            self.pending_sides[channel] = trial.alternate
+        else:
+            self.pending_sides.pop(channel, None)
+
     def _perform(self, stop: Stop) -> None:
+        trials = stop.trials
         if stop.sweep:
             if stop.point not in self.required_sweeps:
                 self.extra_sweeps += 1
+            # Already on a known channel needed at this same stop. If an
+            # unknown sweep will really run and a different known channel
+            # must finish the stop, moving the current read to the front
+            # saves exactly its later switch. The sweep's ascending unknown
+            # order and the final active channel are unchanged. Each Trial
+            # only updates its own existing track.
+            current = self.robot.channel()
+            index = next((i for i, trial in enumerate(trials[:-1]) if trial.channel == current), None)
+            if (index is not None and trials[-1].channel != current
+                    and sum(trial.channel == current for trial in trials) == 1 and current not in self.unknown
+                    and self.unknown and len(self.eaten) + len(self.tracks) < MAX_FLATBREADS
+                    and all(trial.channel in self.tracks for trial in trials)):
+                self.robot.move(stop.point)
+                self._perform_trial(trials[index])
+                trials = trials[:index] + trials[index + 1:]
+                self._station_switch_seconds_saved += 1.
             self.scout(stop.point)
-        elif stop.trials:
+        elif trials:
             self.robot.move(stop.point)
-        for trial in stop.trials:
-            channel = trial.channel
-            track = self.tracks[channel]
-            radius = track.location()[1]
-            if trial.certificate is not None:
-                self.bearing_cuts[channel] = trial.certificate
-            self.observe(channel)
-            self._apply_negative_cut(channel, track)
-            updated = track.location()[1]
-            if updated > 0.92 * radius:
-                self.stalled_trials[channel] = self.stalled_trials.get(channel, 0) + 1
-            else:
-                self.stalled_trials.pop(channel, None)
-            if updated >= LOCALIZED_RADIUS and trial.alternate is not None:
-                self.pending_sides[channel] = trial.alternate
-            else:
-                self.pending_sides.pop(channel, None)
+        for trial in trials:
+            self._perform_trial(trial)
         if stop.pickup is not None:
             self.collect(stop.pickup)
             self.stalled_trials.pop(stop.pickup, None)
