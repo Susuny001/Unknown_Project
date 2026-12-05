@@ -77,7 +77,12 @@ def survey_anchors(question: int, angle: float) -> tuple[Point, ...]:
     """A complete cover, including directional half-planes in question 4."""
     if question == 3:
         return ring(7, MIN_RECEPTION, angle)
-    return ring(12, 1865, angle) + ring(12, 970, angle + math.pi / 12)
+    # Twelve boundary stations put the whole arena inside their convex hull
+    # (twelve is the smallest regular ring whose inradius reaches 1800 m) and
+    # one central station covers every interior point within the guaranteed
+    # 1000 m reception radius.  The old double ring of twenty-four stations
+    # swept the same disk twice.
+    return ((0., 0.),) + ring(12, 1865, angle)
 
 
 @dataclass
