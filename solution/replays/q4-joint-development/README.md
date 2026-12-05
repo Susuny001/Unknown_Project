@@ -178,3 +178,11 @@
 将两套坐标合在候选中，在同一观测下按其全部访问顺序重新搜索。已证可行的路线从头核对读频顺序和全场覆盖，作为上界保留。三份观测都在 22000 状态时留有证明差距；由于保留了已验证的上界，扩大候选后仍能返回原来最短的可行路线。完整诊断为 `combined-coverage-proofs.json`。这次对照给出了后续放开连续坐标可使用的上界。
 
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_compact_coverage.py --combine
+
+### 从前 672 个动作直接求最后一个补扫坐标
+
+固定 64120 的原观测与前面全部补扫。狗在 `(-971,-191)`，十枚已经取完，仍需确认未知频道。原路线斜向北走 677.20 米到 `(-867,478)`。在整个平面上重新搜索，取得 `(-1004,281)`。这一步几乎直向北走，约 472.58 米，仍通过全场覆盖证明。只改最后这一站，逐动作回放关机早 40.92 秒，最后一口用时相同。
+
+从该观测开始，做一轮补扫的最短用时已夹在 151.44 到 153.52 秒之间，端点向外取整。至少两轮的下界为 199.88 秒，因此也排除了靠分成若干近站取得更短用时的走法。一轮内还留约 2.07 秒的证明差距。试用较浅的漏测见证搜索时只达到 155.92 秒上界。实测回放和两次诊断留在 `64120-continuous-close.json` 与 `64120-continuous-coarse.json`。[逐动作回放与分数](64126-64127-replays.zip)
+
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_continuous_close.py
