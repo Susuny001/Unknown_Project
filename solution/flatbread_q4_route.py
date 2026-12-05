@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from itertools import combinations
 
-from flatbread_q3_global import StopSite, plan_fixed_sites
 from flatbread_q4_forecast import Footprint, SweepForecast, UnknownCount
 from flatbread_q4_local import BearingFinish
-from flatbread_route import route_order
-from flatbread_simulator import SPEED, TIME_LIMITS, Point
+from flatbread_simulator import SPEED, Point
 
 
 @dataclass(frozen=True)
@@ -48,17 +45,15 @@ class JointRoute:
         self.position = position
         self.pickups = pickups
         self.trials = trials
-        self.required = required
-        self.optional = optional
+        self.required = tuple(dict.fromkeys(required))
+        self.optional = tuple(point for point in dict.fromkeys(optional) if point not in self.required)
         self.forecast = forecast
         self.unknown = unknown
         self.unheard_channels = unheard_channels
         self.elapsed = elapsed
-        self.discoveries: dict[Point, Point] = {}
         self.proved = False
         available = dict.fromkeys((*required, *optional))
         self._sweep_bits = {point: 1 << index for index, point in enumerate(available)}
-        self._coverage = {0: (forecast.actual, forecast.remaining(forecast.actual))}
         by_point: dict[Point, list[Trial]] = {}
         for choices in trials.values():
             for choice in choices:
@@ -80,10 +75,6 @@ class JointRoute:
         if stop.pickup is not None:
             seconds += self.pickups[stop.pickup].seconds
         return seconds
-
-    def _step_fraction(self, remaining: float, pending: bool) -> float:
-        probability = 1. if pending else self.unknown.survival(remaining)
-        return 0.015 + 0.985 * probability
 
     def _actions(self, position: Point, pending: set[int], awaiting: set[int],
                  required: set[Point], optional: set[Point], covered: Footprint, appetite: float):
@@ -117,92 +108,9 @@ class JointRoute:
             pickup = self.pickups[channel]
             yield 1 / (math.dist(position, pickup.point) / SPEED + pickup.seconds + 15.), Stop(pickup.point, pickup=channel)
 
-    def _draft(self, appetite: float, first: Stop | None = None) -> list[Stop]:
-        position, covered = self.position, self.forecast.actual
-        pending, awaiting = set(self.pickups), set(self.trials)
-        required, optional = set(self.required), set(self.optional)
-        extra_sweeps = 0
-        route: list[Stop] = []
-        while pending or required:
-            if first is None and not pending and self.unknown.survival(self.forecast.remaining(covered)) < 0.025:
-                points = sorted(required)
-                route.extend(Stop(points[index], True) for index in route_order(position, points))
-                break
-            if first is not None:
-                stop, first = first, None
-            else:
-                choices = self._actions(position, pending, awaiting, required, optional, covered, appetite)
-                _, stop = max(choices, key=lambda choice: choice[0])
-            route.append(stop)
-            position = stop.point
-            if stop.sweep:
-                if position not in required:
-                    extra_sweeps += 1
-                required.discard(position)
-                optional.discard(position)
-                if extra_sweeps >= 2:
-                    optional.clear()
-                covered = covered.combined(self.forecast.footprint(position))
-            awaiting.difference_update(trial.channel for trial in stop.trials)
-            if stop.pickup is not None:
-                pending.remove(stop.pickup)
-        return route
-
     def score(self, route: list[Stop]) -> float:
-        seconds = 0.
-        position = self.position
-        pending = len(self.pickups)
-        surveyed = 0
-        covered, remaining = self._coverage[0]
-        detections = []
-        nominal = 0.
-        known_done_at = 0.
-        timeline: list[tuple[float, float]] = [(0., remaining)]
-        for index, stop in enumerate(route):
-            step = self._step_seconds(position, stop, remaining)
-            nominal += step
-            seconds += step * self._step_fraction(remaining, pending > 0)
-            if stop.sweep:
-                surveyed |= self._sweep_bits[stop.point]
-                if surveyed not in self._coverage:
-                    added = covered.combined(self.forecast.footprint(stop.point))
-                    self._coverage[surveyed] = added, self.forecast.remaining(added)
-                revised, after = self._coverage[surveyed]
-                discovered = self.unknown.expected_between(remaining, after)
-                covered, remaining = revised, after
-                if discovered > 0.005:
-                    detections.append((index, discovered))
-                timeline.append((nominal, remaining))
-            pending -= stop.pickup is not None
-            if stop.pickup is not None and not pending:
-                known_done_at = nominal
-            position = stop.point
-
-        for index, discovered in detections:
-            point = route[index].point
-            if point not in self.discoveries:
-                self.discoveries[point] = self.forecast.new_center(point)
-            center = self.discoveries[point]
-            extra_distance = math.dist(route[-1].point, center)
-            for before, after in zip(route[index:], route[index + 1:]):
-                extra_distance = min(extra_distance, math.dist(before.point, center) + math.dist(center, after.point)
-                                     - math.dist(before.point, after.point))
-            seconds += discovered * (18. + max(0., extra_distance) / SPEED)
-        if self.required:
-            # The prize depends on the whole round meeting its own limit.
-            # For each possible count, estimate all unheard beacons being
-            # found before the remaining allowance for their collection.
-            success = 0.
-            for count, weight in self.unknown.weights:
-                limit = (TIME_LIMITS[4] * (self.unknown.found + count) - self.elapsed
-                         - 45. * count)
-                if known_done_at >= limit:
-                    continue
-                residual = next(mass for time, mass in reversed(timeline) if time < limit)
-                cleared = max(0., 1 - residual / self.unknown.remaining)
-                success += weight * cleared**count
-            seconds += 260. * (1 - success)
-        return seconds
+        """Evaluate this finite route on the same objective as its solver."""
+        return self._nominal(route)
 
     def _nominal(self, route: list[Stop]) -> float:
         seconds = 0.
@@ -215,106 +123,6 @@ class JointRoute:
                 covered = covered.combined(self.forecast.footprint(stop.point))
             position = stop.point
         return seconds
-
-    def _legal(self, route: list[Stop]) -> bool:
-        awaiting = set(self.trials)
-        for stop in route:
-            awaiting.difference_update(trial.channel for trial in stop.trials)
-            if stop.pickup in awaiting:
-                return False
-        return True
-
-    def _improve(self, route: list[Stop]) -> list[Stop]:
-        """Move or reverse entire groups of stops using the same time cost."""
-        best = self.score(route)
-        # Changes late in the grid confirmation have little effect on the
-        # next movement. Search the mixed-task prefixes of the full route.
-        count = len(route)
-        for _ in range(2):
-            updated = route
-            for first in range(count - 1):
-                for last in range(first + 1, count):
-                    reversed_group = route[:first] + route[first:last + 1][::-1] + route[last + 1:]
-                    for candidate in (reversed_group, route[:first] + [route[last]] + route[first:last] + route[last + 1:],
-                                      route[:first] + route[first + 1:last + 1] + [route[first]] + route[last + 1:]):
-                        if self._legal(candidate):
-                            score = self.score(candidate)
-                            if score < best - 1e-7:
-                                best, updated = score, candidate
-            if updated is route:
-                break
-            route = updated
-        return route
-
-    def _fixed_route(self) -> list[Stop]:
-        tasks: list[list[StopSite]] = []
-        prerequisites: list[int] = []
-        options: list[list[Stop]] = []
-        for channel, pickup in self.pickups.items():
-            trial_mask = 0
-            if channel in self.trials:
-                trial_mask = 1 << len(tasks)
-                choices = self.trials[channel]
-                tasks.append([StopSite(trial.point, 6 + trial.followup_seconds) for trial in choices])
-                options.append([Stop(trial.point, trials=(trial,)) for trial in choices])
-                prerequisites.append(0)
-            tasks.append([StopSite(pickup.point, pickup.seconds)])
-            options.append([Stop(pickup.point, pickup=channel)])
-            prerequisites.append(trial_mask)
-        planned = plan_fixed_sites(self.position, tasks, prerequisites)
-        assert planned is not None
-        return [options[task][site] for task, site in planned[1]]
-
-    def _verify_small_route(self, incumbent: list[Stop]) -> list[Stop]:
-        """Prove the finite-route optimum when the search exhausts all prefixes."""
-        best, best_cost = incumbent, self.score(incumbent)
-        prefix: list[Stop] = []
-        expanded = 0
-
-        def visit(position: Point, pending: set[int], awaiting: set[int], required: set[Point],
-                  optional: set[Point], covered: Footprint, extra: int, lower: float) -> bool:
-            nonlocal best, best_cost, expanded
-            # Later movement, services and hypothetical pickups have
-            # nonnegative costs, so this partial sum is a lower bound.
-            if lower >= best_cost - 1e-9:
-                return True
-            if not pending and not required:
-                cost = self.score(prefix)
-                if cost < best_cost:
-                    best, best_cost = prefix.copy(), cost
-                return True
-            if expanded == 12000:
-                return False
-            expanded += 1
-            unseen = self.forecast.remaining(covered)
-            choices = sorted(self._actions(position, pending, awaiting, required, optional, covered, 1.),
-                             key=lambda option: -option[0])
-            stops = [stop for _, stop in choices]
-            for _, stop in choices:
-                # The fast drafter groups all available readings at a site.
-                # The certificate must also try leaving any of them for later.
-                for size in range(1, len(stop.trials)):
-                    stops.extend(Stop(stop.point, stop.sweep, subset, stop.pickup)
-                                 for subset in combinations(stop.trials, size))
-            for stop in stops:
-                point = stop.point
-                surveys = required - {point} if stop.sweep else required
-                visited = covered.combined(self.forecast.footprint(point)) if stop.sweep else covered
-                added = extra + (stop.sweep and point not in required)
-                available = (optional - {point} if stop.sweep else optional) if added < 2 else set()
-                waiting = awaiting.difference(trial.channel for trial in stop.trials)
-                left = pending - {stop.pickup}
-                prefix.append(stop)
-                step = self._step_seconds(position, stop, unseen) * self._step_fraction(unseen, bool(pending))
-                finished = visit(point, left, waiting, surveys, available, visited, added, lower + step)
-                prefix.pop()
-                if not finished:
-                    return False
-            return True
-
-        self.proved = visit(self.position, set(self.pickups), set(self.trials), set(self.required),
-                            set(self.optional), self.forecast.actual, 0, 0.)
-        return best
 
     def _nearest_route(self) -> list[Stop]:
         """Feasible start for the search: always take the nearest legal stop."""
@@ -329,7 +137,9 @@ class JointRoute:
             if not options:
                 break
             remaining = self.forecast.remaining(covered)
-            stop = min(options, key=lambda stop: self._step_seconds(position, stop, remaining))
+            stop = min(options, key=lambda stop: (self._step_seconds(position, stop, remaining)
+                                                   + 30. * (stop.pickup is None and not stop.trials),
+                                                   not stop.sweep))
             route.append(stop)
             position = stop.point
             if stop.sweep:
@@ -345,9 +155,16 @@ class JointRoute:
         from flatbread_q4_branch import optimize
         best = self._nearest_route()
         best, self.proved = optimize(self, best)
-        if len(best) > 1:
-            first, second = best[:2]
-            if (first.point == second.point and first.sweep != second.sweep
-                    and first.pickup is None and second.pickup is None):
-                return [Stop(first.point, True, first.trials + second.trials), *best[2:]]
-        return best
+        # In this model co-located scans and reads commute: the sweep changes
+        # only later sweep costs, not bearing cost or position. Canonicalize
+        # that tied prefix into the executor's sweep-then-read order.
+        if not best:
+            return best
+        first = best[0]
+        sweep, trials = first.sweep, first.trials
+        for index, second in enumerate(best[1:], 1):
+            if second.point != first.point or second.pickup is not None or first.pickup is not None:
+                return [Stop(first.point, sweep, trials, first.pickup), *best[index:]]
+            sweep |= second.sweep
+            trials += second.trials
+        return [Stop(first.point, sweep, trials, first.pickup)]

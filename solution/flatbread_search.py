@@ -77,7 +77,10 @@ def survey_anchors(question: int, angle: float) -> tuple[Point, ...]:
     """A complete cover, including directional half-planes in question 4."""
     if question == 3:
         return ring(7, MIN_RECEPTION, angle)
-    return ring(12, 1865, angle) + ring(4, 900, angle)
+    # The 12+4 draft leaves interior position/orientation gaps. These
+    # staggered dodecagons with the origin form triangles of diameter <1000 m
+    # whose outer polygon contains the arena disk, at every rotation.
+    return ring(12, 1865, angle) + ring(12, 970, angle + math.pi / 12)
 
 
 @dataclass

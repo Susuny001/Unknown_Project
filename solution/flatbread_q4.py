@@ -6,6 +6,8 @@ import math
 from collections.abc import Callable
 
 from flatbread_q4_belief import LOCALIZED_RADIUS, BearingBelief, BearingSite
+from flatbread_q4_collection import execute_one_contact_leg, one_contact_leg, pointwise_contact_dominance
+from flatbread_q4_coverage import certifies_arena, certifies_arena_exact
 from flatbread_q4_exact_model import build_exact_snapshot
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_local import BearingFinish, plan_bearing_finish
@@ -17,7 +19,8 @@ from question2_certify import clip
 
 
 class JointDirectionalSearch(Search):
-    def __init__(self, robot: Robot, *, trace: Callable[[dict], None] | None = None) -> None:
+    def __init__(self, robot: Robot, *, trace: Callable[[dict], None] | None = None,
+                 experimental_robust_contact: bool = False) -> None:
         super().__init__(robot, 4)
         self.cover: DirectionalCover
         self.forecast = SweepForecast()
@@ -28,6 +31,7 @@ class JointDirectionalSearch(Search):
         self.extra_sweeps = 0
         self.required_sweeps: set[Point] = set()
         self.route_proved = False
+        self.experimental_robust_contact = experimental_robust_contact
 
     def scout(self, station: Point) -> None:
         self.robot.move(station)
@@ -263,7 +267,7 @@ class JointDirectionalSearch(Search):
                 self.required_sweeps = set(network)
         return route
 
-    def _perform(self, stop: Stop) -> None:
+    def _perform(self, stop: Stop, onward: Point | None = None) -> None:
         if stop.sweep:
             if stop.point not in self.required_sweeps:
                 self.extra_sweeps += 1
@@ -288,10 +292,49 @@ class JointDirectionalSearch(Search):
             else:
                 self.pending_sides.pop(channel, None)
         if stop.pickup is not None:
-            self.collect(stop.pickup)
+            if onward is None or not self._collect_through(stop.pickup, onward):
+                self.collect(stop.pickup)
             self.stalled_trials.pop(stop.pickup, None)
             self.pending_sides.pop(stop.pickup, None)
             self.bearing_cuts.pop(stop.pickup, None)
+
+    def _collect_through(self, channel: int, onward: Point) -> bool:
+        """Use the successor only to choose the optical point, never as a forced move."""
+        track = self.tracks[channel]
+        start = self.robot.position()
+        reference = self.guaranteed_contact(track, start)
+        if reference is None:
+            return False  # Keep the existing multi-observation path.
+        leg = one_contact_leg(track, start, onward, tolerance_seconds=.02, node_limit=500)
+        if leg is None or leg.upper_seconds - leg.lower_seconds > .02:
+            return False
+        old_worst = 5. + (math.dist(start, reference.point) + max(
+            math.dist(reference.point, point) + math.dist(point, onward)
+            for point in leg.exit_polygon)) / SPEED
+        if leg.upper_seconds >= old_worst - .05:
+            return False
+        # A fixed-successor worst case can improve while the true target
+        # takes longer. Production accepts the new site only when it is
+        # faster throughout the enclosure without relying on that successor.
+        if (not self.experimental_robust_contact and not pointwise_contact_dominance(
+                start, leg.exit_polygon, leg.site, reference.point, minimum_gain_seconds=.05)):
+            return False
+        reading = execute_one_contact_leg(self.robot, channel, leg)
+        if reading.kind == "absent":
+            if self.trace is not None:
+                self.trace({"q4_collect_through": channel, "start": start, "site": leg.site,
+                            "unexpected_absent": True})
+            return False  # A surprising real observation takes the original fallback.
+        self.eaten.add(channel)
+        del self.tracks[channel]
+        self.opportunistic_scout(reading.position)
+        self.refine_at_contact(reading.position)
+        if self.trace is not None:
+            self.trace({"q4_collect_through": channel, "start": start, "site": leg.site,
+                        "original_site": reference.point, "actual_exit": reading.position,
+                        "candidate_continuation": onward, "old_worst_s": old_worst,
+                        "new_worst_upper_s": leg.upper_seconds, "new_worst_lower_s": leg.lower_seconds})
+        return True
 
     def _confirmation_route(self, anchors: tuple[Point, ...]) -> list[Stop] | None:
         snapshot = build_exact_snapshot(self.robot.position(), self.robot.channel(), {},
@@ -300,10 +343,10 @@ class JointDirectionalSearch(Search):
         if not proof.field_covered or not proof.route.optimal:
             return None
         stations = tuple(snapshot.waypoints[action.index].point for action in proof.route.actions)
-        stations = refine_confirmation_order(snapshot.start, stations, self.scouted)
-        plan = [Stop(point, sweep=True) for point in stations]
+        refined = refine_confirmation_order(snapshot.start, stations, self.scouted)
+        plan = [Stop(point, sweep=True) for point in refined]
         self.required_sweeps = {stop.point for stop in plan}
-        self.route_proved = True
+        self.route_proved = refined == stations
         return plan
 
     def run(self) -> None:
@@ -324,6 +367,8 @@ class JointDirectionalSearch(Search):
                 confirmation = self._confirmation_route(anchors)
             plan = self._plan(anchors, extras) if confirmation is None else confirmation
             if not plan:
+                if self.tracks or not (certifies_arena(self.scouted) or certifies_arena_exact(self.scouted)):
+                    raise RuntimeError("Q4 has unfinished targets or no full directional coverage certificate")
                 return
             if self.trace is not None:
                 self.trace({
@@ -332,6 +377,8 @@ class JointDirectionalSearch(Search):
                     "found": sorted(self.eaten | self.tracks.keys()),
                     "eaten": sorted(self.eaten),
                     "finite_route_optimum_proved": self.route_proved,
+                    "route_proof_scope": ("fixed confirmation candidates" if confirmation is not None
+                                          else "finite snapshot with estimated remaining services"),
                     "proved_full_confirmation": confirmation is not None,
                     "plan": [{"position": stop.point, "sweep": stop.sweep, "pickup": stop.pickup,
                               "bearings": [trial.channel for trial in stop.trials],
@@ -343,7 +390,7 @@ class JointDirectionalSearch(Search):
                                                 for trial in stop.trials]}
                              for stop in plan],
                 })
-            self._perform(plan[0])
+            self._perform(plan[0], plan[1].point if len(plan) > 1 else None)
             if confirmation is not None:
                 # While all reads stay negative the remaining suffix is
                 # still shortest through the same stationary candidates.
@@ -351,8 +398,4 @@ class JointDirectionalSearch(Search):
 
 
 def solve_q4(robot: Robot, *, trace: Callable[[dict], None] | None = None) -> None:
-    import os
-
-    from flatbread_q4_branch import start_budget
-    start_budget(float(os.environ.get("Q4_SOLVER_SECONDS", "900")))
     JointDirectionalSearch(robot, trace=trace).run()
