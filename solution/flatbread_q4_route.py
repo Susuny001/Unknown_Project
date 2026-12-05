@@ -376,6 +376,7 @@ class JointRoute:
         if not self.required and not self.optional and (fixed_tasks <= 10 or not self.trials):
             self.proved = True
             return self._fixed_route()
+        self.optional = ()
         drafts = [self._draft(appetite) for appetite in (0.12, 0.50, 1., 1.55, 2.25)]
         ring = self._insertion_route()
         if ring:
@@ -393,10 +394,8 @@ class JointRoute:
             best = self._improve(best)
         if len(self.required) + len(self.pickups) + len(self.trials) <= 7 and len(self.optional) <= 4:
             best = self._verify_small_route(best)
-        import os
-        if os.environ.get("Q4_GLOBAL_BNB") == "1":
-            from flatbread_q4_branch import optimize
-            best, self.proved = optimize(self, best)
+        from flatbread_q4_branch import optimize
+        best, self.proved = optimize(self, best)
         best = self._ring_order(best)
         if len(best) > 1:
             first, second = best[:2]
