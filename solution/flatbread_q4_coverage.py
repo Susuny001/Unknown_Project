@@ -190,27 +190,27 @@ def _integer_hull(points: tuple[tuple[int, int], ...]) -> tuple[tuple[int, int],
 
 
 def certifies_arena_exact(stations: Iterable[Point], *, max_depth: int = 13,
-                         moving: tuple[tuple[Point, Point], ...] = ()) -> bool:
-    """Check coverage for fixed receivers and every placement along the supplied segments.
+                         moving: tuple[tuple[Point, ...], ...] = ()) -> bool:
+    """Check coverage for fixed receivers and every placement in the supplied convex regions.
 
     For each square, eligible movable receivers stay in range throughout
-    their segment. In any direction, the smallest possible hull support
-    is attained by choosing the smaller-projection endpoint of each
-    eligible segment. Thus checking all such corner placements suffices.
+    their regions. In any direction, the smallest possible hull support
+    is attained by choosing the smallest-projection vertex of each
+    eligible region. Thus checking all such corner placements suffices.
     """
     coordinates = tuple(tuple(Fraction(value) for value in point) for point in set(stations))
-    segments = tuple(tuple(tuple(map(Fraction, point)) for point in segment) for segment in moving)
-    if len(coordinates) + len(segments) < 3:
+    regions = tuple(tuple(tuple(map(Fraction, point)) for point in region) for region in moving)
+    if any(not region for region in regions) or len(coordinates) + len(regions) < 3:
         return False
-    corners_of_segments = tuple(point for a, b in segments for point in (a, b))
-    scale = math.lcm(1 << max_depth, *(value.denominator for point in (*coordinates, *corners_of_segments)
+    movable_vertices = tuple(point for region in regions for point in region)
+    scale = math.lcm(1 << max_depth, *(value.denominator for point in (*coordinates, *movable_vertices)
                                       for value in point))
 
     def integer_point(point):
         return tuple(int(value * scale) for value in point)
 
     receivers = tuple(sorted(map(integer_point, coordinates)))
-    movable_receivers = tuple(tuple(map(integer_point, segment)) for segment in segments)
+    movable_receivers = tuple(tuple(map(integer_point, region)) for region in regions)
     arena = int(Fraction(ARENA_RADIUS) * scale)
     range_square = int(Fraction(MIN_RECEPTION)**2 * scale**2)
     corners = ((-1, -1), (-1, 1), (1, -1), (1, 1))
@@ -227,7 +227,7 @@ def certifies_arena_exact(stations: Iterable[Point], *, max_depth: int = 13,
                 return (abs(sx - x) + half)**2 + (abs(sy - y) + half)**2 <= range_square
 
             close = tuple(filter(in_range, receivers))
-            movable = tuple(segment for segment in movable_receivers if all(map(in_range, segment)))
+            movable = tuple(region for region in movable_receivers if all(map(in_range, region)))
             vertices = tuple((x + sx * half, y + sy * half) for sx, sy in corners)
             for placement in product(*movable):
                 key = tuple(sorted(set((*close, *placement)))) if placement else close
