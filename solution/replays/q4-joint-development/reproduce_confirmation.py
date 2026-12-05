@@ -14,9 +14,10 @@ from flatbread_search import Track, survey_anchors
 from flatbread_simulator import Reading, Simulator, generate
 
 
-def restore_observations(simulation, search, prefix):
+def restore_observations(simulation, search, prefix, *, include_historical_misses=True):
     robot = simulation.robot
     heard = defaultdict(set)
+    earlier_misses = defaultdict(set)
     first_readings = {}
     for action in prefix:
         kind, location = action["action"], tuple(action["position_m"])
@@ -24,7 +25,16 @@ def restore_observations(simulation, search, prefix):
         if kind == "move":
             robot.move(location)
         elif kind == "listen":
+            unknown = channel in search.unknown
             search.observe(channel)
+            if include_historical_misses and unknown:
+                if action["result"] == "absent":
+                    earlier_misses[channel].add(location)
+                else:
+                    track = search.tracks[channel]
+                    for missed in sorted(earlier_misses.pop(channel, ())):
+                        if missed not in track.observed:
+                            track.add(missed, Reading("absent"))
             heard[location].add(channel)
             if action["result"] != "absent" and location == (0., 0.) and channel not in first_readings:
                 track = Track()
