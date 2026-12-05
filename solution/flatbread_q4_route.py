@@ -217,7 +217,7 @@ class JointRoute:
         best = self.score(route)
         # Changes late in the grid confirmation have little effect on the
         # next movement. Search the mixed-task prefixes of the full route.
-        count = min(len(route), 13)
+        count = len(route)
         for _ in range(2):
             updated = route
             for first in range(count - 1):
@@ -314,7 +314,7 @@ class JointRoute:
                                       set(self.required), set(self.optional), self.forecast.actual, 1.),
                         key=lambda option: -option[0])
         seen = {draft[0] for draft in drafts if draft}
-        for _, first in starts[:8]:
+        for _, first in starts[:40]:
             if first not in seen:
                 drafts.append(self._draft(1.25, first))
                 seen.add(first)
@@ -323,6 +323,10 @@ class JointRoute:
             best = self._improve(best)
         if len(self.required) + len(self.pickups) + len(self.trials) <= 7 and len(self.optional) <= 4:
             best = self._verify_small_route(best)
+        import os
+        if os.environ.get("Q4_GLOBAL_BNB") == "1":
+            from flatbread_q4_branch import optimize
+            best, self.proved = optimize(self, incumbent=best)
         if len(best) > 1:
             first, second = best[:2]
             if (first.point == second.point and first.sweep != second.sweep
