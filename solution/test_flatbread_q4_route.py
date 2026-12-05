@@ -114,6 +114,26 @@ class JointDirectionalRouteTests(unittest.TestCase):
         self.assertEqual(tuple(actual_site), old_site)
         self.assertEqual(sim.robot.position(), target)
 
+    def test_pair_controller_waits_for_no_unconfirmed_breads_and_respects_real_exit(self):
+        # Invoke the experimental endgame using the actual Simulator,
+        # with two saved observation enclosures from a synthetic snapshot.
+        most_recently_observed = (6., .002)
+        sim = Simulator(Scenario(4, 557, (Flatbread(1, most_recently_observed, 1000.),
+                                         Flatbread(2, (-11., 0.), 1000.))), log=True)
+        trace = []
+        search = JointDirectionalSearch(sim.robot, trace=trace.append, experimental_two_pickups=True)
+        search.tracks[1] = Track(polygon=[(1., -.01), (19., -.01), (19., .01), (1., .01)])
+        search.tracks[2] = Track(polygon=[(-11., 0.)])
+        self.assertFalse(search._try_finish_two())
+        self.assertEqual(sim.result()['actions'], [])
+        search.eaten.update(range(3, 17))
+        self.assertTrue(search._try_finish_two())
+        hits = [a['channel'] for a in sim.result()['actions'] if a['action'] == 'eat']
+        self.assertEqual(hits, [2, 1])
+        self.assertEqual(trace[-1]['first_actual_exit'], (-11., 0.))
+        self.assertEqual(sim.robot.position(), most_recently_observed)
+        self.assertLessEqual(sim.robot.elapsed_seconds(), trace[-1]['pair_worst_upper_s'])
+
     def test_certified_wide_bearing_cut_waits_for_both_misses(self):
         robot = Simulator(Scenario(4, 0, (Flatbread(1, (600., 0.), 1000., 180.),))).robot
         search = JointDirectionalSearch(robot)
