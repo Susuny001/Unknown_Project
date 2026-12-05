@@ -7,7 +7,7 @@ const seek = $("seek");
 const online = window.replayOnline;
 let replayDownload;
 const controls = [seek, $("restart"), $("play"), $("finish")];
-const state = { game: null, steps: [], route: [], time: 0, end: 0, span: 2140, playing: false, frame: 0, busy: false,
+const state = { game: null, steps: [], route: [], time: 0, end: 0, lastBite: null, span: 2140, playing: false, frame: 0, busy: false,
   robotView: false, logRows: [], logShown: 0, logActive: -1 };
 const editorState = { maps: { 3: [], 4: [] }, question: 3, active: false, selected: null, drag: null,
   view: { width: 0, height: 0, scale: 1, ox: 0, oy: 0 } };
@@ -47,12 +47,14 @@ function loadGame(game, autoplay = false) {
   state.game = game;
   let position = [0, 0];
   let elapsed = 0;
+  state.lastBite = null;
   state.route = [position];
   state.steps = game.result.actions.map((action) => {
     const step = { ...action, begin: elapsed, from: position };
     elapsed = action.elapsed_s;
     position = action.position_m;
     if (action.action === "move") state.route.push(position);
+    if (action.action === "eat" && action.result === true) state.lastBite = elapsed;
     return step;
   });
   state.end = game.result.time_until_strategy_stops_s;
@@ -60,6 +62,7 @@ function loadGame(game, autoplay = false) {
   state.span = Math.max(2000, ...state.route.flat().map(Math.abs)) + 140;
   seek.max = Math.max(0.01, state.end);
   controls.forEach((control) => { control.disabled = false; });
+  $("finish").disabled = state.lastBite === null;
   const result = game.result;
   const verdict = $("verdict");
   const mean = meanAtStop(result);
@@ -722,7 +725,8 @@ function render() {
   $("stop-mean").textContent = showResult ? meanAtStop(result).toFixed(1) : "—";
   $("verdict").hidden = !showResult;
   const activity = playback.action ? describe(playback.action, state.robotView) : result ? "回放结束" : "";
-  const confirmation = result && !state.robotView && playback.action && state.time > result.collection_time_s && result.complete;
+  const confirmation = result?.complete && !state.robotView && playback.action
+    && state.lastBite !== null && state.time > state.lastBite;
   $("activity").textContent = confirmation ? `${activity} · 覆盖确认` : activity;
 }
 
@@ -860,7 +864,9 @@ $("create-game").addEventListener("submit", async (event) => {
 
 $("play").addEventListener("click", () => state.playing ? pause() : play());
 $("restart").addEventListener("click", () => jump(0));
-$("finish").addEventListener("click", () => jump(state.game.result.collection_time_s));
+$("finish").addEventListener("click", () => {
+  if (state.lastBite !== null) jump(state.lastBite);
+});
 seek.addEventListener("input", () => jump(Number(seek.value)));
 for (const id of ["show-targets", "show-cover", "show-route"]) $(id).addEventListener("change", render);
 $("action-log").addEventListener("toggle", revealCurrentLogRow);

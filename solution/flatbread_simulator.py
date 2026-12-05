@@ -185,11 +185,11 @@ class Simulator:
     def result(self) -> dict:
         total, eaten = len(self._breads), len(self._eaten)
         complete = eaten == total
-        last_bite = self._last_bite if complete else self._seconds
+        last_bite = self._last_bite
         # 单局平均用时以“策略主动结束测量”的时刻为准，而不是最后一口的时刻。
         # 最后一口之后的覆盖确认仍是完成本局所花的时间，必须计入。
         mean = self._seconds / total
-        mean_to_last_bite = last_bite / total
+        mean_to_last_bite = last_bite / total if last_bite is not None else None
         report = {
             "question": self._question, "eaten": eaten, "total": total,
             "fraction_eaten": eaten / total, "complete": complete,
