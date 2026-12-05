@@ -6,7 +6,9 @@ import math
 from collections.abc import Callable
 
 from flatbread_q4_belief import LOCALIZED_RADIUS, BearingBelief, BearingSite
-from flatbread_q4_collection import execute_one_contact_leg, one_contact_leg, pointwise_contact_dominance
+from flatbread_q4_collection import (
+    OneContactLeg, execute_one_contact_leg, one_contact_leg, pointwise_contact_dominance, two_guaranteed_pickups,
+)
 from flatbread_q4_coverage import certifies_arena, certifies_arena_exact
 from flatbread_q4_exact_model import build_exact_snapshot
 from flatbread_q4_forecast import SweepForecast, UnknownCount
@@ -20,7 +22,8 @@ from question2_certify import clip
 
 class JointDirectionalSearch(Search):
     def __init__(self, robot: Robot, *, trace: Callable[[dict], None] | None = None,
-                 experimental_robust_contact: bool = False) -> None:
+                 experimental_robust_contact: bool = False,
+                 experimental_two_pickups: bool = False) -> None:
         super().__init__(robot, 4)
         self.cover: DirectionalCover
         self.forecast = SweepForecast()
@@ -32,6 +35,7 @@ class JointDirectionalSearch(Search):
         self.required_sweeps: set[Point] = set()
         self.route_proved = False
         self.experimental_robust_contact = experimental_robust_contact
+        self.experimental_two_pickups = experimental_two_pickups
 
     def scout(self, station: Point) -> None:
         self.robot.move(station)
@@ -298,6 +302,46 @@ class JointDirectionalSearch(Search):
             self.pending_sides.pop(stop.pickup, None)
             self.bearing_cuts.pop(stop.pickup, None)
 
+    def _execute_certified_contact(self, channel: int, leg: OneContactLeg) -> Point | None:
+        reading = execute_one_contact_leg(self.robot, channel, leg)
+        if reading.kind == "absent":
+            return None
+        self.eaten.add(channel)
+        del self.tracks[channel]
+        self.stalled_trials.pop(channel, None)
+        self.pending_sides.pop(channel, None)
+        self.bearing_cuts.pop(channel, None)
+        self.opportunistic_scout(reading.position)
+        self.refine_at_contact(reading.position)
+        return reading.position
+
+    def _try_finish_two(self) -> bool:
+        """Experimental: no outstanding coverage, and a provable robust pair order."""
+        if len(self.tracks) != 2 or len(self.eaten) + 2 != MAX_FLATBREADS:
+            return False
+        a, b = sorted(self.tracks)
+        start = self.robot.position()
+        decision = two_guaranteed_pickups(self.tracks[a], self.tracks[b], start, node_limit=500)
+        if decision is None or decision.proved_first is None:
+            return False
+        first, second, order = ((a, b, decision.a_then_b) if decision.proved_first == "a"
+                                else (b, a, decision.b_then_a))
+        actual = self._execute_certified_contact(first, order.first)
+        if actual is None:
+            return False
+        tail = order.continuation(actual)
+        if tail is None:
+            return False
+        finish = self._execute_certified_contact(second, tail)
+        if finish is None:
+            return False
+        if self.trace is not None:
+            self.trace({"q4_two_pickups": [first, second], "first_actual_exit": actual,
+                        "second_site": tail.site, "second_actual_exit": finish,
+                        "pair_worst_lower_s": order.lower_seconds, "pair_worst_upper_s": order.upper_seconds,
+                        "route_proof_scope": "two tracked targets, one optical identification each, robust"})
+        return True
+
     def _collect_through(self, channel: int, onward: Point) -> bool:
         """Use the successor only to choose the optical point, never as a forced move."""
         track = self.tracks[channel]
@@ -319,19 +363,15 @@ class JointDirectionalSearch(Search):
         if (not self.experimental_robust_contact and not pointwise_contact_dominance(
                 start, leg.exit_polygon, leg.site, reference.point, minimum_gain_seconds=.05)):
             return False
-        reading = execute_one_contact_leg(self.robot, channel, leg)
-        if reading.kind == "absent":
+        actual = self._execute_certified_contact(channel, leg)
+        if actual is None:
             if self.trace is not None:
                 self.trace({"q4_collect_through": channel, "start": start, "site": leg.site,
                             "unexpected_absent": True})
             return False  # A surprising real observation takes the original fallback.
-        self.eaten.add(channel)
-        del self.tracks[channel]
-        self.opportunistic_scout(reading.position)
-        self.refine_at_contact(reading.position)
         if self.trace is not None:
             self.trace({"q4_collect_through": channel, "start": start, "site": leg.site,
-                        "original_site": reference.point, "actual_exit": reading.position,
+                        "original_site": reference.point, "actual_exit": actual,
                         "candidate_continuation": onward, "old_worst_s": old_worst,
                         "new_worst_upper_s": leg.upper_seconds, "new_worst_lower_s": leg.lower_seconds})
         return True
@@ -361,6 +401,8 @@ class JointDirectionalSearch(Search):
         extras = ring(12, 1200., rotation) + ring(16, 1730., rotation + math.pi / 16)
         confirmation = None
         while len(self.eaten) < MAX_FLATBREADS:
+            if self.experimental_two_pickups and self._try_finish_two():
+                return
             if self.tracks:
                 confirmation = None
             elif confirmation is None:
