@@ -174,3 +174,7 @@
 64126 固定第 383 动作，此时最后一个未知目标尚未听到。新方案会先访问 `(-282,-949)` 和 `(394,-908)`，原内圈路线访问的是 `(-26,-970)` 和 `(462,-853)`，随后两者都向南部外圈走。先前空扫的站位对原内圈更有利，新路线要多扫一站、多走约 414 米，名义用时反而多 123.80 秒。这个分岔只复算了出发时的完整假设路线。两套布点作为候选留下，开发入口沿用原布点。[三份最短路线及 64120 实际补扫动作](64126-64127-replays.zip)
 
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_compact_coverage.py
+
+将两套坐标合在候选中，在同一观测下按其全部访问顺序重新搜索。已证可行的路线从头核对读频顺序和全场覆盖，作为上界保留。三份观测都在 22000 状态时留有证明差距；由于保留了已验证的上界，扩大候选后仍能返回原来最短的可行路线。完整诊断为 `combined-coverage-proofs.json`。这次对照给出了后续放开连续坐标可使用的上界。
+
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_compact_coverage.py --combine

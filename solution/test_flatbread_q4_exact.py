@@ -22,6 +22,23 @@ class ExactRouteTests(unittest.TestCase):
         used = tuple(actions[step.index].point for step in report.route.actions)
         self.assertTrue(certifies_arena_exact(used))
 
+    def test_a_verified_cover_survives_a_limited_search_over_more_candidates(self):
+        origin = (0., 0.)
+        points = (origin, *survey_anchors(4, 0.))
+        original = tuple(Action(point, 0, channels=(2, 3)) for point in points)
+        cover = frozenset(range(len(original)))
+        established = plan_exact_coverage_route(origin, original, 0, cover).route
+        self.assertTrue(established.optimal)
+        extra = (Action((1880., 0.), 0, channels=(2, 3)),)
+        available = (*original, *extra)
+        expanded_cover = frozenset(range(len(available)))
+        limited = plan_exact_coverage_route(origin, available, 0, expanded_cover, state_limit=1, witness_limit=1,
+                                            incumbent=established.actions)
+        self.assertTrue(limited.field_covered)
+        self.assertFalse(limited.route.optimal)
+        self.assertLessEqual(limited.route.time.compare(established.time), 0)
+        self.assertLessEqual(limited.route.lower_units, limited.route.time.bounds()[1])
+
     def test_compare_equal_radicals_and_distinguish_close_times(self):
         self.assertEqual(ExactTime(0, (Fraction(18),)).compare(ExactTime(0, (Fraction(2), Fraction(8)))), 0)
         slower = ExactTime(0, (Fraction(25, 9) + Fraction(1, 10**100),))
