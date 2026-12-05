@@ -90,11 +90,17 @@ def scenario_from_dict(data: dict) -> Scenario:
 def play_scenario(scenario: Scenario, *, custom: bool = False) -> dict:
     simulation = Simulator(scenario, log=True)
     started = perf_counter()
-    solve(simulation.robot, scenario.question)
+    if scenario.question == 4:
+        # 第四问走最新的联合定向策略（等价 CLI 的 --q4-joint --clock stop），
+        # 网页与 bench 用同一条代码路径，避免线上还停在基线 solve。
+        from flatbread_q4 import solve_q4
+
+        solve_q4(simulation.robot)
+    else:
+        solve(simulation.robot, scenario.question)
     elapsed = perf_counter() - started
     result = simulation.result()
-    result.update(seed=scenario.seed, program_wall_time_s=elapsed,
-                  threshold_seconds=TIME_LIMITS[scenario.question])
+    result.update(seed=scenario.seed, program_wall_time_s=elapsed)
     game = {
         "id": uuid4().hex,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),

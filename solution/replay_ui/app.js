@@ -7,7 +7,7 @@ const seek = $("seek");
 const online = window.replayOnline;
 let replayDownload;
 const controls = [seek, $("restart"), $("play"), $("finish")];
-const state = { game: null, steps: [], route: [], time: 0, end: 0, span: 2140, playing: false, frame: 0, busy: false,
+const state = { game: null, steps: [], route: [], time: 0, end: 0, lastBite: null, span: 2140, playing: false, frame: 0, busy: false,
   robotView: false, logRows: [], logShown: 0, logActive: -1 };
 const editorState = { maps: { 3: [], 4: [] }, question: 3, active: false, selected: null, drag: null,
   view: { width: 0, height: 0, scale: 1, ox: 0, oy: 0 } };
@@ -23,6 +23,10 @@ function formatTime(seconds) {
   const pad = (value) => String(value).padStart(2, "0");
   const h = Math.floor(whole / 3600);
   return `${h ? `${pad(h)}:` : ""}${pad(Math.floor(whole / 60) % 60)}:${pad(whole % 60)}`;
+}
+
+function meanAtStop(result) {
+  return result.time_until_strategy_stops_s / result.total;
 }
 
 async function request(path, body) {
@@ -43,12 +47,14 @@ function loadGame(game, autoplay = false) {
   state.game = game;
   let position = [0, 0];
   let elapsed = 0;
+  state.lastBite = null;
   state.route = [position];
   state.steps = game.result.actions.map((action) => {
     const step = { ...action, begin: elapsed, from: position };
     elapsed = action.elapsed_s;
     position = action.position_m;
     if (action.action === "move") state.route.push(position);
+    if (action.action === "eat" && action.result === true) state.lastBite = elapsed;
     return step;
   });
   state.end = game.result.time_until_strategy_stops_s;
@@ -56,10 +62,17 @@ function loadGame(game, autoplay = false) {
   state.span = Math.max(2000, ...state.route.flat().map(Math.abs)) + 140;
   seek.max = Math.max(0.01, state.end);
   controls.forEach((control) => { control.disabled = false; });
+  $("finish").disabled = state.lastBite === null;
+  const result = game.result;
   const verdict = $("verdict");
-  verdict.classList.toggle("pass", game.result.passes);
-  verdict.textContent = game.result.passes ? `本局达标 ≤${game.result.threshold_seconds}s` : `本局超线 ${game.result.threshold_seconds}s`;
-  if (!game.result.complete) verdict.textContent = "本局有漏吃";
+  const mean = meanAtStop(result);
+  const comparison = result.threshold_inclusive === false ? "<" : "≤";
+  const previousClock = Math.abs(result.seconds_per_flatbread - mean) > 1e-8;
+  const withinLimit = comparison === "<" ? mean < result.threshold_seconds : mean <= result.threshold_seconds;
+  const passes = previousClock ? result.complete && withinLimit : result.passes;
+  verdict.classList.toggle("pass", passes);
+  verdict.textContent = result.complete ? `本局${passes ? "达标" : "未达标"} · ${comparison}${result.threshold_seconds}s` : "本局有漏吃";
+  if (previousClock) verdict.textContent += ` · 原计时${result.passes ? "达标" : "未达标"}`;
   const download = $("download");
   if (online) {
     if (replayDownload) URL.revokeObjectURL(replayDownload);
@@ -708,11 +721,12 @@ function render() {
   const result = state.game?.result;
   const showResult = result && (!state.robotView || state.time >= state.end);
   $("eaten").textContent = !result ? "—" : showResult ? `${playback.eaten.size}/${result.total}` : String(playback.eaten.size);
-  $("duration").textContent = showResult ? formatTime(result.collection_time_s) : "—";
-  $("mean").textContent = showResult ? result.seconds_per_flatbread.toFixed(1) : "—";
+  $("stop-duration").textContent = showResult ? formatTime(result.time_until_strategy_stops_s) : "—";
+  $("stop-mean").textContent = showResult ? meanAtStop(result).toFixed(1) : "—";
   $("verdict").hidden = !showResult;
   const activity = playback.action ? describe(playback.action, state.robotView) : result ? "回放结束" : "";
-  const confirmation = result && !state.robotView && playback.action && state.time > result.collection_time_s && result.complete;
+  const confirmation = result?.complete && !state.robotView && playback.action
+    && state.lastBite !== null && state.time > state.lastBite;
   $("activity").textContent = confirmation ? `${activity} · 覆盖确认` : activity;
 }
 
@@ -765,7 +779,7 @@ async function refreshHistory() {
     button.setAttribute("aria-current", String(item.id === state.game?.id));
     const title = document.createElement("span"); title.className = "history-top";
     const name = document.createElement("span"); name.textContent = `第 ${item.question} 问 · ${item.eaten}/${item.total}`;
-    const mean = document.createElement("span"); mean.textContent = `${item.seconds_per_flatbread.toFixed(1)} 秒/个`;
+    const mean = document.createElement("span"); mean.textContent = `${meanAtStop(item).toFixed(1)} 秒/个`;
     title.append(name, mean);
     const detail = document.createElement("span"); detail.className = "history-meta";
     detail.textContent = `${new Date(item.created_at).toLocaleString("zh-CN", { hour12: false })} · 种子 ${item.seed}`;
@@ -850,7 +864,9 @@ $("create-game").addEventListener("submit", async (event) => {
 
 $("play").addEventListener("click", () => state.playing ? pause() : play());
 $("restart").addEventListener("click", () => jump(0));
-$("finish").addEventListener("click", () => jump(state.game.result.collection_time_s));
+$("finish").addEventListener("click", () => {
+  if (state.lastBite !== null) jump(state.lastBite);
+});
 seek.addEventListener("input", () => jump(Number(seek.value)));
 for (const id of ["show-targets", "show-cover", "show-route"]) $(id).addEventListener("change", render);
 $("action-log").addEventListener("toggle", revealCurrentLogRow);

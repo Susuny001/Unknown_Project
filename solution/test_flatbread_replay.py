@@ -1,3 +1,4 @@
+import json
 import unittest
 from dataclasses import asdict
 from pathlib import Path
@@ -9,6 +10,23 @@ from flatbread_simulator import Flatbread, Scenario, Simulator
 
 
 class ReplayTests(unittest.TestCase):
+    def test_old_history_uses_stop_mean_without_rewriting_the_saved_game(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            game_id = "a" * 32
+            path = directory / f"{game_id}.json"
+            saved = {"id": game_id, "created_at": "2026-06-01T00:00:00+00:00", "result": {
+                "question": 4, "seed": 7, "eaten": 10, "total": 10, "collection_time_s": 2000.,
+                "time_until_strategy_stops_s": 3500., "seconds_per_flatbread": 200.,
+                "passes": True, "threshold_seconds": 250, "threshold_inclusive": False,
+            }}
+            raw = json.dumps(saved)
+            path.write_text(raw, encoding="utf-8")
+            store = ReplayStore(directory)
+            self.assertEqual(store.history()[0]["seconds_per_flatbread"], 350.)
+            self.assertEqual(store.load(game_id), saved)
+            self.assertEqual(path.read_text(encoding="utf-8"), raw)
+
     def test_a_generated_game_is_available_on_reopening(self):
         with TemporaryDirectory() as folder:
             directory = Path(folder)
@@ -46,6 +64,22 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(confirmation[-1]["rechecked_channels_at_same_position"], [3])
         self.assertEqual(report["longest_moves_through_last_bite"][0]["distance_m"], 3.0)
         self.assertEqual(report["longest_moves"][0]["distance_m"], 897.0)
+
+    def test_audit_reads_the_last_bite_from_a_historical_interruption(self):
+        scenario = Scenario(4, 0, (Flatbread(1, (0., 0.), 1000.), Flatbread(2, (100., 0.), 1000.)))
+        simulation = Simulator(scenario, log=True)
+        simulation.robot.listen(1)
+        no_bites = audit({"scenario": asdict(scenario), "result": simulation.result()})
+        self.assertFalse(no_bites["survey_stops"][0]["after_last_bite"])
+        self.assertEqual(no_bites["longest_moves_through_last_bite"], [])
+        simulation.robot.identify(1)
+        simulation.robot.eat(1)
+        simulation.robot.move((200., 0.))
+        legacy = simulation.result()
+        legacy["collection_time_s"] = legacy["time_until_strategy_stops_s"]
+        report = audit({"scenario": asdict(scenario), "result": legacy})
+        self.assertEqual(report["action_seconds_after_last_bite"], {"move": 40.})
+        self.assertEqual(report["longest_moves_through_last_bite"], [])
 
 
 if __name__ == "__main__":

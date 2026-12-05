@@ -16,8 +16,13 @@ MILLIMETRES_PER_METRE = 1000
 
 def distance_floor_mm(a: Point, b: Point) -> int:
     """Round down the distance between the exact binary input coordinates."""
+    return distance_floor_units(a, b, MILLIMETRES_PER_METRE)
+
+
+def distance_floor_units(a: Point, b: Point, units_per_metre: int) -> int:
+    """Round down the exact binary-coordinate distance at a chosen scale."""
     squared = sum((Fraction(x) - Fraction(y)) ** 2 for x, y in zip(a, b))
-    return isqrt(squared.numerator * MILLIMETRES_PER_METRE**2 // squared.denominator)
+    return isqrt(squared.numerator * units_per_metre**2 // squared.denominator)
 
 
 def route_order(start: Point, points: list[Point]) -> list[int]:

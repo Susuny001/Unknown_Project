@@ -20,7 +20,7 @@ STRONG_RADIUS = 5.0
 SPEED = 5.0
 CHANNELS = tuple(range(1, 21))
 MAX_FLATBREADS = 16
-TIME_LIMITS = {3: 200.0, 4: 300.0}
+TIME_LIMITS = {3: 150.0, 4: 250.0}
 
 
 @dataclass(frozen=True)
@@ -185,15 +185,23 @@ class Simulator:
     def result(self) -> dict:
         total, eaten = len(self._breads), len(self._eaten)
         complete = eaten == total
-        elapsed = self._last_bite if complete else self._seconds
-        mean = elapsed / total
+        last_bite = self._last_bite
+        # 单局平均用时以“策略主动结束测量”的时刻为准，而不是最后一口的时刻。
+        # 最后一口之后的覆盖确认仍是完成本局所花的时间，必须计入。
+        mean = self._seconds / total
+        mean_to_last_bite = last_bite / total if last_bite is not None else None
         report = {
             "question": self._question, "eaten": eaten, "total": total,
             "fraction_eaten": eaten / total, "complete": complete,
-            "collection_time_s": elapsed, "time_until_strategy_stops_s": self._seconds,
-            "seconds_per_flatbread": mean, "practice_seconds_per_eaten": elapsed / eaten if eaten else None,
+            "collection_time_s": last_bite, "time_until_strategy_stops_s": self._seconds,
+            "seconds_per_flatbread": mean,
+            "seconds_per_flatbread_to_last_bite": mean_to_last_bite,
+            "seconds_per_flatbread_until_stop": mean,
+            "practice_seconds_per_eaten": self._seconds / eaten if eaten else None,
             "action_seconds": self._time_at_last_bite if complete else self._times.copy(),
-            "passes": complete and mean <= TIME_LIMITS[self._question],
+            "threshold_seconds": TIME_LIMITS[self._question],
+            "threshold_inclusive": False,
+            "passes": complete and mean < TIME_LIMITS[self._question],
             "uneaten_channels": sorted(self._breads.keys() - self._eaten),
         }
         if self._actions is not None:
