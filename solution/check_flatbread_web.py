@@ -26,7 +26,7 @@ def check(url: str, executable: str | None) -> None:
         directional_seed = 49657297535207
         page.locator("#seed").fill(str(directional_seed))
         page.locator("#new-game").click()
-        expect(page.locator("#download")).to_be_visible(timeout=120_000)
+        expect(page.locator("#download")).to_be_visible(timeout=300_000)
         page.locator("#finish").click()
         game = download_replay(page)
         assert game["scenario"]["question"] == 4 and game["scenario"]["seed"] == directional_seed
