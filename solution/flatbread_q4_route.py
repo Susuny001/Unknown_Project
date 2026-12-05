@@ -388,13 +388,15 @@ class JointRoute:
             if first not in seen:
                 drafts.append(self._draft(1.25, first))
                 seen.add(first)
-        best = min(drafts, key=self._nominal)
+        best = min(drafts, key=self.score)
         if self.pickups:
             best = self._improve(best)
         if len(self.required) + len(self.pickups) + len(self.trials) <= 7 and len(self.optional) <= 4:
             best = self._verify_small_route(best)
-        from flatbread_q4_branch import optimize
-        best, self.proved = optimize(self, best)
+        import os
+        if os.environ.get("Q4_GLOBAL_BNB") == "1":
+            from flatbread_q4_branch import optimize
+            best, self.proved = optimize(self, best)
         best = self._ring_order(best)
         if len(best) > 1:
             first, second = best[:2]
