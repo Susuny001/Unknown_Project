@@ -65,6 +65,22 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(report["longest_moves_through_last_bite"][0]["distance_m"], 3.0)
         self.assertEqual(report["longest_moves"][0]["distance_m"], 897.0)
 
+    def test_audit_reads_the_last_bite_from_a_historical_interruption(self):
+        scenario = Scenario(4, 0, (Flatbread(1, (0., 0.), 1000.), Flatbread(2, (100., 0.), 1000.)))
+        simulation = Simulator(scenario, log=True)
+        simulation.robot.listen(1)
+        no_bites = audit({"scenario": asdict(scenario), "result": simulation.result()})
+        self.assertFalse(no_bites["survey_stops"][0]["after_last_bite"])
+        self.assertEqual(no_bites["longest_moves_through_last_bite"], [])
+        simulation.robot.identify(1)
+        simulation.robot.eat(1)
+        simulation.robot.move((200., 0.))
+        legacy = simulation.result()
+        legacy["collection_time_s"] = legacy["time_until_strategy_stops_s"]
+        report = audit({"scenario": asdict(scenario), "result": legacy})
+        self.assertEqual(report["action_seconds_after_last_bite"], {"move": 40.})
+        self.assertEqual(report["longest_moves_through_last_bite"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -66,10 +66,12 @@ def evaluate(question: int, seed: int, rounds: int, log_dir: Path | None = None,
         wall_seconds = perf_counter() - start
         result = simulation.result()
         finish = result["collection_time_s"] if clock == "last-bite" else result["time_until_strategy_stops_s"]
-        mean = finish / result["total"]
+        mean = finish / result["total"] if finish is not None else None
         result.update(seconds_per_flatbread=mean, acceptance_clock=clock,
-                      passes=unfinished is None and result["complete"] and mean < TIME_LIMITS[question])
+                      passes=unfinished is None and result["complete"] and mean is not None
+                      and mean < TIME_LIMITS[question])
         if unfinished is not None:
+            unfinished["interrupted_at_s"] = result["time_until_strategy_stops_s"]
             result["unfinished_route_proof"] = unfinished
         result.update(seed=case_seed, program_wall_time_s=wall_seconds)
         if log_dir is not None:

@@ -5,6 +5,22 @@ from flatbread_simulator import ARENA_RADIUS, SPEED, TIME_LIMITS, Flatbread, Sce
 
 
 class SimulatorTests(unittest.TestCase):
+    def test_interrupted_game_keeps_the_last_successful_bite_separate(self):
+        scenario = Scenario(4, 0, (Flatbread(1, (0., 0.), 1000.), Flatbread(2, (100., 0.), 1000.)))
+        simulation = Simulator(scenario)
+        robot = simulation.robot
+        robot.listen(1)
+        self.assertIsNone(simulation.result()["collection_time_s"])
+        self.assertIsNone(simulation.result()["seconds_per_flatbread_to_last_bite"])
+        robot.identify(1)
+        self.assertTrue(robot.eat(1))
+        robot.move((200., 0.))
+        report = simulation.result()
+        self.assertEqual(report["collection_time_s"], 10.)
+        self.assertEqual(report["seconds_per_flatbread_to_last_bite"], 5.)
+        self.assertEqual(report["time_until_strategy_stops_s"], 50.)
+        self.assertFalse(report["passes"])
+
     def test_acceptance_requires_full_collection_strictly_below_the_limit(self):
         self.assertEqual(TIME_LIMITS, {3: 150, 4: 250})
         for question, limit in TIME_LIMITS.items():
