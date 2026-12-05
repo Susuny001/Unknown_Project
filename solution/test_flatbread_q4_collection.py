@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from flatbread_q4_collection import (
     certified_bearing_leg, confirmed_all_absent_region, execute_one_contact_leg, one_contact_leg,
-    pointwise_contact_dominance,
+    pointwise_contact_dominance, two_guaranteed_pickups,
 )
 from flatbread_q4_local import optical_finish
 from flatbread_search import Track
@@ -74,6 +74,58 @@ class OneContactLegTests(unittest.TestCase):
         certified = one_contact_leg(old, (0., 0.), (0., 3.))
         self.assertIsNotNone(certified)
         self.assertLess(max(p[1] for p in certified.exit_polygon), 15.01)
+
+
+class TwoPickupTests(unittest.TestCase):
+    def setUp(self):
+        self.a = Track(polygon=[(1., -.01), (19., -.01), (19., .01), (1., .01)])
+        self.b = Track(polygon=[(-11., 0.)])
+
+    def test_worst_case_ranks_the_farther_center_first(self):
+        orders = two_guaranteed_pickups(self.a, self.b, (0., 0.))
+        self.assertIsNotNone(orders)
+        self.assertEqual(orders.proved_first, 'b')
+        self.assertLess(orders.b_then_a.upper_seconds, orders.a_then_b.lower_seconds)
+
+    def test_executes_both_orders_against_real_vertices_and_interiors_within_upper_bound(self):
+        result = two_guaranteed_pickups(self.a, self.b, (0., 0.))
+        for x in (*self.a.polygon, (10., 0.), (6., .002)):
+            for decision, first, second in ((result.a_then_b, 1, 2), (result.b_then_a, 2, 1)):
+                sim = Simulator(Scenario(4, 24477, (Flatbread(1, x, 1000.), Flatbread(2, (-11., 0.), 1100.))))
+                hit = execute_one_contact_leg(sim.robot, first, decision.first)
+                self.assertEqual(hit.kind, 'picked_up')
+                self.assertIsNone(decision.continuation((200., 200.)))
+                tail = decision.continuation(hit.position)
+                self.assertIsNotNone(tail)
+                self.assertEqual(execute_one_contact_leg(sim.robot, second, tail).kind, 'picked_up')
+                self.assertTrue(sim.result()['complete'])
+                self.assertLessEqual(sim.robot.elapsed_seconds(), decision.upper_seconds)
+
+    def test_interpolated_second_site_depends_on_the_real_first_exit(self):
+        a = Track(polygon=[(-15., -8.), (15., -8.), (15., 8.), (-15., 8.)])
+        b = Track(polygon=[(-6., -11.), (16., -11.), (16., 11.), (-6., 11.)])
+        start = (-25., -4.)
+        decision = two_guaranteed_pickups(a, b, start).a_then_b
+        self.assertGreater(len(set(decision.second_sites_at_first_vertices)), 1)
+        left, right = (-5., 0.), (5., 1.)
+        self.assertNotEqual(decision.continuation(left).site, decision.continuation(right).site)
+        for x in (left, right):
+            for y in (*b.polygon[:2], (9., 4.)):
+                sim = Simulator(Scenario(4, 24477, (Flatbread(1, x, 1000.), Flatbread(2, y, 1000.))))
+                sim.robot.move(start)
+                begin = sim.robot.elapsed_seconds()
+                hit = execute_one_contact_leg(sim.robot, 1, decision.first)
+                tail = decision.continuation(hit.position)
+                self.assertEqual(execute_one_contact_leg(sim.robot, 2, tail).kind, 'picked_up')
+                self.assertLessEqual(sim.robot.elapsed_seconds() - begin, decision.upper_seconds)
+
+    def test_intersecting_time_intervals_are_not_a_proved_order(self):
+        left = Track(polygon=[(-10., 0.)])
+        right = Track(polygon=[(10., 0.)])
+        self.assertIsNone(two_guaranteed_pickups(left, right, (0., 0.)).proved_first)
+
+    def test_no_certain_two_pickup_strategy_if_one_cannot_have_a_sure_identification(self):
+        self.assertIsNone(two_guaranteed_pickups(Track(polygon=[(-22., 0.), (22., 0.)]), self.b, (0., 0.)))
 
 
 class ContactDominanceTests(unittest.TestCase):
