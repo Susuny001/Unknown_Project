@@ -155,3 +155,12 @@
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --choose-sweeps
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --detection-bounds
     PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_north_reorder.py --south-first-proof
+
+### 让已到过的补扫站参与二测
+
+构造回归固定东缘 `(1865,0)` 为补扫必经站，另有内圈的旧负读数。二者纵深不同，仍能形成有覆盖和半径保证的互补对。原最短名义路线先扫东缘，再到 `(1552,265)` 和 `(1348,265)` 各测一次 5 号，最后沿西侧绕回假定取食点。复用后，直接在东缘给 5 号测向，再扫未知频道并直走假定取食点。仍完成全部覆盖和二测，名义用时从 190.05 秒降到 142.88 秒。这个构造验证复用机制。
+
+另固定 64126 第 481 动作及 64127 第 335 动作。两局都只剩一个待定位的已发现频道，仍须确认未知频道。原版和复用版各展开至 6000 状态，四次均有全场覆盖的可行上界，尚未证明最优。64126 的上界少 80.65 秒，示例路线仍选了原先的测向点，只改变了访问顺序。64127 的上界与动作一致。这两份观测没有作为整局节时或验收证据。[两份逐动作诊断](64126-64127-replays.zip)
+
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_shared_bearings.py 64126
+    PYTHONPATH=solution python3 solution/replays/q4-joint-development/reproduce_shared_bearings.py 64127

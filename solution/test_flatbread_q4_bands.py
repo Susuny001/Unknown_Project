@@ -38,3 +38,24 @@ class JointBearingBandTests(unittest.TestCase):
                 if forward(first):
                     self.assertTrue(any(forward(point) and math.dist(point, target) <= 1000.
                                         for point in band.stops))
+
+    def test_shared_sweeps_can_cover_a_band_at_different_depths(self):
+        first = (0., 0.)
+        near, far = (470., 260.), (490., -310.)
+        polygon = [(500., -12.), (850., -12.), (850., 12.), (500., 12.)]
+        region = bearing_bands(first, (1., 0.), polygon, shared_stops=(near, far))
+        band = next(band for band in region.bands if band.stops == (near, far))
+        self.assertEqual((band.low, band.high), (500, 850))
+        self.assertLess(band.max_radius_squared, 160**2)
+
+        for x, y in polygon:
+            for angle in range(0, 360):
+                direction = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+
+                def forward(point):
+                    dx, dy = point[0] - x, point[1] - y
+                    return dx * direction[0] + dy * direction[1] >= -1e-9
+
+                if forward(first):
+                    self.assertTrue(any(forward(point) and math.dist(point, (x, y)) <= 1000.
+                                        for point in band.stops))
