@@ -77,7 +77,7 @@ def survey_anchors(question: int, angle: float) -> tuple[Point, ...]:
     """A complete cover, including directional half-planes in question 4."""
     if question == 3:
         return ring(7, MIN_RECEPTION, angle)
-    return ring(12, 1865, angle) + ring(12, 970, angle + math.pi / 12)
+    return ring(12, 1865, angle) + ring(6, 970, angle)
 
 
 @dataclass
