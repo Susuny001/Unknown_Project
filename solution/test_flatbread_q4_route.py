@@ -1,12 +1,16 @@
+import math
 import unittest
 
 from flatbread_q4 import JointDirectionalSearch
 from flatbread_q4_belief import BearingBelief
+from flatbread_q4_branch import optimize
+from flatbread_q4_coverage import CoverageWitness, certifies_arena_exact
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_local import plan_bearing_finish
 from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
-from flatbread_search import Track
+from flatbread_search import Track, ring, survey_anchors
 from flatbread_simulator import Flatbread, Scenario, Simulator
+from test_flatbread_q4_collection import ONWARD, POLYGON, START
 
 
 class JointDirectionalRouteTests(unittest.TestCase):
@@ -56,6 +60,59 @@ class JointDirectionalRouteTests(unittest.TestCase):
         self.assertTrue(planner.proved)
         self.assertLessEqual(planner.score(route), planner.score(witness) + 1e-8)
         self.assertEqual(route[0].trials, (first,))
+
+    def test_a_far_first_candidate_cannot_prune_a_near_second_candidate(self):
+        start, near, far, end = (0., 0.), (50., 0.), (1000., 0.), (100., 0.)
+        long_leg = Trial(1, far, 1., 1., 1., 0., None)
+        short_leg = Trial(1, near, 1., 1., 1., 0., None)
+        planner = JointRoute(start, {1: Pickup(end, 5.)}, {1: (long_leg, short_leg)},
+                             (), (), SweepForecast(), UnknownCount(16, 0.), 0)
+        incumbent = [Stop(far, trials=(long_leg,)), Stop(end, pickup=1)]
+        route, proved = optimize(planner, incumbent)
+        self.assertTrue(proved)
+        self.assertEqual(route[0].trials, (short_leg,))
+        self.assertAlmostEqual(planner.score(route), 31.)
+        self.assertEqual(optimize(planner, incumbent, state_limit=0), (incumbent, False))
+
+    def test_cover_restored_and_old_four_inner_stops_have_an_exact_witness(self):
+        point = (-1250., -1250.)
+        witness = CoverageWitness(point, (1., 1.))
+        invalid = (0., 0.), *ring(12, 1865), *ring(4, 900)
+        self.assertLess(math.hypot(*point), 1800.)
+        self.assertFalse(any(witness.receives_at(site) for site in invalid))
+        for theta in (0., .53, math.pi / 4):
+            certified = ((0., 0.), *survey_anchors(4, theta))
+            self.assertTrue(any(witness.receives_at(site) for site in certified))
+            self.assertTrue(certifies_arena_exact(certified))
+
+    def test_pickup_route_uses_successor_to_choose_optical_point_but_replans_at_actual_exit(self):
+        target = (-3., 0.)
+        sim = Simulator(Scenario(4, 556, (Flatbread(9, target, 1000.),)), log=True)
+        output = []
+        search = JointDirectionalSearch(sim.robot, trace=output.append, experimental_robust_contact=True)
+        sim.robot.move(START)
+        search.tracks[9] = Track(polygon=list(POLYGON))
+        old_site = search.guaranteed_contact(search.tracks[9], START).point
+        search._perform(Stop(old_site, pickup=9), ONWARD)
+        acts = sim.result()['actions']
+        self.assertEqual([a['action'] for a in acts], ['move', 'move', 'identify', 'move', 'eat'])
+        self.assertNotEqual(tuple(acts[2]['position_m']), old_site)
+        self.assertEqual(sim.robot.position(), target)
+        self.assertNotIn(9, search.tracks)
+        self.assertEqual(search.eaten, {9})
+        self.assertLess(output[0]['new_worst_upper_s'], output[0]['old_worst_s'] - .8)
+
+    def test_default_pickup_rejects_robust_only_improvement(self):
+        target = POLYGON[0]  # The robust site costs this actual outlet extra time.
+        sim = Simulator(Scenario(4, 557, (Flatbread(9, target, 1000.),)), log=True)
+        search = JointDirectionalSearch(sim.robot)
+        sim.robot.move(START)
+        search.tracks[9] = Track(polygon=list(POLYGON))
+        old_site = search.guaranteed_contact(search.tracks[9], START).point
+        search._perform(Stop(old_site, pickup=9), ONWARD)
+        actual_site = next(a['position_m'] for a in sim.result()['actions'] if a['action'] == 'identify')
+        self.assertEqual(tuple(actual_site), old_site)
+        self.assertEqual(sim.robot.position(), target)
 
     def test_certified_wide_bearing_cut_waits_for_both_misses(self):
         robot = Simulator(Scenario(4, 0, (Flatbread(1, (600., 0.), 1000., 180.),))).robot

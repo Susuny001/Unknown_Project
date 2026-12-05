@@ -1,154 +1,143 @@
-"""Global branch-and-bound for the Q4 route: minimise the real stop clock.
+"""Bounded exact ordering of the supplied finite Q4 surrogate, not an online proof.
 
-The objective is the seconds the simulator will charge - travel at SPEED plus
-sweep, bearing and pickup service - with no discount, no discovery bonus and no
-risk surcharge.  Every mandatory stop (coverage sweep, second bearing, pickup)
-is a branch, so the plan is the minimum over all orders rather than the best of
-a few greedy drafts.  The bound is the minimum spanning tree over the stops
-that are still outstanding, which is admissible because any open path through
-them is a spanning tree.
+The inputs freeze a coverage network, bearing options and estimated collection
+stops and service times. The search minimizes the same nominal seconds used
+to compare networks. Real observations (and the actual pickup exit) may
+invalidate that prediction; the caller replans from the observed state.
 """
 
 from __future__ import annotations
 
-import math
-import os
-import time
+from functools import lru_cache
+from math import dist, inf
 
-SWEEP_FLOOR = 5.
-LEFT = [900.]
-PER_CALL = 45.
+from flatbread_q4_route import Stop
+from flatbread_simulator import SPEED
 
 
-def start_budget(seconds: float) -> None:
-    LEFT[0] = seconds
-
-
-def _mst(points) -> float:
-    points = list(points)
-    if len(points) < 2:
-        return 0.
-    inside = [points[0]]
-    outside = points[1:]
+def _mst_seconds(points) -> float:
+    """A route through unavoidable fixed points contains a spanning tree."""
+    inside, *rest = dict.fromkeys(points)
+    cheapest = {point: dist(inside, point) for point in rest}
     total = 0.
-    while outside:
-        distance, chosen = min((min(math.dist(candidate, point) for point in inside), candidate)
-                               for candidate in outside)
-        total += distance
-        inside.append(chosen)
-        outside.remove(chosen)
-    return total
+    while cheapest:
+        point = min(cheapest, key=cheapest.__getitem__)
+        total += cheapest.pop(point)
+        for target in cheapest:
+            cheapest[target] = min(cheapest[target], dist(point, target))
+    return total / SPEED
 
 
-class _Clock:
-    def __init__(self, route, budget: float) -> None:
-        self.route = route
-        self.deadline = time.time() + budget
-        self.out_of_time = False
-        self.nodes = 0
-        self.best: list = []
-        self.best_cost = math.inf
+def optimize(route, incumbent: list[Stop], *, state_limit: int = 1100):
+    """Return (best known order, optimum to 1e-7 s in the finite surrogate)."""
+    if state_limit < 0:
+        raise ValueError("state_limit cannot be negative")
+    trial_bit = {channel: 1 << i for i, channel in enumerate(route.trials)}
+    pickup_bit = {channel: 1 << i for i, channel in enumerate(route.pickups)}
+    all_trials = sum(trial_bit.values())
+    all_pickups = sum(pickup_bit.values())
+    required = tuple(route.required)
+    required_bits = route._sweep_bits
+    required_mask = sum(required_bits[point] for point in required)
+    optional = tuple(route.optional)
+    trial_floors = {
+        channel: 6. + min(t.followup_seconds for t in choices)
+        for channel, choices in route.trials.items()
+    }
 
-
-def optimize(route, incumbent: list, seconds_per_game: float | None = None):
-    """Return (best_route, proved) with the objective equal to stop seconds."""
-    from flatbread_simulator import SPEED
-
-    trials = list(route.trials)
-    trial_bit = {channel: 1 << index for index, channel in enumerate(trials)}
-    pickups = sorted(route.pickups)
-    pickup_bit = {channel: 1 << index for index, channel in enumerate(pickups)}
-    all_trials = (1 << len(trials)) - 1
-    all_pickups = (1 << len(pickups)) - 1
-    sweep_bit = route._sweep_bits
-    required = set(route.required)
-
-    budget = seconds_per_game if seconds_per_game is not None else min(LEFT[0], PER_CALL)
-    clock = _Clock(route, budget)
-    clock.best = list(incumbent)
-    clock.best_cost = route._nominal(incumbent)
-
-    remaining_cache: dict[int, float] = {0: route._coverage[0][1]}
-
-    def remaining_of(mask: int) -> float:
-        if mask not in remaining_cache:
-            covered = route.forecast.actual
-            for point, bit in sweep_bit.items():
-                if mask & bit:
-                    covered = covered.combined(route.forecast.footprint(point))
-            remaining_cache[mask] = route.forecast.remaining(covered)
-        return remaining_cache[mask]
-
-    def service_floor(position, swept, awaiting, pending) -> float:
-        total = 0.
-        points = [position]
-        for point in required:
-            if not swept & sweep_bit[point]:
-                total += SWEEP_FLOOR
-                points.append(point)
-        for channel in trials:
-            if awaiting & trial_bit[channel]:
-                total += 6. + min(choice.followup_seconds for choice in route.trials[channel])
-                points.append(route.trials[channel][0].point)
-        for channel in pickups:
-            if pending & pickup_bit[channel]:
-                total += route.pickups[channel].seconds
-                points.append(route.pickups[channel].point)
-        return total + _mst(points)
-
+    best = list(incumbent)
+    best_cost = route._nominal(best)
+    prefix: list[Stop] = []
     seen: dict[tuple, float] = {}
-    prefix: list = []
-    proved = True
+    expanded = 0
 
-    def visit(position, swept, awaiting, pending, cost) -> None:
-        nonlocal proved
-        clock.nodes += 1
-        if time.time() > clock.deadline:
-            clock.out_of_time = True
-            proved = False
-            return
+    @lru_cache(maxsize=None)
+    def footprint(mask):
+        if not mask:
+            return route.forecast.actual
+        bit = mask & -mask
+        return footprint(mask ^ bit).combined(route.forecast.footprint(sweep_point[bit]))
+
+    @lru_cache(maxsize=None)
+    def remaining_of(mask):
+        return route.forecast.remaining(footprint(mask))
+
+    sweep_point = {bit: point for point, bit in required_bits.items()}
+
+    @lru_cache(maxsize=None)
+    def service_floor(position, unswept, awaiting, pending):
+        fixed = [position]
+        service = 5. * unswept.bit_count()
+        max_bearing_detour = 0.
+        for point in required:
+            if unswept & required_bits[point]:
+                fixed.append(point)
+        for channel, pickup in route.pickups.items():
+            if pending & pickup_bit[channel]:
+                service += pickup.seconds
+                fixed.append(pickup.point)
+            if awaiting & trial_bit.get(channel, 0):
+                service += trial_floors[channel]
+                # Min over all sites for the same channel. A feasible suffix
+                # must reach one of those sites and then the planned pickup.
+                # Max combines overlapping requirements without double-counting.
+                travel = min(dist(position, t.point) + dist(t.point, pickup.point)
+                             for t in route.trials[channel]) / SPEED
+                max_bearing_detour = max(max_bearing_detour, travel)
+        return service + max(_mst_seconds(fixed), max_bearing_detour)
+
+    def actions(swept, awaiting, pending):
+        # Each same-site subset can be expressed as zero-distance atomic
+        # actions. This avoids 2**n branching at a shared site while retaining
+        # all subsets and all legal action orders in the nominal model.
+        for point in (*required, *optional):
+            if not swept & required_bits[point]:
+                yield Stop(point, sweep=True), awaiting
+        for point, trials in route.by_point.items():
+            for trial in trials:
+                bit = trial_bit[trial.channel]
+                if awaiting & bit:
+                    yield Stop(point, trials=(trial,)), awaiting & ~bit
+        for channel, pickup in route.pickups.items():
+            if pending & pickup_bit[channel] and not awaiting & trial_bit.get(channel, 0):
+                yield Stop(pickup.point, pickup=channel), awaiting
+
+    def visit(position, swept, awaiting, pending, cost):
+        nonlocal best, best_cost, expanded
+        unswept = required_mask & ~swept
+        if not pending and not unswept:
+            if cost < best_cost - 1e-7:
+                best, best_cost = prefix.copy(), cost
+            return True
+        if cost + service_floor(position, unswept, awaiting, pending) >= best_cost - 1e-7:
+            return True
         state = (position, swept, awaiting, pending)
-        if seen.get(state, math.inf) <= cost - 1e-9:
-            return
+        if seen.get(state, inf) <= cost:
+            return True
+        if expanded >= state_limit:
+            return False
+        expanded += 1
         seen[state] = cost
-        outstanding = any(not swept & sweep_bit[point] for point in required)
-        if not pending and not outstanding:
-            if cost < clock.best_cost - 1e-7:
-                clock.best_cost, clock.best = cost, list(prefix)
-            return
-        if cost + service_floor(position, swept, awaiting, pending) >= clock.best_cost - 1e-7:
-            return
-        awaiting_set = {channel for channel in trials if awaiting & trial_bit[channel]}
-        pending_set = {channel for channel in pickups if pending & pickup_bit[channel]}
-        choices = route._actions(position, pending_set, awaiting_set,
-                                 {point for point in required if not swept & sweep_bit[point]},
-                                 set(route.optional), route.forecast.actual, 1.0)
-        options, local = [], set()
-        for _, stop in choices:
-            key = (stop.point, stop.sweep, stop.pickup, tuple(trial.channel for trial in stop.trials))
-            if key in local:
-                continue
-            if stop.pickup is not None and stop.pickup in awaiting_set:
-                continue
-            local.add(key)
-            options.append(stop)
         remaining = remaining_of(swept)
-        options.sort(key=lambda stop: route._step_seconds(position, stop, remaining))
-        for stop in options:
-            new_awaiting = awaiting
-            new_pending = pending
-            if stop.pickup is not None:
-                new_pending &= ~pickup_bit[stop.pickup]
-            if stop.trials:
-                for trial in stop.trials:
-                    new_awaiting &= ~trial_bit[trial.channel]
-            new_swept = swept | sweep_bit[stop.point] if stop.sweep else swept
+        choices = []
+        for stop, left in actions(swept, awaiting, pending):
+            next_swept = swept | required_bits[stop.point] if stop.sweep else swept
+            # A redundant optional sweep adds cost, never reduces any later
+            # nominal service, and can be removed at the same place.
+            if (stop.sweep and not (required_mask & required_bits[stop.point])
+                    and footprint(swept) == footprint(next_swept)):
+                continue
+            new_pending = pending & ~pickup_bit.get(stop.pickup, 0)
+            step = route._step_seconds(position, stop, remaining)
+            predicted = step + service_floor(stop.point, required_mask & ~next_swept, left, new_pending)
+            choices.append((predicted, not stop.sweep, -len(stop.trials), stop, left, new_pending, next_swept, step))
+        for _, _, _, stop, left, new_pending, next_swept, step in sorted(choices, key=lambda v: v[:3]):
             prefix.append(stop)
-            visit(stop.point, new_swept, new_awaiting, new_pending,
-                  cost + route._step_seconds(position, stop, remaining))
+            finished = visit(stop.point, next_swept, left, new_pending, cost + step)
             prefix.pop()
+            if not finished:
+                return False
+        return True
 
-    visit(route.position, 0, all_trials, all_pickups, 0.)
-    if seconds_per_game is None:
-        LEFT[0] = max(0., LEFT[0] - (time.time() - (clock.deadline - budget)))
-    return clock.best, proved and not clock.out_of_time
+    proved = visit(route.position, 0, all_trials, all_pickups, 0.)
+    return best, proved
