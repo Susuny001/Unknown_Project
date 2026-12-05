@@ -28,6 +28,10 @@ class JointDirectionalSearch(Search):
         self.extra_sweeps = 0
         self.required_sweeps: set[Point] = set()
         self.route_proved = False
+        self._optical_misses: dict[int, set[Point]] = {}
+        # Preserve the existing elapsed-sensitive route decisions across this
+        # local optimization. The actual game clock does not charge the credit.
+        self._remembered_optical_seconds = 0.
 
     def scout(self, station: Point) -> None:
         self.robot.move(station)
@@ -250,7 +254,8 @@ class JointDirectionalSearch(Search):
         best = math.inf
         route = []
         self.route_proved = True
-        elapsed = self.robot.elapsed_seconds() if self.robot.elapsed_seconds is not None else 0.
+        elapsed = (self.robot.elapsed_seconds() + self._remembered_optical_seconds
+                   if self.robot.elapsed_seconds is not None else 0.)
         for network in networks:
             choices = tuple(point for point in optional if point not in network)
             planner = JointRoute(position, pickups, trials, network, choices, self.forecast, unknown,
@@ -262,6 +267,37 @@ class JointDirectionalSearch(Search):
                 best, route = score, candidate
                 self.required_sweeps = set(network)
         return route
+
+    def identify_and_eat(self, channel: int, site: Point) -> bool:
+        """Reuse an actual prior optical miss where it already rules out a hit."""
+        key = tuple(site)
+        checked = self._optical_misses.setdefault(channel, set())
+        # An observed miss at q also applies to a later optical site p
+        # when every possible target is at least as close to q as to p.
+        # The squared-distance difference is affine, so it suffices to
+        # enclose the full track polygon with the safe side of a bisector.
+        track = self.tracks.get(channel)
+        def dominated(point: Point) -> bool:
+            if track is None or not track.polygon:
+                return False
+            dx, dy = key[0] - point[0], key[1] - point[1]
+            x, y = (key[0] + point[0]) / 2, (key[1] + point[1]) / 2
+            return all(dx * (px - x) + dy * (py - y) < -1e-6 for px, py in track.polygon)
+
+        if key in checked or any(dominated(point) for point in checked):
+            # Keep the original route position and active radio channel. The
+            # simulator's optical outcome is noiseless, channel-specific, and
+            # stationary until eaten. A cached miss cannot reveal a target.
+            self.robot.move(site)
+            self._remembered_optical_seconds += 3.
+            if self.trace is not None:
+                self.trace({"q4_cached_optical_miss": channel, "position": key, "saved_seconds": 3.})
+            return False
+        if super().identify_and_eat(channel, site):
+            self._optical_misses.pop(channel, None)
+            return True
+        checked.add(tuple(self.robot.position()))
+        return False
 
     def _perform(self, stop: Stop) -> None:
         if stop.sweep:

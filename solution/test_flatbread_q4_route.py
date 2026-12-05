@@ -57,6 +57,34 @@ class JointDirectionalRouteTests(unittest.TestCase):
         self.assertLessEqual(planner.score(route), planner.score(witness) + 1e-8)
         self.assertEqual(route[0].trials, (first,))
 
+    def test_revisiting_same_missed_optical_point_reuses_the_real_miss(self):
+        sim = Simulator(Scenario(4, 64127, (Flatbread(3, (25., 0.), 1000.),)), log=True)
+        trace = []
+        search = JointDirectionalSearch(sim.robot, trace=trace.append)
+        search.tracks[3] = Track()
+        self.assertFalse(search.identify_and_eat(3, (0., 0.)))
+        sim.robot.move((0., 10.))
+        self.assertFalse(search.identify_and_eat(3, (0., 0.)))
+        self.assertEqual(sim.robot.position(), (0., 0.))
+        self.assertEqual(sim.robot.channel(), 1)
+        self.assertEqual(sim.robot.elapsed_seconds(), 7.)
+        self.assertEqual(trace[0]["saved_seconds"], 3.)
+        self.assertEqual([a['action'] for a in sim.result()['actions']], ['identify', 'move', 'move'])
+        # This is not a nearby-position guess. A genuinely different point
+        # must be read, and may see the bread a little past the old boundary.
+        self.assertTrue(search.identify_and_eat(3, (5.000001, 0.)))
+        self.assertTrue(sim.result()['complete'])
+
+    def test_cannot_gain_a_hit_on_the_proved_worse_side_of_the_same_miss(self):
+        sim = Simulator(Scenario(4, 64127, (Flatbread(3, (25., 0.), 1000.),)), log=True)
+        search = JointDirectionalSearch(sim.robot)
+        search.tracks[3] = Track(polygon=[(24., -1.), (26., -1.), (26., 1.), (24., 1.)])
+        self.assertFalse(search.identify_and_eat(3, (0., 0.)))  # actual miss
+        self.assertFalse(search.identify_and_eat(3, (-2., 0.)))  # entire target enclosure further away
+        self.assertEqual(sum(a['action'] == 'identify' for a in sim.result()['actions']), 1)
+        self.assertTrue(search.identify_and_eat(3, (5.000001, 0.)))  # may hit; actually read
+        self.assertEqual(sum(a['action'] == 'identify' for a in sim.result()['actions']), 2)
+
     def test_certified_wide_bearing_cut_waits_for_both_misses(self):
         robot = Simulator(Scenario(4, 0, (Flatbread(1, (600., 0.), 1000., 180.),))).robot
         search = JointDirectionalSearch(robot)
