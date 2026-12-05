@@ -204,37 +204,6 @@ class JointRoute:
             seconds += 260. * (1 - success)
         return seconds
 
-    def _insertion_route(self) -> list[Stop]:
-        """Ring tour first, then cheapest insertion of bearings and pickups.
-
-        Coverage is a union, so the sweep part is a plain tour of the arena
-        ring; the movable tasks are inserted where they add the least seconds.
-        """
-        stations = sorted(set(self.required) | set(self.optional),
-                          key=lambda point: math.atan2(point[1], point[0]))
-        if not stations:
-            return []
-        start = min(range(len(stations)), key=lambda index: math.dist(self.position, stations[index]))
-        stations = stations[start:] + stations[:start]
-        route = [Stop(point, True) for point in stations]
-        extras: list[Stop] = []
-        for channel in sorted(self.trials):
-            choices = self.trials[channel]
-            best = min(choices, key=lambda trial: trial.followup_seconds)
-            extras.append(Stop(best.point, trials=(best,)))
-        for channel in sorted(self.pickups):
-            extras.append(Stop(self.pickups[channel].point, pickup=channel))
-        for stop in extras:
-            options = []
-            for index in range(len(route) + 1):
-                candidate = route[:index] + [stop] + route[index:]
-                if self._legal(candidate):
-                    options.append((self.score(candidate), candidate))
-            if not options:
-                return []
-            route = min(options, key=lambda option: option[0])[1]
-        return route
-
     def _nominal(self, route: list[Stop]) -> float:
         seconds = 0.
         position = self.position
@@ -246,29 +215,6 @@ class JointRoute:
                 covered = covered.combined(self.forecast.footprint(stop.point))
             position = stop.point
         return seconds
-
-    def _ring_order(self, route: list[Stop]) -> list[Stop]:
-        """Visit pure sweeps in rotational order around the arena.
-
-        Coverage is a union, so sweep order is free; going round the ring once
-        costs a perimeter instead of the zig-zag a value-greedy draft leaves.
-        """
-        slots = [index for index, stop in enumerate(route)
-                 if stop.sweep and not stop.trials and stop.pickup is None]
-        if len(slots) < 3:
-            return route
-        ring = [route[index] for index in slots]
-        angle = {stop.point: math.atan2(stop.point[1], stop.point[0]) for stop in ring}
-        if len(set(angle.values())) < 3:
-            return route
-        ordered = sorted(ring, key=lambda stop: angle[stop.point])
-        start = min(range(len(ordered)),
-                    key=lambda index: math.dist(self.position, ordered[index].point))
-        ordered = ordered[start:] + ordered[:start]
-        rebuilt = list(route)
-        for slot, stop in zip(slots, ordered):
-            rebuilt[slot] = stop
-        return rebuilt if self._legal(rebuilt) else route
 
     def _legal(self, route: list[Stop]) -> bool:
         awaiting = set(self.trials)
