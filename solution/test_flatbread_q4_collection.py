@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from flatbread_q4_collection import (
     certified_bearing_leg, confirmed_all_absent_region, execute_one_contact_leg, one_contact_leg,
+    pointwise_contact_dominance,
 )
 from flatbread_q4_local import optical_finish
 from flatbread_search import Track
@@ -73,6 +74,28 @@ class OneContactLegTests(unittest.TestCase):
         certified = one_contact_leg(old, (0., 0.), (0., 3.))
         self.assertIsNotNone(certified)
         self.assertLess(max(p[1] for p in certified.exit_polygon), 15.01)
+
+
+class ContactDominanceTests(unittest.TestCase):
+    def test_better_worst_case_is_not_uniform_improvement(self):
+        leg = one_contact_leg(Track(polygon=list(POLYGON)), START, ONWARD)
+        old = optical_finish(START, POLYGON).point
+        self.assertFalse(pointwise_contact_dominance(START, POLYGON, leg.site, old))
+        self.assertGreater(math.dist(START, leg.site) + math.dist(leg.site, POLYGON[0]),
+                           math.dist(START, old) + math.dist(old, POLYGON[0]))
+
+    def test_an_edge_interior_can_be_worse_when_every_vertex_is_better(self):
+        polygon = ((0., -10.), (1., -10.), (1., 10.), (0., 10.))
+        start, new, old = (2., 0.), (3., 0.), (0., 0.)
+        for vertex in polygon:
+            self.assertLess(math.dist(start, new) + math.dist(new, vertex),
+                            math.dist(start, old) + math.dist(old, vertex))
+        self.assertFalse(pointwise_contact_dominance(start, polygon, new, old))
+
+    def test_uniform_improvement_is_certified_for_a_true_detour_removed(self):
+        polygon = ((-11., -1.), (-9., -1.), (-9., 1.), (-11., 1.))
+        self.assertTrue(pointwise_contact_dominance((-50., 0.), polygon, (3., 0.), (8., 0.),
+                                                    minimum_gain_seconds=1.95))
 
 
 class BearingLegTests(unittest.TestCase):

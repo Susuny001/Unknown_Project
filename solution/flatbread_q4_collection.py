@@ -162,3 +162,54 @@ def confirmed_all_absent_region(track: CollectionTrack, leg: BearingLeg) -> tupl
     (nx, ny), cutoff = leg.all_absent_cut
     remaining = clip(list(track.polygon), -nx, -ny, -cutoff - 1e-5)
     return tuple(remaining) if remaining else None
+
+
+def pointwise_contact_dominance(start: Point, polygon: Sequence[Point], candidate: Point, reference: Point, *,
+                                minimum_gain_seconds: float = 0., piece_limit: int = 512) -> bool:
+    """Certify the new single identification is uniformly faster by the requested margin.
+
+    The common actual pickup location cancels all continuation travel after it.
+    For distinct foci, a stationary distance difference in the interior of the
+    polygon lies on an external ray where the difference is constant, and the
+    ray reaches the boundary.  The maximum can therefore be verified on
+    edges.  The difference is 2-Lipschitz there. Budget exhaustion is unknown,
+    never a certificate.  Both points must guarantee one identification.
+    """
+    if not polygon or minimum_gain_seconds < 0. or piece_limit < 0:
+        return False
+    vertices = tuple(dict.fromkeys(polygon))
+    # Coordinates in the local game are in metres and order few thousand.
+    # Use a conservative distance margin throughout these float computations.
+    margin = 1e-8
+    if any(math.dist(v, s) > IDENTIFY_RADIUS - margin
+           for v in vertices for s in (candidate, reference)):
+        return False
+    if candidate == reference:
+        return minimum_gain_seconds == 0.
+    offset = math.dist(start, candidate) - math.dist(start, reference)
+    allowed = -minimum_gain_seconds * SPEED - offset - margin
+    if math.dist(candidate, reference) <= allowed:
+        return True
+
+    def difference(point: Point) -> float:
+        return math.dist(point, candidate) - math.dist(point, reference)
+
+    if any(difference(p) > allowed for p in vertices):
+        return False
+    if len(vertices) == 1:
+        return True
+    pending = list(zip(vertices, (*vertices[1:], vertices[0]))) if len(vertices) > 2 else [vertices]
+    for _ in range(piece_limit):
+        if not pending:
+            return True
+        a, b = pending.pop()
+        center = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        value = difference(center)
+        if value > allowed:
+            return False
+        if value + math.dist(a, b) <= allowed:
+            continue
+        if center == a or center == b:
+            return False
+        pending.extend(((center, b), (a, center)))
+    return not pending
