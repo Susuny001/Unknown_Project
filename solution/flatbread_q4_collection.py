@@ -11,9 +11,9 @@ import math
 from dataclasses import dataclass
 from typing import Literal, Protocol, Sequence
 
-from flatbread_q4_contact import contact_through
+from flatbread_q4_contact import _contact_with_tail, contact_through
 from flatbread_q4_local import (
-    narrow_after_miss, narrow_after_miss_pair, optimize_bearing_transect, plan_bearing_finish,
+    convex_hull, narrow_after_miss, narrow_after_miss_pair, optimize_bearing_transect, plan_bearing_finish,
 )
 from flatbread_simulator import IDENTIFY_RADIUS, SPEED, STRONG_RADIUS, Point, Robot
 from question2_certify import clip
@@ -44,7 +44,7 @@ class OneContactLeg:
     start: Point
     site: Point
     exit_polygon: tuple[Point, ...]
-    onward: Point
+    onward: Point | None
     lower_seconds: float
     upper_seconds: float
     pickup_upper_seconds: float
@@ -61,14 +61,7 @@ def one_contact_leg(track: CollectionTrack, start: Point, onward: Point, *,
     restricted robust problem only, not a schedule that can take more reads
     or a smaller exact, possibly nonconvex, set than the enclosure.
     """
-    polygon = list(track.polygon)
-    if not polygon:
-        return None
-    for miss in dict.fromkeys(track.negative):
-        if len(track.positive) >= 2:
-            polygon = narrow_after_miss(polygon, miss, track.positive)
-    polygon = narrow_after_miss_pair(polygon, track.positive, track.negative)
-    polygon = tuple(dict.fromkeys(polygon))
+    polygon = _track_enclosure(track)
     bound = contact_through(start, onward, polygon, tolerance_seconds=tolerance_seconds, node_limit=node_limit)
     if bound is None:
         return None
@@ -80,6 +73,128 @@ def one_contact_leg(track: CollectionTrack, start: Point, onward: Point, *,
     )
     return OneContactLeg(start, bound.point, polygon, onward, bound.lower_seconds,
                          bound.upper_seconds, math.nextafter(pickup_upper, math.inf))
+
+
+def _track_enclosure(track: CollectionTrack) -> tuple[Point, ...]:
+    polygon = list(track.polygon)
+    if len(track.positive) >= 2:
+        for miss in dict.fromkeys(track.negative):
+            polygon = narrow_after_miss(polygon, miss, track.positive)
+    polygon = narrow_after_miss_pair(polygon, track.positive, track.negative)
+    return tuple(convex_hull(set(polygon)))
+
+
+def _fixed_site_leg(start: Point, site: Point, polygon: tuple[Point, ...]) -> OneContactLeg:
+    """A valid bound for executing this specific already certified optical point."""
+    radius = max(math.dist(site, p) for p in polygon)
+    fixed = IDENTIFICATION_SECONDS + PICKUP_SECONDS
+    direct = fixed + max(math.dist(start, p) for p in polygon) / SPEED
+    upper = fixed + (math.dist(start, site) + radius) / SPEED
+    return OneContactLeg(start, site, polygon, None, math.nextafter(direct, -math.inf),
+                         math.nextafter(upper, math.inf), math.nextafter(upper, math.inf))
+
+
+@dataclass(frozen=True)
+class PairContactOrder:
+    first: OneContactLeg
+    second_polygon: tuple[Point, ...]
+    second_sites_at_first_vertices: tuple[Point, ...]
+    lower_seconds: float
+    upper_seconds: float
+
+    def continuation(self, observed_exit: Point) -> OneContactLeg | None:
+        """Construct the second safe optical action from the actual first pickup.
+
+        The vertex-optimal second sites lie in a convex disk intersection.
+        Barycentric interpolation therefore provides a feasible point and,
+        by convex travel distance, an executable upper bound. No nominal
+        centroid or second lookup of hidden state is used.
+        """
+        weights = _convex_weights(observed_exit, self.first.exit_polygon)
+        if weights is None:
+            return None
+        site = tuple(sum(weight * vertex[axis] for weight, vertex in zip(weights, self.second_sites_at_first_vertices))
+                     for axis in (0, 1))
+        if any(math.dist(site, p) >= IDENTIFY_RADIUS for p in self.second_polygon):
+            return None
+        return _fixed_site_leg(observed_exit, site, self.second_polygon)
+
+
+@dataclass(frozen=True)
+class TwoPickupDecision:
+    a_then_b: PairContactOrder
+    b_then_a: PairContactOrder
+    proved_first: Literal['a', 'b'] | None
+
+
+def _convex_weights(point: Point, polygon: tuple[Point, ...]) -> tuple[float, ...] | None:
+    """Obtain a conservative fan-triangle representation of an observed exit."""
+    eps = 1e-9
+    if len(polygon) == 1:
+        return (1.,) if math.dist(point, polygon[0]) <= eps else None
+    ax, ay = polygon[0]
+    dx, dy = point[0] - ax, point[1] - ay
+    if len(polygon) == 2:
+        bx, by = polygon[1][0] - ax, polygon[1][1] - ay
+        weight = (dx * bx + dy * by) / (bx * bx + by * by)
+        weight = max(0., min(1., weight))
+        match = (ax + weight * bx, ay + weight * by)
+        return (1. - weight, weight) if math.dist(point, match) <= eps else None
+    for i in range(1, len(polygon) - 1):
+        bx, by = polygon[i][0] - ax, polygon[i][1] - ay
+        cx, cy = polygon[i + 1][0] - ax, polygon[i + 1][1] - ay
+        determinant = bx * cy - by * cx
+        if determinant == 0.:
+            continue
+        b = (dx * cy - dy * cx) / determinant
+        c = (bx * dy - by * dx) / determinant
+        a = 1. - b - c
+        if min(a, b, c) < -eps:
+            continue
+        raw = (max(0., a), max(0., b), max(0., c))
+        a, b, c = (weight / sum(raw) for weight in raw)
+        match = (ax + b * bx + c * cx, ay + b * by + c * cy)
+        if math.dist(point, match) <= eps:
+            values = [0.] * len(polygon)
+            values[0], values[i], values[i + 1] = a, b, c
+            return tuple(values)
+    return None
+
+
+def two_guaranteed_pickups(track_a: CollectionTrack, track_b: CollectionTrack, start: Point, *,
+                           tolerance_seconds: float = .01, node_limit: int = 1600) -> TwoPickupDecision | None:
+    """Compare restricted robust visit orders for two independent tracked targets.
+
+    Invoke only when each can be finished with one optical identification and
+    no other action is compulsory after either pickup. Two optics, extra radio
+    measurements, different exact support sets or further surveys are outside
+    this model. Overlapping intervals do not certify a preferred order.
+    """
+    a, b = _track_enclosure(track_a), _track_enclosure(track_b)
+    if not a or not b:
+        return None
+
+    def order(first: tuple[Point, ...], second: tuple[Point, ...]) -> PairContactOrder | None:
+        second_points, vertex_bounds = [], []
+        for vertex in first:
+            tail = _contact_with_tail(vertex, second, ((0, 0),) * len(second), tolerance_seconds / 2, node_limit)
+            if tail is None:
+                return None
+            second_points.append(tail.point)
+            vertex_bounds.append((tail.lower, tail.upper))
+        head = _contact_with_tail(start, first, vertex_bounds, tolerance_seconds / 2, node_limit)
+        if head is None:
+            return None
+        bound = head.seconds()
+        return PairContactOrder(_fixed_site_leg(start, head.point, first), second, tuple(second_points),
+                                bound.lower_seconds, bound.upper_seconds + 1e-7)
+
+    first, second = order(a, b), order(b, a)
+    if first is None or second is None:
+        return None
+    winner = ('a' if first.upper_seconds < second.lower_seconds
+              else 'b' if second.upper_seconds < first.lower_seconds else None)
+    return TwoPickupDecision(first, second, winner)
 
 
 @dataclass(frozen=True)
