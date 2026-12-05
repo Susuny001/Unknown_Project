@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from flatbread_q4_contact import contact_through
+from flatbread_q4_contact import ContactThrough, contact_pair_orders, contact_through
 from flatbread_q4_coverage import CoverageWitness
 from flatbread_q4_exact import TIME_BITS, ExactCoverageRoute
 from flatbread_q4_exact_model import ExactSnapshot, build_exact_snapshot
@@ -35,6 +35,21 @@ class CertifiedDirectionalSearch(Search):
     def refine_at_contact(self, station: Point) -> None:
         return
 
+    def _proved_pickup_pair(
+        self, start: Point, channels: tuple[int, int],
+    ) -> tuple[tuple[int, int], ContactThrough] | None:
+        first, second = (self.guaranteed_contact(self.tracks[channel], start) for channel in channels)
+        if first is None or second is None:
+            return None
+        forward, reverse = contact_pair_orders(start, first.polygon, second.polygon)
+        if forward is None or reverse is None:
+            return None
+        if forward.upper_seconds < reverse.lower_seconds:
+            return channels, forward
+        if reverse.upper_seconds < forward.lower_seconds:
+            return (channels[1], channels[0]), reverse
+        return None
+
     def run(self, survey_options: tuple[Point, ...] | None = None) -> None:
         if survey_options is None:
             survey_options = ((0., 0.), *survey_anchors(4, 0.))
@@ -58,11 +73,16 @@ class CertifiedDirectionalSearch(Search):
             waypoint = snapshot.waypoints[step.index]
             optical = None
             onward = None
+            pair = None
             if waypoint.kind == "pickup" and len(route.actions) > 1:
-                onward = snapshot.waypoints[route.actions[1].index].point
-                contact = self.guaranteed_contact(self.tracks[waypoint.channel], snapshot.start)
-                if contact is not None:
-                    optical = contact_through(snapshot.start, onward, contact.polygon)
+                following = snapshot.waypoints[route.actions[1].index]
+                if not need_sweep and len(route.actions) == 2 and following.kind == "pickup":
+                    pair = self._proved_pickup_pair(snapshot.start, (waypoint.channel, following.channel))
+                if pair is None:
+                    onward = following.point
+                    contact = self.guaranteed_contact(self.tracks[waypoint.channel], snapshot.start)
+                    if contact is not None:
+                        optical = contact_through(snapshot.start, onward, contact.polygon)
             if self.trace is not None:
                 low, high = route.time.bounds()
                 self.trace({
@@ -75,6 +95,10 @@ class CertifiedDirectionalSearch(Search):
                         "onward_position": onward,
                         "worst_time_bounds_s": (optical.lower_seconds, optical.upper_seconds),
                     },
+                    "optical_pickup_pair": None if pair is None else {
+                        "order": pair[0], "identification_position": pair[1].point,
+                        "worst_time_bounds_s": (pair[1].lower_seconds, pair[1].upper_seconds),
+                    },
                     "witness_count": len(result.witnesses),
                     "expanded_states": route.expanded_states,
                     "route": [{"position": snapshot.waypoints[step.index].point,
@@ -83,9 +107,10 @@ class CertifiedDirectionalSearch(Search):
                                "listening_order": step.channels} for step in route.actions],
                 })
             if waypoint.kind == "pickup":
-                if optical is None:
-                    self.collect(waypoint.channel)
-                elif not self.identify_and_eat(waypoint.channel, optical.point):
+                channel, contact = (waypoint.channel, optical) if pair is None else (pair[0][0], pair[1])
+                if contact is None:
+                    self.collect(channel)
+                elif not self.identify_and_eat(channel, contact.point):
                     raise ArithmeticError("a guaranteed one-stop pickup missed the tracked flatbread")
                 continue
             self.robot.move(waypoint.point)

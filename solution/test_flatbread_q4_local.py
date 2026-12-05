@@ -2,7 +2,7 @@ import math
 import unittest
 from dataclasses import replace
 
-from flatbread_q4_contact import certified_contact_policy, contact_dominates, contact_through
+from flatbread_q4_contact import certified_contact_policy, contact_dominates, contact_pair_orders, contact_through
 from flatbread_q4_local import (
     BearingFinish, bearing_gap_interval, narrow_after_miss, narrow_after_miss_pair, optical_finish, optimize_bearing_transect,
     plan_bearing_finish,
@@ -243,6 +243,21 @@ class BearingFinishTests(unittest.TestCase):
 
 
 class ContinuousContactPolicyTests(unittest.TestCase):
+    def test_time_through_both_pickups_can_reverse_the_assumed_centre_route(self):
+        uncertain = ((1., -.01), (19., -.01), (19., .01), (1., .01))
+        known = ((-11., 0.),)
+        start = (0., 0.)
+        uncertain_first, known_first = contact_pair_orders(start, uncertain, known)
+        self.assertIsNotNone(uncertain_first)
+        self.assertIsNotNone(known_first)
+        self.assertLess(known_first.upper_seconds, uncertain_first.lower_seconds)
+        self.assertGreater(uncertain_first.lower_seconds, 19.799)
+        self.assertLess(known_first.upper_seconds, 18.201)
+
+    def test_pair_order_solver_needs_guaranteed_single_contact_for_both(self):
+        cannot_identify_in_one_stop = ((-23., 0.), (23., 0.))
+        self.assertEqual(contact_pair_orders((0., 0.), cannot_identify_in_one_stop, ((-11., 0.),)), (None, None))
+
     def test_already_in_optical_range_attains_the_direct_path_lower_bound(self):
         polygon = ((-5., -11.), (4., -11.), (4., 11.), (-5., 11.))
         start, onward = (0., 0.), (5., 10.)
