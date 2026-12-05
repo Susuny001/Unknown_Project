@@ -25,6 +25,8 @@ def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("seed", type=int, choices=prefixes)
     parser.add_argument("--state-limit", type=int, default=6000)
+    parser.add_argument("--legacy-prefix", action="store_true",
+                        help="Reproduce the original comparison without misses from before discovery.")
     args = parser.parse_args()
     prefix_actions = prefixes[args.seed]
     archive = Path(__file__).with_name("64126-64127-replays.zip")
@@ -32,7 +34,14 @@ def main() -> None:
         source = json.loads(replays.read(f"{args.seed}-committed-joint.json"))
     simulation = Simulator(generate(4, args.seed), log=True)
     search = CertifiedDirectionalSearch(simulation.robot)
-    anchors = restore_observations(simulation, search, source["result"]["actions"][:prefix_actions])
+    prefix = source["result"]["actions"][:prefix_actions]
+    anchors = restore_observations(simulation, search, prefix, include_historical_misses=not args.legacy_prefix)
+    if not args.legacy_prefix:
+        for channel, track in search.tracks.items():
+            missed = {tuple(action["position_m"]) for action in prefix if action["action"] == "listen"
+                      and action["channel"] == channel and action["result"] == "absent"}
+            if missed != set(track.negative):
+                raise ArithmeticError(f"the prefix did not restore all misses for channel {channel}")
     params = (simulation.robot.position(), simulation.robot.channel(), search.tracks,
               tuple(sorted(search.unknown)), search.scouted, anchors)
     print(json.dumps({"seed": args.seed, "prefix": prefix_actions, "position": simulation.robot.position(),
