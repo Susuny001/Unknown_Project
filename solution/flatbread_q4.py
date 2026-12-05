@@ -351,4 +351,8 @@ class JointDirectionalSearch(Search):
 
 
 def solve_q4(robot: Robot, *, trace: Callable[[dict], None] | None = None) -> None:
+    import os
+
+    from flatbread_q4_branch import start_budget
+    start_budget(float(os.environ.get("Q4_SOLVER_SECONDS", "900")))
     JointDirectionalSearch(robot, trace=trace).run()
