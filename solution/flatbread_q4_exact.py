@@ -191,9 +191,45 @@ class _State:
     route: tuple[ScheduledAction, ...]
 
 
+def _close(mask: int, implications: tuple[Implication, ...]) -> int:
+    while True:
+        previous = mask
+        for rule in implications:
+            if rule.requires & mask == rule.requires:
+                mask |= rule.covers
+        if mask == previous:
+            return mask
+
+
+def _checked_schedule(start: Point, actions: tuple[Action, ...], goal: int, current: int, completed: int,
+                      implications: tuple[Implication, ...], schedule: tuple[ScheduledAction, ...]) -> ExactRoute | None:
+    """Recheck a proposed upper bound under this problem's actions and tuner state."""
+    visited = _close(completed, implications)
+    seconds = 0
+    positions = [start]
+    for step in schedule:
+        if not 0 <= step.index < len(actions):
+            return None
+        action = actions[step.index]
+        if action.requires & ~visited or sorted(action.channels) != sorted(step.channels):
+            return None
+        for channel in step.channels:
+            seconds += 5 + (channel != current)
+            current = channel
+        seconds += action.service_seconds
+        positions.append(action.point)
+        visited = _close(visited | action.covers, implications)
+    if visited & goal != goal:
+        return None
+    _, squares = exact_movement_squares(tuple(positions))
+    time = ExactTime(seconds, tuple(squares[i][i + 1] for i in range(len(schedule))))
+    return ExactRoute(schedule, time, False, None, 0)
+
+
 def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, current_channel: int = 1,
                      completed: int = 0, state_limit: int | None = None,
-                     implications: tuple[Implication, ...] = ()) -> ExactRoute:
+                     implications: tuple[Implication, ...] = (),
+                     incumbent: tuple[ScheduledAction, ...] | None = None) -> ExactRoute:
     """Jointly select actions, sites and order. Certify travel with exact comparisons.
 
     Every action completes the bits in its cover. A pickup is represented
@@ -222,15 +258,11 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
 
     @lru_cache(maxsize=16384)
     def closure(mask: int) -> int:
-        while True:
-            previous = mask
-            for rule in implications:
-                if rule.requires & mask == rule.requires:
-                    mask |= rule.covers
-            if mask == previous:
-                return mask
+        return _close(mask, implications)
 
     completed = closure(completed)
+    reference = (None if incumbent is None else
+                 _checked_schedule(start, actions, goal, current_channel, completed, implications, incumbent))
     derived = 0
     possible = completed
     for rule in implications:
@@ -372,6 +404,8 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
                 schedule.append(ScheduledAction(index, channels))
                 position = place
             lower = travel_time.bounds()[0] if tour.proved else bound(initial)
+            if reference is not None and not tour.proved and reference.time.compare(travel_time) < 0:
+                return replace(reference, lower_units=lower, expanded_states=tour.expanded)
             return ExactRoute(tuple(schedule), travel_time, tour.proved, lower, tour.expanded)
 
     @lru_cache(maxsize=32768)
@@ -421,7 +455,10 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
 
     initial_key = key(initial)
     shortest: dict[tuple[int, int, int], ExactTime] = {initial_key: initial.time}
-    best = greedy_upper(initial)
+    best = reference
+    greedy = greedy_upper(initial)
+    if greedy is not None and (best is None or greedy.time.compare(best.time) < 0):
+        best = ExactRoute(greedy.route, greedy.time, False, None, 0)
     expanded = 0
     halted = False
     while queue:
@@ -432,7 +469,7 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
             break
         if state.visited & goal == goal:
             if best is None or state.time.compare(best.time) < 0:
-                best = state
+                best = ExactRoute(state.route, state.time, False, None, 0)
             continue
         if state_limit is not None and expanded >= state_limit:
             halted = True
@@ -452,7 +489,7 @@ def plan_exact_route(start: Point, actions: tuple[Action, ...], goal: int, *, cu
     if best is None:
         return ExactRoute((), None, not halted, lower if halted else None, expanded)
     certified_lower = min(lower, best.time.bounds()[0]) if halted else best.time.bounds()[0]
-    return ExactRoute(best.route, best.time, not halted, certified_lower, expanded)
+    return replace(best, optimal=not halted, lower_units=certified_lower, expanded_states=expanded)
 
 
 def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal: int,
@@ -461,7 +498,8 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
                               witness_limit: int | None = None,
                               implications: tuple[Implication, ...] = (),
                               completed: int = 0, prior_witnesses: tuple[CoverageWitness, ...] = (),
-                              cover_basis: frozenset[int] | None = None) -> ExactCoverageRoute:
+                              cover_basis: frozenset[int] | None = None,
+                              incumbent: tuple[ScheduledAction, ...] | None = None) -> ExactCoverageRoute:
     """Prove the shortest route for the supplied sites with continuous arena coverage.
 
     A witness adds a necessary requirement. When the cheapest relaxed
@@ -482,6 +520,12 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
                          *(r.requires.bit_length() for r in implications)])
     witnesses: list[CoverageWitness] = []
     receiver_sets: set[tuple[int, ...]] = set()
+    reference = (None if incumbent is None else
+                 _checked_schedule(start, candidates, goal, current_channel, completed, implications, incumbent))
+    if reference is not None and not certifies_arena_exact(
+            (*surveyed, *(candidates[step.index].point for step in reference.actions if step.index in sweeps))):
+        reference = None
+    reference_indices = set() if reference is None else {step.index for step in reference.actions}
 
     def add_requirement(witness: CoverageWitness) -> bool:
         nonlocal goal, next_bit
@@ -497,7 +541,11 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
         return True
 
     def bounded_result(route: ExactRoute) -> ExactCoverageRoute:
+        given = (None if reference is None else
+                 replace(reference, lower_units=route.lower_units, expanded_states=route.expanded_states))
         if cover_basis is None or not certifies_arena_exact((*surveyed, *(actions[i].point for i in cover_basis))):
+            if given is not None:
+                return ExactCoverageRoute(given, tuple(witnesses), True)
             return ExactCoverageRoute(replace(route, optimal=False), tuple(witnesses), False)
         # A complete known cover supplies a feasible upper bound even
         # when the relaxed shortest routes found so far miss a heading.
@@ -540,6 +588,8 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
         active = tuple(available)
         full = plan_exact_route(start, tuple(available.values()), mask, current_channel=current_channel,
                                 state_limit=0, implications=implications, completed=completed)
+        if given is not None and (full.time is None or given.time.compare(full.time) < 0):
+            return ExactCoverageRoute(given, tuple(witnesses), True)
         if full.time is None:
             return ExactCoverageRoute(replace(route, optimal=False), tuple(witnesses), False)
         schedule = tuple(replace(step, index=active[step.index]) for step in full.actions)
@@ -566,11 +616,18 @@ def plan_exact_coverage_route(start: Point, candidates: tuple[Action, ...], goal
                 add_requirement(witness)
     expanded = 0
     while True:
-        active = [index for index, action in enumerate(actions) if action.covers]
+        active = [index for index, action in enumerate(actions) if action.covers or index in reference_indices]
+        # A verified schedule may still have stops that are redundant
+        # for the finite witnesses. Keep them available to rescore it.
+        reduced = tuple(actions[index] if actions[index].covers else replace(actions[index], covers=next_bit)
+                        for index in active)
+        positions = {original: reduced_index for reduced_index, original in enumerate(active)}
+        initial_order = (None if reference is None else
+                         tuple(replace(step, index=positions[step.index]) for step in reference.actions))
         remaining = None if state_limit is None else state_limit - expanded
-        result = plan_exact_route(start, tuple(actions[index] for index in active), goal,
+        result = plan_exact_route(start, reduced, goal,
                                   current_channel=current_channel, state_limit=remaining,
-                                  implications=implications, completed=completed)
+                                  implications=implications, completed=completed, incumbent=initial_order)
         expanded += result.expanded_states
         result = replace(result, actions=tuple(replace(step, index=active[step.index]) for step in result.actions),
                          expanded_states=expanded)
