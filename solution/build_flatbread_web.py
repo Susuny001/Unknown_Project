@@ -29,6 +29,7 @@ MODULES = (
     "flatbread_q4_segment.py",
     "flatbread_q4_single.py",
     "flatbread_q4_continuous.py",
+    "minimum_disk.py",
     "question2_certify.py",
 )
 
