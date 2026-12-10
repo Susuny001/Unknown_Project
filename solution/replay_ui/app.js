@@ -29,6 +29,21 @@ function meanAtStop(result) {
   return result.time_until_strategy_stops_s / result.total;
 }
 
+function formatReplayMeans(result, digits) {
+  const elapsed = result.time_until_strategy_stops_s;
+  const raw = result.seconds_per_flatbread;
+  const stop = Number.isFinite(elapsed) && elapsed >= 0 && Number.isSafeInteger(result.total) && result.total > 0
+    ? meanAtStop(result) : NaN;
+  const hasStop = Number.isFinite(stop), hasRaw = Number.isFinite(raw) && raw >= 0;
+  const labels = [];
+  if (hasStop) labels.push(`停表均值 ${stop.toFixed(digits)} 秒/个`);
+  if (hasRaw && (!hasStop || Math.abs(raw - stop) > 1e-8)) {
+    const rounding = hasStop && raw.toFixed(2) === stop.toFixed(2) ? "（差异小于 0.01 秒/个）" : "";
+    labels.push(`原记录均值 ${raw.toFixed(2)} 秒/个${rounding}`);
+  }
+  return labels.join(" · ") || "均值 —";
+}
+
 async function request(path, body) {
   if (online) return online.request(path, body);
   const response = await fetch(path, body === undefined ? {} : {
@@ -779,7 +794,7 @@ async function refreshHistory() {
     button.setAttribute("aria-current", String(item.id === state.game?.id));
     const title = document.createElement("span"); title.className = "history-top";
     const name = document.createElement("span"); name.textContent = `第 ${item.question} 问 · ${item.eaten}/${item.total}`;
-    const mean = document.createElement("span"); mean.textContent = `${meanAtStop(item).toFixed(1)} 秒/个`;
+    const mean = document.createElement("span"); mean.textContent = formatReplayMeans(item, 1);
     title.append(name, mean);
     const detail = document.createElement("span"); detail.className = "history-meta";
     detail.textContent = `${new Date(item.created_at).toLocaleString("zh-CN", { hour12: false })} · 种子 ${item.seed}`;
@@ -817,7 +832,7 @@ function loadSeries(games) {
     button.className = "history-item";
     button.dataset.id = game.id;
     button.setAttribute("aria-current", String(game.id === state.game?.id));
-    button.textContent = `${result.seed} · ${result.eaten}/${result.total} · ${result.seconds_per_flatbread.toFixed(2)} 秒/个 · ${result.passes ? "达标" : "未达标"}`;
+    button.textContent = `${result.seed} · ${result.eaten}/${result.total} · ${formatReplayMeans(result, 2)} · 原记录${result.passes ? "达标" : "未达标"}`;
     button.addEventListener("click", () => {
       if (!state.busy) loadGame(game);
     });
