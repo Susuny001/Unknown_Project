@@ -815,6 +815,8 @@ function loadSeries(games) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "history-item";
+    button.dataset.id = game.id;
+    button.setAttribute("aria-current", String(game.id === state.game?.id));
     button.textContent = `${result.seed} · ${result.eaten}/${result.total} · ${result.seconds_per_flatbread.toFixed(2)} 秒/个 · ${result.passes ? "达标" : "未达标"}`;
     button.addEventListener("click", () => {
       if (!state.busy) loadGame(game);
