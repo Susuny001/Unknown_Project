@@ -50,3 +50,24 @@ test('fallbacks preserve zero and distinguish equal, near-equal and absent metri
   assert.equal(label(20, 2, undefined), '停表均值 10.00 秒/个');
   assert.equal(label(undefined, 0, undefined), '均值 —');
 });
+
+test('leaving the editor restores last-bite availability, including zero time', () => {
+  for (const [hasGame, lastBite, expected] of [
+    [true, null, [false, false, false, true]],
+    [true, 0, [false, false, false, false]],
+    [true, 7, [false, false, false, false]],
+    [false, null, [true, true, true, true]]
+  ]) {
+    const ids = ['seek', 'restart', 'play', 'finish'];
+    const nodes = new Map();
+    const $ = id => { if (!nodes.has(id)) nodes.set(id, {disabled: true}); return nodes.get(id); };
+    const controls = ids.map($);
+    const ctx = { $, controls, state: {game: hasGame ? {} : null, lastBite},
+      editorState: {}, pause() {}, tell() {}, updateEditorPanel() {}, render() {} };
+    vm.runInNewContext(declaration('setEditorActive'), ctx);
+    ctx.setEditorActive(true);
+    assert.deepEqual(controls.map(x => x.disabled), [true, true, true, true]);
+    ctx.setEditorActive(false);
+    assert.deepEqual(controls.map(x => x.disabled), expected, "hasGame=" + hasGame + ", lastBite=" + lastBite);
+  }
+});

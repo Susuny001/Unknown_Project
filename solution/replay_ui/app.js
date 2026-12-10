@@ -613,6 +613,7 @@ function setEditorActive(active) {
     tell();
   } else if (state.game) {
     controls.forEach((control) => { control.disabled = false; });
+    $("finish").disabled = state.lastBite === null;
   }
   for (const id of ["show-targets", "show-cover", "show-route", "robot-view"]) $(id).disabled = active;
   updateEditorPanel();
