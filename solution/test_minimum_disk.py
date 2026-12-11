@@ -1,10 +1,22 @@
 import unittest
+from itertools import combinations
+from unittest.mock import patch
 from fractions import Fraction
 
 from solution.minimum_disk import minimum_disk
 
 
 class MinimumDiskTests(unittest.TestCase):
+    def test_grid_prunes_non_extreme_points_exactly(self):
+        points = [(x, y) for x in range(-5, 6) for y in range(-5, 6)]
+        with patch('solution.minimum_disk.combinations', wraps=combinations) as enum:
+            self.assertEqual(minimum_disk(reversed(points)), ((0, 0), 50))
+        self.assertEqual([(len(c.args[0]), c.args[1]) for c in enum.call_args_list], [(4, 2), (4, 3)])
+
+    def test_concave_cloud_does_not_change_rational_support(self):
+        cloud = [(-1, 0), (1, 0), (0, '3/2'), ('1/4', '1/4'), (0, 1), (0, '1/2'), (1, 0)]
+        self.assertEqual(minimum_disk(cloud), ((0, Fraction(5, 12)), Fraction(169, 144)))
+
     def test_empty_and_repeated_point(self):
         self.assertIsNone(minimum_disk([]))
         self.assertEqual(minimum_disk([(2, 3), (2, 3)]), ((2, 3), 0))
