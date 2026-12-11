@@ -706,7 +706,7 @@ function showGameDetails() {
   const directed = game.scenario.flatbreads.filter((bread) => bread.direction_deg !== null).length;
   const orientation = robotView ? "" : ` · 定向 ${directed} 枚`;
   const custom = game.custom ? " · 自定地图" : "";
-  const version = game.algorithm_commit ? ` · 算法 ${game.algorithm_commit.slice(0, 8)}` : "";
+  const version = game.algorithm_commit ? ` · 算法 ${game.algorithm_commit.slice(0, 8)}${game.algorithm_entrypoint ? " · " + game.algorithm_entrypoint : ""}` : "";
   const detail = $("map-detail");
   detail.textContent = `第 ${game.scenario.question} 问 · 种子 ${game.scenario.seed}${orientation}${custom}${version}`;
   detail.hidden = false;
