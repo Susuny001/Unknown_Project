@@ -1,0 +1,36 @@
+name: Candidate Pages consistency
+
+on:
+  push:
+    branches: [dot/pages-q3-q4-candidate]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.event_name == 'push' || github.head_ref == 'dot/pages-q3-q4-candidate'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # For PRs test the candidate, not a synthetic merge tree.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build exactly the candidate snapshot
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+          python3 solution/build_flatbread_web.py --output "$RUNNER_TEMP/site"
+          python3 solution/check_candidate_bundle.py "$RUNNER_TEMP/site" "$EXPECTED_SHA"
+          node solution/check_candidate_runtime.cjs "$RUNNER_TEMP/site" "$EXPECTED_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-pages-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/site/
+          include-hidden-files: true
+          if-no-files-found: error
