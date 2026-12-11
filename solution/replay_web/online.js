@@ -34,7 +34,7 @@
   }
 
   function startWorker() {
-    const active = new Worker("./online-worker.js");
+    const active = new Worker("./online-worker.__COMMIT__.js");
     active.onmessage = ({ data: { id, game, error } }) => {
       const reply = pending.get(id);
       if (!reply) return;
@@ -57,15 +57,17 @@
   }
 
   async function loadRelease() {
-    const response = await fetch("./release.json", { cache: "no-cache" });
-    if (!response.ok) throw new Error("无法加载当前算法版本。");
-    const release = await response.json();
-    if (!/^[0-9a-f]{40}$/.test(release.commit || "") || !release.modules) {
-      throw new Error("算法版本信息无效。");
-    }
+    const response = await fetch("./release.__COMMIT__.json", { cache: "no-cache" });
+    if (!response.ok) throw new Error("无法加载本页对应的算法包，请刷新页面。");
+    const bytes = await response.arrayBuffer();
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+      x => x.toString(16).padStart(2, "0")).join("");
+    if (digest !== "__RELEASE_SHA256__") throw new Error("算法包校验失败，请刷新页面。");
+    const release = JSON.parse(new TextDecoder().decode(bytes));
+    if (release.commit !== "__COMMIT__") throw new Error("算法包与本页版本不同。");
     const version = document.getElementById("build-version");
-    version.textContent = `算法 ${release.commit.slice(0, 8)}`;
-    version.href = `https://github.com/Susuny001/Unknown_Project/commit/${release.commit}`;
+    version.textContent = `算法 ${release.commit.slice(0, 8)} · Q3 ${release.targets["3"]} · Q4 ${release.targets["4"]}`;
+    version.href = `https://github.com/Susuny001/Unknown_Project/tree/${release.commit}/solution`;
     version.hidden = false;
     return release;
   }
@@ -85,7 +87,10 @@
         ? { id, custom, modules }
         : { id, question, seed, modules });
     });
-    game.algorithm_commit = release.commit;
+    const expected = release.targets[String(question)];
+    if (game.algorithm_commit !== release.commit || game.algorithm_entrypoint !== expected) {
+      throw new Error("运行算法与已显示版本不符，回放未保存。");
+    }
     await historyOperation("readwrite", (store) => store.put(game));
     return game;
   }
