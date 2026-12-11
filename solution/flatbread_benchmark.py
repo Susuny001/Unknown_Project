@@ -9,7 +9,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Literal
 
-from flatbread_search import solve
+from flatbread_active import TARGETS, run_active
 from flatbread_simulator import TIME_LIMITS, Simulator, generate
 
 
@@ -62,9 +62,11 @@ def evaluate(question: int, seed: int, rounds: int, log_dir: Path | None = None,
                                 if error.result.field_covered and proof.time is not None else None),
                 }
         else:
-            solve(simulation.robot, question)
+            _, evidence = run_active(simulation.robot, question)
         wall_seconds = perf_counter() - start
         result = simulation.result()
+        if not joint_q4 and not exact_q4 and evidence is not None:
+            result["course_strategy"] = evidence
         finish = result["collection_time_s"] if clock == "last-bite" else result["time_until_strategy_stops_s"]
         mean = finish / result["total"] if finish is not None else None
         result.update(seconds_per_flatbread=mean, acceptance_clock=clock,
@@ -92,6 +94,8 @@ def evaluate(question: int, seed: int, rounds: int, log_dir: Path | None = None,
             break
     return {
         "question": question, "threshold_seconds": TIME_LIMITS[question],
+        "algorithm_entrypoint": ("flatbread_q4.solve_q4" if joint_q4 else
+                                 "flatbread_q4_certified.solve_q4_exact" if exact_q4 else TARGETS[question]),
         "joint_q4": joint_q4, "exact_q4": exact_q4, "acceptance_clock": clock,
         "start_seed": seed, "rounds": len(results), "longest_streak": longest,
         "first_accepted_streak_seeds": first_pass, "passes_10_in_a_row": first_pass is not None,
