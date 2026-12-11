@@ -46,7 +46,7 @@ class Pipe {
        const part=buffer.slice(0,at);buffer=buffer.slice(at+1);if(!part)continue;
        const msg=JSON.parse(part), promise=this.pending.get(msg.id);
        if(promise){this.pending.delete(msg.id);clearTimeout(promise.timer);
-         if(msg.error)promise.reject(new Error(promise.method+": "+msg.error.message));
+         if(msg.error)promise.reject(Object.assign(new Error(promise.method+": "+msg.error.message),{code:msg.error.code}));
          else promise.resolve(msg.result||{});
        }else if(msg.method)onEvent(msg);
      }
@@ -103,9 +103,20 @@ function isolationPolicyTest(){
    {ipv6Routes:[{type:"unicast",dev:"lo"}]}]) assert.throws(()=>proveIsolation({...good,...bad}));
  console.log("isolation proof rejects shared namespace, missing/additional links, live addresses and usable routes");
 }
+// Chrome may expose Fetch on a page but not on its dedicated Worker target.
+function mayUsePageGate(type,code,parentArmed) {
+ return type==="worker" && code===-32601 && parentArmed===true;
+}
+function testTargetPolicy() {
+ assert(mayUsePageGate("worker",-32601,true));
+ for(const row of [["page",-32601,true],["iframe",-32601,true],["shared_worker",-32601,true],
+    ["worker",-32601,false],["worker",-32000,true],["worker",undefined,true]])
+   assert(!mayUsePageGate(...row));
+}
 async function verify(sha,site,cache,exe,output){
  const allow=rules(sha), bytes=new Map(), requests=[], ready=new Map(), sessions=new Map(), errors=[];
- const evidence={testedSha:sha,seed:71,network:"isolated namespace; all browser requests fulfilled locally",requests,errors};
+ const gateSessions=new Set(), targetGates=[], workerFailures=[], workerRequests=new Map();let testPage;
+ const evidence={testedSha:sha,seed:71,targetGates,workerFailures,network:"isolated namespace; all browser requests fulfilled locally",requests,errors};
  fs.mkdirSync(output,{recursive:true});
  for(const [url,[type,name]] of allow){
    const data=fs.readFileSync(path.join(type==="project"?site:cache,name));
@@ -133,7 +144,24 @@ async function verify(sha,site,cache,exe,output){
    if(m.method==="Target.attachedToTarget"){
      const child=p.sessionId, type=p.targetInfo.type;sessions.set(child,type);
      if(["page","iframe","worker","shared_worker","service_worker"].includes(type)){
-       await transport.cmd("Fetch.enable",{patterns:[{urlPattern:"http://*/*"},{urlPattern:"https://*/*"}]},child);
+       let mode="direct";
+       try {
+         await transport.cmd("Fetch.enable",{patterns:[{urlPattern:"http://*/*"},{urlPattern:"https://*/*"}]},child);
+         gateSessions.add(child);
+       } catch(err) {
+         // No carte blanche for a failed gate. Only exact METHOD_NOT_FOUND from
+         // the genuine dedicated Worker may use the *already armed* test page.
+         const parentArmed=!!testPage && gateSessions.has(testPage) &&
+           (!sid || gateSessions.has(sid) || sid===testPage);
+         if(!mayUsePageGate(type,err.code,parentArmed))
+           throw new Error("target "+type+" Fetch.enable ("+err.code+"): "+err.message);
+         if(p.targetInfo.url && p.targetInfo.url!==ROOT+"online-worker."+sha+".js")
+           throw new Error("unexpected dedicated Worker: "+p.targetInfo.url);
+         mode="parent-page (must prove interception)";
+         // Observation only: no request is ever continued onto the real network.
+         await transport.cmd("Network.enable",{},child);
+       }
+       targetGates.push({type,mode,url:p.targetInfo.url});console.log("CDP request gate:",type,mode);
        if(type==="page"||type==="iframe"){
          await transport.cmd("Target.setAutoAttach",attached,child);
          await transport.cmd("Page.enable",{},child);
@@ -142,11 +170,28 @@ async function verify(sha,site,cache,exe,output){
      if(p.waitingForDebugger)await transport.cmd("Runtime.runIfWaitingForDebugger",{},child);
      ready.set(p.targetInfo.targetId,child);
    }
+   if(sessions.get(sid)==="worker" && m.method==="Network.requestWillBeSent"){
+     const u=p.request.url;
+     if(/^https?:/.test(u)){
+       workerRequests.set(sid+":"+p.requestId,u);
+       if(!allow.has(u) && !DENY.includes(u))throw new Error("unexpected native worker request: "+u);
+     }
+   }
+   if(sessions.get(sid)==="worker" && m.method==="Network.loadingFailed"){
+     const u=workerRequests.get(sid+":"+p.requestId);
+     if(u && allow.has(u)){
+       workerFailures.push({url:u,reason:p.errorText});
+       // An allowed native request that cannot reach the page fixture is a
+       // transport failure, not a passed CORS/worker check or a reason to go online.
+       if(!requests.some(x=>x.url===u && x.served))
+         throw new Error("native worker request not served by fixture: "+u+" ("+p.errorText+")");
+     }
+   }
    if(m.method==="Fetch.requestPaused"){
      const u=p.request.url, item=allow.get(u), method=p.request.method;
      if(!item || method!=="GET"){
        const expected=DENY.includes(u)||u==="https://susuny001.github.io/favicon.ico";
-       requests.push({url:u,method,blocked:true,expected});
+       requests.push({url:u,method,blocked:true,expected,gate:sessions.get(sid)});
        await transport.cmd("Fetch.failRequest",{requestId:p.requestId,errorReason:"BlockedByClient"},sid);
        if(!expected)throw new Error("unapproved request rejected: "+u);
      }else{
@@ -171,7 +216,7 @@ async function verify(sha,site,cache,exe,output){
    await transport.cmd("Browser.setDownloadBehavior",{behavior:"allow",downloadPath:download});
    await transport.cmd("Target.setAutoAttach",attached);
    const {targetId}=await transport.cmd("Target.createTarget",{url:"about:blank"});
-   const s=await until(()=>ready.get(targetId),"page target",15000);
+   const s=await until(()=>ready.get(targetId),"page target",15000);testPage=s;
    async function evalPage(expression){
      const got=await transport.cmd("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true,userGesture:true},s);
      if(got.exceptionDetails)throw new Error(got.exceptionDetails.exception?.description||got.exceptionDetails.text);
@@ -204,7 +249,19 @@ async function verify(sha,site,cache,exe,output){
    assert.equal(game.result.course_strategy.id,"q3.fixed-open-dp.v1");
    assert(game.result.course_strategy.fixed_order_calls>0);
    assert(game.result.complete && game.result.eaten>0 && game.result.eaten===game.result.total);
-   assert([...sessions.values()].includes("worker"),"real Worker target not observed");
+   const realWorkers=[...sessions].filter(([,kind])=>kind==="worker");
+   assert.equal(realWorkers.length,1,"expected one genuine course Worker");
+   // Prove the native fetch issued INSIDE the Worker actually hit an armed
+   // allowlist gate; an OS no-route error on its own does not satisfy this.
+   for (const url of DENY) {
+     const prior=requests.length;
+     const result=await transport.cmd("Runtime.evaluate",{expression:
+       "(async()=>{try{await fetch("+JSON.stringify(url)+",{mode:'no-cors'});return false}catch{return true}})()",
+       awaitPromise:true,returnByValue:true},realWorkers[0][0]);
+     assert(result.result?.value===true && !result.exceptionDetails &&
+       requests.slice(prior).some(x=>x.url===url && x.blocked),"Worker rejection was not observed at an exact allowlist gate");
+   }
+   evidence.workerGateNegativeProbes=DENY.length;
    for(const f of Object.keys(PINS))assert(requests.some(x=>x.name===f && x.served),"unused required runtime: "+f);
    assert(requests.some(x=>x.name==="online-worker."+sha+".js" && x.served));
    assert(!fatal);assert(!requests.some(x=>x.blocked && !x.expected));
@@ -222,6 +279,6 @@ async function verify(sha,site,cache,exe,output){
  }
 }
 if(require.main===module){
- policyTest();isolationPolicyTest();
+ policyTest();isolationPolicyTest();testTargetPolicy();
  if(process.argv[2]!=="--self-test")verify(...process.argv.slice(2)).catch(e=>{console.error(e);process.exitCode=1;});
 }
