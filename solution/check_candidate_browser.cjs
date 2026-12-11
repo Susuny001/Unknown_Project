@@ -3,7 +3,7 @@
  * never via a debugging TCP port or a localhost site. Every HTTP request is either
  * fulfilled from the candidate/verified runtime or explicitly blocked before DNS. */
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os");
-const {spawn} = require("node:child_process"), {createHash} = require("node:crypto");
+const {spawn,execFileSync} = require("node:child_process"), {createHash} = require("node:crypto");
 const assert = require("node:assert/strict");
 const ROOT = "https://susuny001.github.io/Unknown_Project/";
 const RT = ["https://fastly.jsdelivr.net/pyodide/v0.27.7/full/","https://cdn.jsdelivr.net/pyodide/v0.27.7/full/"];
@@ -63,6 +63,46 @@ class Pipe {
    });
  }
 }
+// /sys/class/net belongs to the inherited sysfs mount. RTNETLINK queries, unlike
+// that directory, are answered by the network namespace of this process.
+function proveDistinct(parent,child) {
+ const ns=id=>{assert.match(id,/^\d+:\d+$/);return id.split(":").map(BigInt);};
+ const [outerDev,outerIno]=ns(parent), [innerDev,innerIno]=ns(child);
+ assert.equal(innerDev,outerDev,"unexpected nsfs device");
+ assert.notEqual(innerIno,outerIno,"Chrome would share the parent network namespace");
+}
+function proveIsolation(n) {
+ proveDistinct(n.parent,n.child);
+ assert.equal(n.links.length,1,"new namespace must contain exactly one link");
+ const lo=n.links[0];
+ assert(lo.ifindex===1 && lo.link_type==="loopback" && lo.flags.includes("LOOPBACK") && !lo.flags.includes("UP"),
+   "the sole kernel link must be an inactive loopback");
+ assert(n.addresses.length===1 && n.addresses[0].ifindex===lo.ifindex &&
+   n.addresses[0].count===0,"a configured address exists");
+ for (const route of [...n.ipv4Routes,...n.ipv6Routes])
+   assert(["unreachable","prohibit","blackhole"].includes(route.type),"a usable or unknown route exists");
+}
+function readIsolation() {
+ const s=fs.statSync("/proc/self/ns/net",{bigint:true});
+ const ip=(...args)=>{const value=JSON.parse(execFileSync("ip",["-j",...args],{encoding:"utf8",timeout:5000}));
+   assert(Array.isArray(value),"malformed RTNETLINK response");return value;};
+ const parent=process.env.COURSE_PARENT_NETNS,child=String(s.dev)+":"+String(s.ino);
+ proveDistinct(parent,child); // Do not collect host interface metadata if isolation failed.
+ const routes=family=>ip(family,"route","show","table","all").map(r=>({type:r.type||"unicast"}));
+ return {parent,child,links:ip("link","show").map(({ifindex,link_type,flags})=>({ifindex,link_type,flags})),
+   addresses:ip("address","show").map(a=>({ifindex:a.ifindex,count:Array.isArray(a.addr_info)?a.addr_info.length:null})),
+   ipv4Routes:routes("-4"),ipv6Routes:routes("-6")};
+}
+function isolationPolicyTest(){
+ const good={parent:"4:101",child:"4:102",links:[{ifindex:1,link_type:"loopback",flags:["LOOPBACK"]}],
+   addresses:[{ifindex:1,count:0}],ipv4Routes:[],ipv6Routes:[]};
+ proveIsolation(good);
+ for(const bad of [{parent:undefined},{child:good.parent},{links:[]},{links:[...good.links,{ifindex:2}]},
+   {links:[{...good.links[0],flags:["LOOPBACK","UP"]}]},{links:[{...good.links[0],link_type:"ether"}]},
+   {addresses:[{ifindex:1,count:1}]},{ipv4Routes:[{dst:"default"}]},
+   {ipv6Routes:[{type:"unicast",dev:"lo"}]}]) assert.throws(()=>proveIsolation({...good,...bad}));
+ console.log("isolation proof rejects shared namespace, missing/additional links, live addresses and usable routes");
+}
 async function verify(sha,site,cache,exe,output){
  const allow=rules(sha), bytes=new Map(), requests=[], ready=new Map(), sessions=new Map(), errors=[];
  const evidence={testedSha:sha,seed:71,network:"isolated namespace; all browser requests fulfilled locally",requests,errors};
@@ -74,7 +114,10 @@ async function verify(sha,site,cache,exe,output){
  }
  // No Chrome launch unless OS-level isolation was set outside this process.
  assert(process.getuid() !== 0,"run Chrome as the unprivileged runner");
- assert(fs.readdirSync("/sys/class/net").every(n=>n==="lo"),"Chrome requires isolated network namespace");
+ const netns=readIsolation();
+ fs.writeFileSync(path.join(output,"netns.json"),JSON.stringify(netns,null,2));
+ proveIsolation(netns);evidence.netns=netns;
+ console.log("Fresh isolated netns:",netns.parent,"->",netns.child,"(kernel: one down loopback; no configured addresses or usable routes)");
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),"course-chrome-"));
  const download=path.join(profile,"downloads");fs.mkdirSync(download);
  const proc=spawn(exe,["--remote-debugging-pipe","--headless=new","--no-first-run","--no-startup-window",
@@ -179,6 +222,6 @@ async function verify(sha,site,cache,exe,output){
  }
 }
 if(require.main===module){
- policyTest();
+ policyTest();isolationPolicyTest();
  if(process.argv[2]!=="--self-test")verify(...process.argv.slice(2)).catch(e=>{console.error(e);process.exitCode=1;});
 }

@@ -45,8 +45,9 @@ jobs:
           test -x "$chrome"
           "$chrome" --version
           mkdir -p "$RUNNER_TEMP/course-browser-evidence"
+          parent_netns="$(stat -Lc '%d:%i' /proc/self/ns/net)"
           sudo -n unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
-            env HOME="$HOME" PATH="$PATH" node solution/check_candidate_browser.cjs "$EXPECTED_SHA" \
+            env HOME="$HOME" PATH="$PATH" COURSE_PARENT_NETNS="$parent_netns" node solution/check_candidate_browser.cjs "$EXPECTED_SHA" \
             "$RUNNER_TEMP/site" "$RUNNER_TEMP/course-runtime" "$chrome" "$RUNNER_TEMP/course-browser-evidence"
       - name: Save browser evidence, including a failure report when available
         if: always()
