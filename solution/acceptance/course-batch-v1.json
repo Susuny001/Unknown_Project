@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "status": "input-only-unscored",
+  "baseline_ref": "fc33941c813dbae1782a96b7715094e931c1d126",
+  "candidate_ref": null,
+  "baseline_policy": "default solve, no q4-joint/q4-exact",
+  "seed_rule": "uint32be(sha256(UTF8('Unknown_Project/course-acceptance/v1/Q'+question))[0:4]) + i, i=0..9",
+  "log_schema": "benchmark-log-dir-v1",
+  "clock": "time_until_strategy_stops_s",
+  "metric": "seconds-per-item",
+  "comparison": "<=",
+  "rounds": 10,
+  "runtime_for_input_hash": "CPython 3.12.16, Linux x86_64",
+  "cases": {
+    "3": {
+      "start_seed": 2012860143,
+      "end_seed": 2012860152,
+      "inputs_sha256": "5d57463ef047d06575e5a3c7bab831bd6c2b118f336cb95559f71652af0c52ef",
+      "thresholds": [
+        200
+      ]
+    },
+    "4": {
+      "start_seed": 488298158,
+      "end_seed": 488298167,
+      "inputs_sha256": "2e8e7b2476841e88c354787749219762e336731ba7098f40bb62ff36d2c29637",
+      "thresholds": [
+        500,
+        450,
+        400,
+        350
+      ]
+    }
+  }
+}
