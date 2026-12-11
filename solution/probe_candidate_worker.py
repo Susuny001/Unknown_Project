@@ -24,9 +24,24 @@ def main():
                 module, attr = target.rsplit(".", 1)
                 fake = sys.modules.setdefault(module, types.ModuleType(module))
                 setattr(fake, attr, lambda robot, tag=target: {"probe": tag})
+            # A no-op routing probe performs no scans. Keep the real Q3 result
+            # qualifier; its numerical geometry is unnecessary on this empty set.
+            # Never certify an observation or silently handle a nonempty fixture.
+            geometry = sys.modules.setdefault("flatbread_q3", types.ModuleType("flatbread_q3"))
+
+            def empty_field_only(stations):
+                if stations:
+                    raise AssertionError("dispatch-only geometry received actual scan stations")
+                return False
+
+            geometry.field_covered = empty_field_only
         engine = {}
         exec(compile(request["bootstrap"], "<worker-python>", "exec"), engine)
         output = json.loads(engine[request["name"]](*request["args"]))
+        if "--real" not in sys.argv and output["scenario"]["question"] == 3:
+            report = output["result"]["q3_eligibility"]
+            assert report["eligible"] is False and report["full_field"] is False
+            assert report["all_collected"] is False and report["fully_checked_stations"] == 0
         if "--real" in sys.argv and output["scenario"]["question"] == 3:
             proof = output["result"]["course_strategy"]
             assert proof["id"] == "q3.native-v1-family-splice.v7" and proof["families_compared"] > 0
