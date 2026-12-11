@@ -1,13 +1,15 @@
 "use strict";
 
-// The static candidate contains no Python/Wasm engine. Never fetch an interpreter.
-// A trusted preloaded offline host is used by the candidate's contract tests only.
+const runtimes = [
+  "https://fastly.jsdelivr.net/pyodide/v0.27.7/full/",
+  "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/",
+];
 let engine;
-async function prepare(modules) {
-  if (typeof self.openBundledPython !== "function") {
-    throw new Error("候选包未随附离线 Python 运行环境；网页开局暂不可用。");
-  }
-  const python = await self.openBundledPython();
+
+async function loadRuntime(modules, runtime) {
+  importScripts(`${runtime}pyodide.js`);
+  const python = await loadPyodide({ indexURL: runtime });
+  await python.loadPackage("numpy");
   for (const [name, source] of Object.entries(modules)) {
     python.FS.writeFile(`/home/pyodide/${name}`, source);
   }
@@ -23,10 +25,22 @@ def encode_game(question, seed):
 def encode_custom(payload):
     return json.dumps(play_custom(json.loads(payload)))
 `);
-  return {game: python.globals.get("encode_game"), custom: python.globals.get("encode_custom")};
+  return {
+    game: python.globals.get("encode_game"),
+    custom: python.globals.get("encode_custom"),
+  };
 }
 
-self.onmessage = async ({data: {id, question, seed, custom, modules}}) => {
+async function prepare(modules) {
+  let failure;
+  for (const runtime of runtimes) {
+    try { return await loadRuntime(modules, runtime); }
+    catch (error) { failure = error; }
+  }
+  throw failure || new Error("模拟器加载失败，请重试。");
+}
+
+self.onmessage = async ({ data: { id, question, seed, custom, modules } }) => {
   try {
     engine ??= prepare(modules);
     const encode = await engine;
@@ -34,9 +48,9 @@ self.onmessage = async ({data: {id, question, seed, custom, modules}}) => {
       ? JSON.parse(encode.custom(JSON.stringify(custom)))
       : JSON.parse(encode.game(question, String(seed)));
     game.algorithm_commit = "__COMMIT__";
-    self.postMessage({id, game});
+    self.postMessage({ id, game });
   } catch (error) {
     engine = null;
-    self.postMessage({id, error: error.message || String(error)});
+    self.postMessage({ id, error: error.message || String(error) });
   }
 };
