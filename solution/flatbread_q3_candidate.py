@@ -79,7 +79,12 @@ def solve_course_q3(robot):
     owner = getattr(robot.move,"__self__",None)
     if type(owner) is not Simulator or owner.robot is not robot:
         raise ValueError("this candidate accepts only the in-memory course simulator")
-    policy = CourseQ3(robot)
+    return _run_and_receipt(CourseQ3(robot))
+
+
+def _run_and_receipt(policy):
+    if type(policy) is not CourseQ3:
+        raise ValueError("expected course Q3 policy")
     policy.run()
     return {"id":POLICY_ID,"fixed_order_calls":policy.fixed_order_calls,
             "eligible_lists":policy.exact_calls,"chain_dp_lists":policy.chain_calls}
