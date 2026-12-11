@@ -34,7 +34,7 @@ class Worker {
       this.onmessage({data});
     }};
     const fakePython = {
-
+      async loadPackage(name){assert.equal(name,"numpy");},
       FS:{writeFile(name, text){modules[name.replace(/^\/home\/pyodide\//,"")]=text;}},
       runPython(code){bootstrap=code;},
       globals:{get(name){return (...args)=>{
@@ -46,8 +46,8 @@ class Worker {
         return result.stdout;
       };}}
     };
-    self.openBundledPython = async()=>fakePython;
-    vm.runInNewContext(file(url).toString(), {self}, {filename:url});
+    vm.runInNewContext(file(url).toString(), {self,importScripts:()=>undefined,
+      loadPyodide: async()=>fakePython}, {filename:url});
     this.send = message=>self.onmessage({data:message});
   }
   postMessage(message){this.send(message).catch(error=>this.onerror(error));}
@@ -65,12 +65,6 @@ const context={window,Worker,crypto:webcrypto,TextDecoder,Uint8Array,Uint32Array
 vm.runInNewContext(file(`online.${sha}.js`).toString(),context);
 const api=window.replayOnline;
 async function verify() {
-  // In the actual published candidate no host factory is present. Fail locally, without I/O.
-  let stopped;
-  const offline = {postMessage:data=>{stopped=data;}};
-  vm.runInNewContext(file(`online-worker.${sha}.js`).toString(),{self:offline});
-  await offline.onmessage({data:{id:0,question:3,seed:71,modules:{}}});
-  assert.equal(stopped.id,0);assert.match(stopped.error,/未随附离线/);
   const rel=await api.loadRelease();
   assert.equal(label.hidden,false);
   assert.equal(label.textContent,`算法 ${sha.slice(0,8)} · Q3 ${expected.targets["3"]} · Q4 ${expected.targets["4"]}`);
