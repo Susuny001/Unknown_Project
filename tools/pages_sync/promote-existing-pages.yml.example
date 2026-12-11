@@ -1,0 +1,81 @@
+name: Promote verified candidate to existing Pages
+on:
+  workflow_run:
+    workflows: ["Candidate Pages consistency"]
+    types: [completed]
+    branches: [dot/pages-q3-q4-candidate]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Successful push run for the current candidate HEAD"
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: flatbread-pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'Susuny001/Unknown_Project' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    permissions: {actions: read, contents: read}
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+      index: ${{ steps.verify.outputs.index }}
+      release: ${{ steps.verify.outputs.release }}
+      worker: ${{ steps.verify.outputs.worker }}
+      prior_release: ${{ steps.verify.outputs.prior_release }}
+      prior_index: ${{ steps.verify.outputs.prior_index }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: tools/pages_sync
+          sparse-checkout-cone-mode: true
+      - name: Validate provenanced archives and preserve the original site
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: |
+          python3 tools/pages_sync/promote.py prepare "$RUN_ID" tools/pages_sync/production-baseline.zip "$RUNNER_TEMP/site"
+          # Preserve hidden static assets (including .well-known and .nojekyll).
+          tar --format=posix -cf "$RUNNER_TEMP/artifact.tar" -C "$RUNNER_TEMP/site" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          if-no-files-found: error
+          # Use the repository’s maximum configured retention for recovery; do not prune the site.
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions: {actions: read, contents: read, pages: write, id-token: write}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+      EXPECT: ${{ needs.prepare.outputs.sha }}
+      INDEX: ${{ needs.prepare.outputs.index }}
+      RELEASE: ${{ needs.prepare.outputs.release }}
+      WORKER: ${{ needs.prepare.outputs.worker }}
+      OLD_RELEASE: ${{ needs.prepare.outputs.prior_release }}
+      OLD_INDEX: ${{ needs.prepare.outputs.prior_index }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: tools/pages_sync
+      - name: After approval and under the publishing lock, reject stale output or a second publisher
+        run: python3 tools/pages_sync/promote.py last-check "$RUN_ID" "$EXPECT" "$OLD_RELEASE" "$OLD_INDEX"
+      - id: deploy
+        uses: actions/deploy-pages@v4
+      - name: Confirm the existing public URL actually serves this SHA
+        run: python3 tools/pages_sync/promote.py check-live "$EXPECT" "$INDEX" "$RELEASE" "$WORKER"
