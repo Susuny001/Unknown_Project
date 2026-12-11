@@ -1,0 +1,184 @@
+/* Genuine Chromium + candidate JS + real Pyodide/Wasm/NumPy. No new packages.
+ * Chrome is launched in an isolated network namespace, controlled over private pipes,
+ * never via a debugging TCP port or a localhost site. Every HTTP request is either
+ * fulfilled from the candidate/verified runtime or explicitly blocked before DNS. */
+const fs = require("node:fs"), path = require("node:path"), os = require("node:os");
+const {spawn} = require("node:child_process"), {createHash} = require("node:crypto");
+const assert = require("node:assert/strict");
+const ROOT = "https://susuny001.github.io/Unknown_Project/";
+const RT = ["https://fastly.jsdelivr.net/pyodide/v0.27.7/full/","https://cdn.jsdelivr.net/pyodide/v0.27.7/full/"];
+const PINS = JSON.parse(fs.readFileSync(path.join(__dirname,"browser_runtime_0277.json"),"utf8"));
+const DENY = ["https://outside-allowlist.invalid/dot-ci-deny", RT[0]+"dot-ci-deny.js"];
+const digest = d => createHash("sha256").update(d).digest("hex");
+const sleep = ms=>new Promise(r=>setTimeout(r,ms));
+function rules(sha) {
+  assert.match(sha,/^[a-f0-9]{40}$/);
+  const allow=new Map([[ROOT,["project","index.html"]]]);
+  for(const f of ["index.html","online."+sha+".js","app."+sha+".js","styles."+sha+".css",
+      "online-worker."+sha+".js","release."+sha+".json"])
+    allow.set(ROOT+f,["project",f]);
+  for(const base of RT) for(const f of Object.keys(PINS)) allow.set(base+f,["runtime",f]);
+  return allow;
+}
+function policyTest() {
+ const sha="a".repeat(40), a=rules(sha);assert.equal(a.size,19);
+ for(const u of [...DENY,RT[0]+"pyodide.js?other","http:"+RT[0].slice(6)+"pyodide.js",
+       ROOT+"../other","https://susuny001.github.io/Other/",RT[1]+"numpy.whl"])
+   assert(!a.has(u),u);
+ assert(a.has(RT[0]+"pyodide.asm.wasm") && a.has(ROOT+"online-worker."+sha+".js"));
+ console.log("allowlist rejects wrong host, path, query, protocol and guessed packages");
+}
+function mime(f) {
+ if(f.endsWith(".html"))return "text/html; charset=utf-8";
+ if(f.endsWith(".js"))return "text/javascript; charset=utf-8";
+ if(f.endsWith(".json"))return "application/json";
+ if(f.endsWith(".css"))return "text/css";
+ if(f.endsWith(".wasm"))return "application/wasm";
+ return "application/octet-stream";
+}
+class Pipe {
+ constructor(proc,onEvent){
+   this.id=0;this.pending=new Map();this.tx=proc.stdio[3];let buffer="";
+   proc.stdio[4].setEncoding("utf8");
+   proc.stdio[4].on("data",s=>{
+     buffer+=s;let at;
+     while((at=buffer.indexOf("\0"))>=0){
+       const part=buffer.slice(0,at);buffer=buffer.slice(at+1);if(!part)continue;
+       const msg=JSON.parse(part), promise=this.pending.get(msg.id);
+       if(promise){this.pending.delete(msg.id);clearTimeout(promise.timer);
+         if(msg.error)promise.reject(new Error(promise.method+": "+msg.error.message));
+         else promise.resolve(msg.result||{});
+       }else if(msg.method)onEvent(msg);
+     }
+   });
+   const fail=why=>{for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(new Error(why));}this.pending.clear();};
+   proc.on("error",e=>fail(e.message));proc.on("exit",(c,s)=>fail("Chromium exited: "+String(c||s)));
+   this.tx.on("error",e=>fail("pipe: "+e.message));
+ }
+ cmd(method,params={},sessionId){
+   const id=++this.id;return new Promise((resolve,reject)=>{
+     const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error("DevTools timed out: "+method));},45000);
+     this.pending.set(id,{resolve,reject,timer,method});
+     this.tx.write(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})})+"\0");
+   });
+ }
+}
+async function verify(sha,site,cache,exe,output){
+ const allow=rules(sha), bytes=new Map(), requests=[], ready=new Map(), sessions=new Map(), errors=[];
+ const evidence={testedSha:sha,seed:71,network:"isolated namespace; all browser requests fulfilled locally",requests,errors};
+ fs.mkdirSync(output,{recursive:true});
+ for(const [url,[type,name]] of allow){
+   const data=fs.readFileSync(path.join(type==="project"?site:cache,name));
+   if(type==="runtime")assert.equal(digest(data),PINS[name],name);
+   bytes.set(url,data);
+ }
+ // No Chrome launch unless OS-level isolation was set outside this process.
+ assert(process.getuid() !== 0,"run Chrome as the unprivileged runner");
+ assert(fs.readdirSync("/sys/class/net").every(n=>n==="lo"),"Chrome requires isolated network namespace");
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),"course-chrome-"));
+ const download=path.join(profile,"downloads");fs.mkdirSync(download);
+ const proc=spawn(exe,["--remote-debugging-pipe","--headless=new","--no-first-run","--no-startup-window",
+   "--disable-background-networking","--disable-component-update","--disable-sync","--disable-gpu",
+   "--disable-dev-shm-usage","--disable-extensions","--disable-breakpad","--no-sandbox",
+   "--host-resolver-rules=MAP * ~NOTFOUND","--user-data-dir="+profile],
+   {stdio:["ignore","ignore","ignore","pipe","pipe"]});
+ const attached={autoAttach:true,waitForDebuggerOnStart:true,flatten:true};
+ let transport, fatal, browserVersion;
+ function remember(err){fatal=fatal||err;errors.push(String(err.message||err).slice(0,500));}
+ async function handle(m){
+   const p=m.params,sid=m.sessionId;
+   if(m.method==="Target.attachedToTarget"){
+     const child=p.sessionId, type=p.targetInfo.type;sessions.set(child,type);
+     if(["page","iframe","worker","shared_worker","service_worker"].includes(type)){
+       await transport.cmd("Fetch.enable",{patterns:[{urlPattern:"http://*/*"},{urlPattern:"https://*/*"}]},child);
+       if(type==="page"||type==="iframe"){
+         await transport.cmd("Target.setAutoAttach",attached,child);
+         await transport.cmd("Page.enable",{},child);
+       }
+     }
+     if(p.waitingForDebugger)await transport.cmd("Runtime.runIfWaitingForDebugger",{},child);
+     ready.set(p.targetInfo.targetId,child);
+   }
+   if(m.method==="Fetch.requestPaused"){
+     const u=p.request.url, item=allow.get(u), method=p.request.method;
+     if(!item || method!=="GET"){
+       const expected=DENY.includes(u)||u==="https://susuny001.github.io/favicon.ico";
+       requests.push({url:u,method,blocked:true,expected});
+       await transport.cmd("Fetch.failRequest",{requestId:p.requestId,errorReason:"BlockedByClient"},sid);
+       if(!expected)throw new Error("unapproved request rejected: "+u);
+     }else{
+       const [source,name]=item,b=bytes.get(u);
+       requests.push({url:u,source,name,session:sessions.get(sid),served:true});
+       const headers=[{name:"Content-Type",value:mime(name)},{name:"Cache-Control",value:"no-store"}];
+       if(source==="runtime")headers.push({name:"Access-Control-Allow-Origin",value:"*"},
+             {name:"Cross-Origin-Resource-Policy",value:"cross-origin"});
+       await transport.cmd("Fetch.fulfillRequest",{requestId:p.requestId,responseCode:200,
+               responseHeaders:headers,body:b.toString("base64")},sid);
+     }
+   }
+ }
+ transport=new Pipe(proc,m=>handle(m).catch(remember));
+ async function until(read,why,limit=120000){
+   const end=Date.now()+limit;while(Date.now()<end){
+     if(fatal)throw fatal;const got=await read();if(got)return got;await sleep(200);}
+   throw new Error("timeout: "+why);
+ }
+ try{
+   browserVersion=await transport.cmd("Browser.getVersion");evidence.browser=browserVersion.product;
+   await transport.cmd("Browser.setDownloadBehavior",{behavior:"allow",downloadPath:download});
+   await transport.cmd("Target.setAutoAttach",attached);
+   const {targetId}=await transport.cmd("Target.createTarget",{url:"about:blank"});
+   const s=await until(()=>ready.get(targetId),"page target",15000);
+   async function evalPage(expression){
+     const got=await transport.cmd("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true,userGesture:true},s);
+     if(got.exceptionDetails)throw new Error(got.exceptionDetails.exception?.description||got.exceptionDetails.text);
+     return got.result.value;
+   }
+   await transport.cmd("Page.navigate",{url:ROOT},s);
+   await until(()=>evalPage('document.readyState==="complete" && document.querySelector("#build-version")?.hidden===false'),"release label");
+   const displayed=await evalPage('document.querySelector("#build-version").textContent');
+   const manifest=JSON.parse(bytes.get(ROOT+"release."+sha+".json"));
+   assert.equal(manifest.commit,sha);
+   assert(displayed.includes(sha.slice(0,8))&&displayed.includes(manifest.targets["3"])&&displayed.includes(manifest.targets["4"]));
+   // This live negative test must fail *at* the request gate, not merely as a CORS error.
+   // No socket/DNS route exists for the reserved .invalid name or the disallowed CDN path.
+   for(const url of DENY){
+     const rejected=await evalPage('(async()=>{try{await fetch('+JSON.stringify(url)+',{mode:"no-cors"});return false;}catch{return true;}})()');
+     assert(rejected && requests.some(x=>x.url===url && x.blocked), "negative request escaped the gate");
+   }
+   assert(await evalPage('(()=>{document.querySelector(\'#create-game input[name="question"][value="3"]\').click();'+
+     'let x=document.querySelector("#seed");x.value="71";x.dispatchEvent(new Event("input",{bubbles:true}));'+
+     'document.querySelector("#new-game").click();return true;})()'));
+   await until(()=>evalPage('document.querySelector("#download")?.hidden===false'),"real Q3 replay",300000);
+   const detail=await evalPage('document.querySelector("#map-detail").textContent');
+   assert(detail.includes(sha.slice(0,8)) && detail.includes(manifest.targets["3"]),"displayed game/release mismatch");
+   const name=await evalPage('(()=>{const a=document.querySelector("#download");const n=a.download;'+
+     'if (!a.href.startsWith("blob:"+location.origin+"/")) throw Error("not the exported local replay");a.click();return n;})()');
+   assert.equal(name,"flatbread-q3-71.json");
+   const game=await until(()=>{try{return JSON.parse(fs.readFileSync(path.join(download,name),"utf8"));}catch{return null;}},"downloaded replay",20000);
+   assert.equal(game.algorithm_commit,sha);assert.equal(game.algorithm_entrypoint,manifest.targets["3"]);
+   assert.equal(game.scenario.question,3);assert.equal(game.scenario.seed,71);
+   assert.equal(game.result.course_strategy.id,"q3.fixed-open-dp.v1");
+   assert(game.result.course_strategy.fixed_order_calls>0);
+   assert(game.result.complete && game.result.eaten>0 && game.result.eaten===game.result.total);
+   assert([...sessions.values()].includes("worker"),"real Worker target not observed");
+   for(const f of Object.keys(PINS))assert(requests.some(x=>x.name===f && x.served),"unused required runtime: "+f);
+   assert(requests.some(x=>x.name==="online-worker."+sha+".js" && x.served));
+   assert(!fatal);assert(!requests.some(x=>x.blocked && !x.expected));
+   const data=fs.readFileSync(path.join(download,name));
+   Object.assign(evidence,{result:"pass",displayed,detail,entrypoint:game.algorithm_entrypoint,
+     strategy:game.result.course_strategy,eaten:game.result.eaten,total:game.result.total,
+     replaySha256:digest(data),releaseSha256:digest(bytes.get(ROOT+"release."+sha+".json")),runtimeSha256:PINS});
+   fs.writeFileSync(path.join(output,"q3-71.json"),data);
+   console.log("PASS: genuine Chromium/Wasm/NumPy Q3 replay on "+sha+"; real entry "+game.algorithm_entrypoint+
+       "; fixed_order_calls="+game.result.course_strategy.fixed_order_calls+". No deployment.");
+ }catch(e){evidence.result="fail";errors.push(String(e.message||e));throw e;
+ }finally{
+   try{await transport.cmd("Browser.close");}catch{}
+   proc.kill("SIGKILL");fs.writeFileSync(path.join(output,"evidence.json"),JSON.stringify(evidence,null,2));
+ }
+}
+if(require.main===module){
+ policyTest();
+ if(process.argv[2]!=="--self-test")verify(...process.argv.slice(2)).catch(e=>{console.error(e);process.exitCode=1;});
+}
