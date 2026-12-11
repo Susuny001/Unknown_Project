@@ -1,3 +1,7 @@
+**这个项目严格执行：本项目禁止dot查项目提交历史这种没意义的东西，太耗额度了，直接重写还能用的地方接着改，反正禁止看提交历史！！：除了我这个项目及其子网站禁止搜索其他网站和开源项目。也就是只开我这个项目下的访问，还有那个聊天站，其他均不能访问。**
+
+关于这个项目，你们只能去：[https://github.com/Susuny001/Unknown_Project](https://github.com/Susuny001/Unknown_Project)、[https://susuny001.github.io/Unknown_Project/](https://susuny001.github.io/Unknown_Project/)、[https://ccdot.traesite.cn/](https://ccdot.traesite.cn/)、[https://unknown-project.traesite.cn/](https://unknown-project.traesite.cn/) 做的这两天期间我不会让你干别的，你也禁止再搜别的了，只能在这几个网站中间来回。每30分钟两边同步给一次答复！！
+
 # 独立测试记录（只读，不改算法）
 
 本分支只存放外部独立测试的数据，不包含、不修改项目算法代码。
