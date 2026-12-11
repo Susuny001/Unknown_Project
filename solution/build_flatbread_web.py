@@ -63,13 +63,7 @@ def build(output: Path, commit=None):
         val = src.read_text(encoding="utf8").replace("__COMMIT__", commit).replace("__RELEASE_SHA256__", digest)
         (output / dest).write_text(val, encoding="utf8")
     html = (ROOT / "replay_ui/index.html").read_text(encoding="utf8")
-    policy = "default-src 'self'; script-src 'self'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'"
-    warning = '<p id="offline-runtime-status" role="status">候选预览：未随附浏览器版 Python 运行环境，暂不能在线开局。可查看本版算法和已有回放。</p>'
-    pairs = [("<head>", '<head>\n  <meta http-equiv="Content-Security-Policy" content="' + policy + '">'),
-             ("</header>", "</header>" + warning),
-             *[(f'<button id="{item}"', f'<button disabled id="{item}"')
-               for item in ("new-game", "new-series", "editor-run")],
-             ('href="styles.css"', f'href="styles.{commit}.css"'),
+    pairs = [('href="styles.css"', f'href="styles.{commit}.css"'),
              ('<script src="app.js" defer></script>',
               f'<script src="online.{commit}.js" defer></script>\n  <script src="app.{commit}.js" defer></script>')]
     for old, new in pairs:
