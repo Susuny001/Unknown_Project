@@ -95,10 +95,12 @@ class FamilySpliceQ3(FixedOrderQ3):
 def _run_and_receipt(policy):
     if type(policy) is not FamilySpliceQ3:raise ValueError("expected Q3 family-splice course policy")
     policy.run()
+    covered=bool(field_covered(policy.scouted))
+    reached_cap=len(set(policy.eaten)|set(policy.tracks))>=MAX_FLATBREADS
     return {"id":POLICY_ID,"families_compared":policy.splice_calls,"changed_first":policy.splice_change,
             "change_types":policy.splice_kind,
-            "coverage_certificate":bool(field_covered(policy.scouted)),
-            "count_cap_unruled_out":len(set(policy.eaten)|set(policy.tracks))>=MAX_FLATBREADS,
+            "coverage_certificate":covered, "count_cap_reached":reached_cap,
+            "count_cap_unruled_out":reached_cap and not covered,
             "fixed_order_calls":policy.fixed_order_calls,"eligible_lists":policy.exact_calls,
             "chain_dp_lists":policy.chain_calls}
 

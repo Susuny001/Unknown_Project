@@ -33,7 +33,7 @@ def check(site, head):
         assert (ROOT / name).read_text(encoding="utf8") == source, name
         compile(source, name, "exec")
     assert release["targets"]["3"] == "flatbread_q3_native_splice.solve_course_q3", "Q3 candidate not selected"
-    assert release["targets"]["4"] == "flatbread_q4_tail_candidate.solve_course_q4", "Q4 candidate not selected"
+    assert release["targets"]["4"] == "flatbread_q4_final_station.solve_course_q4", "Q4 candidate not selected"
     tags = Tags()
     tags.feed((site / "index.html").read_text(encoding="utf8"))
     assert tags.labels == 1 and tags.scripts == [f"online.{head}.js", f"app.{head}.js"]

@@ -1,5 +1,16 @@
 "use strict";
 
+// Do not present a capped legacy Q3 game as a qualified result.
+function q3Qualified(game) {
+  const r = game.result;
+  if (Number(game.scenario?.question ?? r.question) !== 3) return true;
+  if (r.q3_eligibility?.rule === "q3.full-field.v1") return r.q3_eligibility.eligible === true;
+  return Number.isInteger(r.total) && r.total < 16 && r.complete === true &&
+    r.course_strategy?.coverage_certificate === true && r.course_strategy?.count_cap_unruled_out === false;
+}
+
+
+
 const $ = (id) => document.getElementById(id);
 const map = $("map");
 const ctx = map.getContext("2d");
@@ -69,10 +80,12 @@ function loadGame(game, autoplay = false) {
   const comparison = result.threshold_inclusive === false ? "<" : "≤";
   const previousClock = Math.abs(result.seconds_per_flatbread - mean) > 1e-8;
   const withinLimit = comparison === "<" ? mean < result.threshold_seconds : mean <= result.threshold_seconds;
-  const passes = previousClock ? result.complete && withinLimit : result.passes;
+  const eligible = q3Qualified(game);
+  const passes = eligible && (previousClock ? result.complete && withinLimit : result.passes);
   verdict.classList.toggle("pass", passes);
   verdict.textContent = result.complete ? `本局${passes ? "达标" : "未达标"} · ${comparison}${result.threshold_seconds}s` : "本局有漏吃";
-  if (previousClock) verdict.textContent += ` · 原计时${result.passes ? "达标" : "未达标"}`;
+  if (result.complete && !eligible) verdict.textContent = "未完成验收 · 缺少全域覆盖凭据";
+  if (eligible && previousClock) verdict.textContent += ` · 原计时${result.passes ? "达标" : "未达标"}`;
   const download = $("download");
   if (online) {
     if (replayDownload) URL.revokeObjectURL(replayDownload);
@@ -797,15 +810,16 @@ async function refreshHistory() {
 
 function loadSeries(games) {
   const misses = games.filter(({ result }) => !result.complete).length;
-  const passes = games.filter(({ result }) => result.passes).length;
+  const invalid = games.filter(game => game.result.complete && !q3Qualified(game)).length;
+  const passes = games.filter(game => q3Qualified(game) && game.result.passes).length;
   let streak = 0;
   let longest = 0;
-  for (const { result } of games) {
-    streak = result.passes ? streak + 1 : 0;
+  for (const game of games) {
+    streak = q3Qualified(game) && game.result.passes ? streak + 1 : 0;
     longest = Math.max(longest, streak);
   }
   const verdict = $("series-result");
-  verdict.textContent = passes === 10 ? "十局达标" : "未达十连";
+  verdict.textContent = invalid ? "未完成验收" : passes === 10 ? "十局达标" : "未达十连";
   verdict.classList.toggle("pass", passes === 10);
   $("series-summary").textContent = `${passes}/10 局达标 · 最长 ${longest} 连 · ${10 - misses}/10 局全吃完`;
   const rows = $("series-games");
@@ -815,7 +829,7 @@ function loadSeries(games) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "history-item";
-    button.textContent = `${result.seed} · ${result.eaten}/${result.total} · ${result.seconds_per_flatbread.toFixed(2)} 秒/个 · ${result.passes ? "达标" : "未达标"}`;
+    button.textContent = `${result.seed} · ${result.eaten}/${result.total} · ${result.seconds_per_flatbread.toFixed(2)} 秒/个 · ${result.complete && !q3Qualified(game) ? "未完成验收" : q3Qualified(game) && result.passes ? "达标" : "未达标"}`;
     button.addEventListener("click", () => {
       if (!state.busy) loadGame(game);
     });

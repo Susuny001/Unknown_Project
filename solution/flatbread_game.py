@@ -95,6 +95,11 @@ def play_scenario(scenario: Scenario, *, custom: bool = False) -> dict:
     result = simulation.result()
     if evidence is not None:
         result["course_strategy"] = evidence
+    if scenario.question == 3:
+        from flatbread_q3_qualification import qualify
+        report = qualify(result)
+        result["q3_eligibility"] = report
+        result["passes"] = result["passes"] and report["eligible"]
     result.update(seed=scenario.seed, program_wall_time_s=elapsed)
     game = {
         "id": uuid4().hex,

@@ -467,7 +467,7 @@ class Search:
         self.robot.move(station)
         previous = tuple(self.tracks)
         for channel in sorted(self.unknown, key=lambda ch: (ch != self.robot.channel(), ch)):
-            if len(self.eaten) + len(self.tracks) == MAX_FLATBREADS:
+            if not getattr(self, "require_complete_sweeps", False) and len(self.eaten) + len(self.tracks) == MAX_FLATBREADS:
                 break
             self.observe(channel)
         self.scouted.add(station)

@@ -3,11 +3,11 @@ import unittest
 from flatbread_active import TARGETS
 from flatbread_game import play_scenario
 from flatbread_simulator import Flatbread, Scenario
-from flatbread_q4_tail_candidate import CANDIDATE_ID, solve_course_q4
+from flatbread_q4_final_station import CANDIDATE_ID, solve_course_q4
 
 class PublicCourseTests(unittest.TestCase):
     def test_targets_are_distinct_and_real(self):
-        self.assertEqual(TARGETS,{3:"flatbread_q3_native_splice.solve_course_q3",4:"flatbread_q4_tail_candidate.solve_course_q4"})
+        self.assertEqual(TARGETS,{3:"flatbread_q3_native_splice.solve_course_q3",4:"flatbread_q4_final_station.solve_course_q4"})
         with self.assertRaises((ValueError,AttributeError)):
             solve_course_q4(None)
 

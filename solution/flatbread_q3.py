@@ -472,6 +472,8 @@ class RangeIntegratedCover(UnknownCover):
 class JointOmniSearch(OmniSearch):
     """Replan collection, candidate bearings, and certified coverage together."""
 
+    require_complete_sweeps = True
+
     def __init__(self, robot: Robot) -> None:
         super().__init__(robot, 3)
         self.range_cover = RangeIntegratedCover()
@@ -1023,10 +1025,9 @@ class JointOmniSearch(OmniSearch):
         if len(self.tracks) >= 4:
             self.survey_near_origin()
         rings = [ring(6, radius, math.tau * step / 48) for radius in (1130., 1280.) for step in range(8)]
-        while len(self.eaten) < MAX_FLATBREADS:
+        while True:
             position = self.robot.position()
-            found = len(self.eaten) + len(self.tracks)
-            needs_survey = found < MAX_FLATBREADS and not field_covered(self.scouted)
+            needs_survey = not field_covered(self.scouted)
             if not needs_survey and not self.tracks:
                 return
             visit = self.choose_visit(position, rings, needs_survey)

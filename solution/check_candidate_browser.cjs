@@ -275,17 +275,31 @@ async function verify(sha,site,cache,exe,output){
      document.querySelector("#new-game").click();return true;})()`));
    const q4name="flatbread-q4-64122.json";
    await until(()=>evalPage(`(()=>{const a=document.querySelector("#download");
-     return !!a && !a.hidden && a.download==="flatbread-q4-64122.json";})()`),"real Q4 C1 replay",900000);
+     return !!a && !a.hidden && a.download==="flatbread-q4-64122.json";})()`),"real Q4 C2 replay",900000);
    const q4detail=await evalPage('document.querySelector("#map-detail").textContent');
    assert(q4detail.includes(sha.slice(0,8)) && q4detail.includes(manifest.targets["4"]));
    assert(await evalPage(`(()=>{const a=document.querySelector("#download");
      if(!a.href.startsWith("blob:"+location.origin+"/"))return false;a.click();return true;})()`));
    const q4=await until(()=>{try{return JSON.parse(fs.readFileSync(path.join(download,q4name),"utf8"));}catch{return null;}},"downloaded Q4 replay",20000);
    const ev4=q4.result.course_strategy;
-   assert.equal(manifest.targets["4"],"flatbread_q4_tail_candidate.solve_course_q4");
+   assert.equal(manifest.targets["4"],"flatbread_q4_final_station.solve_course_q4");
    assert.equal(q4.algorithm_entrypoint,manifest.targets["4"]);assert.equal(q4.algorithm_commit,sha);
    assert.equal(q4.scenario.question,4);assert.equal(q4.scenario.seed,64122);
-   assert.equal(ev4.id,"q4.certified-tail-consolidation.v1");
+   assert.equal(ev4.id,"q4.certified-final-station.v2");
+   const ds=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+   const fromTo=(a,b)=>ds(a,b)<1e-6;
+   assert(ev4.terminal_changes.length>0, "public Q4 fixture must actually change a terminal station");
+   for(const c of ev4.terminal_changes){
+     assert(ds(c.start,c.scanned)<ds(c.start,c.original)-0.09);
+     const aa=q4.result.actions, step=aa.findIndex(a=>a.action==="move" && fromTo(a.position_m,c.scanned));
+     assert(step>=0);
+     const known=new Set(aa.slice(0,step).filter(a=>a.action==="listen" && a.result!=="absent").map(a=>a.channel));
+     let end=step+1;while(end<aa.length && aa[end].action!=="move")end++;
+     const reads=aa.slice(step+1,end).filter(a=>a.action==="listen");
+     const expected=Array.from({length:20},(_,i)=>i+1).filter(ch=>!known.has(ch));
+     assert.equal(c.unknown_channels,expected.length);
+     assert.deepEqual(reads.map(a=>a.channel).sort((a,b)=>a-b),expected);
+   }
    assert(ev4.confirmation_calls_examined>0 && ev4.accepted_routes.length>0 &&
      ev4.accepted_routes.every(([before,after])=>Number.isInteger(before)&&Number.isInteger(after)&&after>0&&after<before));
    assert(ev4.coverage_certificate===true && ev4.count_cap_reached===false &&
@@ -294,7 +308,7 @@ async function verify(sha,site,cache,exe,output){
    const q4bytes=fs.readFileSync(path.join(download,q4name));fs.writeFileSync(path.join(output,"q4-64122.json"),q4bytes);
    evidence.q4={seed:64122,detail:q4detail,entrypoint:q4.algorithm_entrypoint,strategy:ev4,
      eaten:q4.result.eaten,total:q4.result.total,replaySha256:digest(q4bytes)};
-   console.log("PASS: genuine Chromium/Wasm/NumPy Q4 C1; accepted_routes="+JSON.stringify(ev4.accepted_routes));
+   console.log("PASS: genuine Chromium/Wasm/NumPy Q4 C2; accepted_routes="+JSON.stringify(ev4.accepted_routes));
    assert(!fatal);assert(!requests.some(x=>x.blocked && !x.expected));
    const data=fs.readFileSync(path.join(download,name));
    Object.assign(evidence,{result:"pass",displayed,detail,entrypoint:game.algorithm_entrypoint,
