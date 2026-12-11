@@ -246,7 +246,11 @@ async function verify(sha,site,cache,exe,output){
    const game=await until(()=>{try{return JSON.parse(fs.readFileSync(path.join(download,name),"utf8"));}catch{return null;}},"downloaded replay",20000);
    assert.equal(game.algorithm_commit,sha);assert.equal(game.algorithm_entrypoint,manifest.targets["3"]);
    assert.equal(game.scenario.question,3);assert.equal(game.scenario.seed,71);
-   assert.equal(game.result.course_strategy.id,"q3.fixed-open-dp.v1");
+   assert.equal(manifest.targets["3"],"flatbread_q3_native_splice.solve_course_q3");
+   assert.equal(game.result.course_strategy.id,"q3.native-v1-family-splice.v7");
+   assert(game.result.course_strategy.families_compared>0 && game.result.course_strategy.changed_first>0);
+   assert(game.result.course_strategy.change_types.includes("splice"));
+   assert(game.result.course_strategy.coverage_certificate===true && game.result.course_strategy.count_cap_unruled_out===false);
    assert(game.result.course_strategy.fixed_order_calls>0);
    assert(game.result.complete && game.result.eaten>0 && game.result.eaten===game.result.total);
    const realWorkers=[...sessions].filter(([,kind])=>kind==="worker");
@@ -271,7 +275,7 @@ async function verify(sha,site,cache,exe,output){
      replaySha256:digest(data),releaseSha256:digest(bytes.get(ROOT+"release."+sha+".json")),runtimeSha256:PINS});
    fs.writeFileSync(path.join(output,"q3-71.json"),data);
    console.log("PASS: genuine Chromium/Wasm/NumPy Q3 replay on "+sha+"; real entry "+game.algorithm_entrypoint+
-       "; fixed_order_calls="+game.result.course_strategy.fixed_order_calls+". No deployment.");
+       "; families_compared="+game.result.course_strategy.families_compared+"; changed_first="+game.result.course_strategy.changed_first+". No deployment.");
  }catch(e){evidence.result="fail";errors.push(String(e.message||e));throw e;
  }finally{
    try{await transport.cmd("Browser.close");}catch{}

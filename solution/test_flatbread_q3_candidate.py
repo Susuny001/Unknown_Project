@@ -46,7 +46,12 @@ class CandidateTest(unittest.TestCase):
         r=play_game(3,71)['result']
         marker=r['course_strategy']
         self.assertTrue(r['complete'])
-        self.assertEqual(marker['id'],'q3.fixed-open-dp.v1')
+        self.assertEqual(marker['id'],'q3.native-v1-family-splice.v7')
+        self.assertGreater(marker['families_compared'],0)
+        self.assertGreater(marker['changed_first'],0)
+        self.assertIn('splice',marker['change_types'])
+        self.assertTrue(marker['coverage_certificate'])
+        self.assertFalse(marker['count_cap_unruled_out'])
         self.assertGreater(marker['eligible_lists'],0)
         self.assertGreater(marker['chain_dp_lists'],0)
         self.assertEqual(marker['fixed_order_calls'],marker['eligible_lists']+marker['chain_dp_lists'])

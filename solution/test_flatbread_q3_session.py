@@ -38,7 +38,15 @@ def public_fixture():
     return Scenario(3,19017,(Flatbread(2,(45.,55.),1300.),Flatbread(5,(850.,-350.),1250.),
                              Flatbread(17,(-700.,625.),1400.)))
 
-def test_trace(args=None):
+def test_trace(args=None, *, direct_solver=None, expected_id=None):
+    if direct_solver is None:
+        from flatbread_active import TARGETS
+        if TARGETS[3] == "flatbread_q3_native_splice.solve_course_q3":
+            from flatbread_q3_native_splice import solve_course_q3 as direct_solver, POLICY_ID as expected_id
+        elif TARGETS[3] == "flatbread_q3_candidate.solve_course_q3":
+            direct_solver,expected_id=solve_course_q3,"q3.fixed-open-dp.v1"
+        else:
+            raise ValueError("unregistered test target")
     args=args or default_command()
     ref=Simulator(public_fixture(),log=True)
     methods={"position":ref.robot.position,"channel":ref.robot.channel,"move":ref.robot.move,
@@ -53,9 +61,9 @@ def test_trace(args=None):
     old=sys.getprofile()
     try:
         sys.setprofile(watch)
-        receipt=solve_course_q3(ref.robot)
+        receipt=direct_solver(ref.robot)
     finally: sys.setprofile(old)
-    assert receipt["id"]=="q3.fixed-open-dp.v1"
+    assert receipt["id"]==expected_id
     judge=Simulator(public_fixture(),log=True)
     remote=[];p=process(args)
     try:

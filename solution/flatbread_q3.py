@@ -947,6 +947,10 @@ class JointOmniSearch(OmniSearch):
 
         def comparable_cost(candidate):
             score, sequence, _ = candidate
+            proposals=getattr(self,"_joint_offers",None)
+            if proposals is not None:
+                proposals.append(tuple(sequence))
+                self._visible_opening=opening_penalty
             return score + opening_penalty(sequence[0])
 
         candidates = []

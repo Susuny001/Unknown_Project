@@ -81,8 +81,16 @@ class CourseQ3Session:
         finally: self._closed=True
 
 def run_judged_q3():
-    from flatbread_q3_candidate import CourseQ3, _run_and_receipt
+    # Pin to exactly the same built-in policy as the game; no module/URL supplied over IPC.
+    from flatbread_active import TARGETS
+    target=TARGETS.get(3)
+    if target=="flatbread_q3_candidate.solve_course_q3":
+        from flatbread_q3_candidate import CourseQ3 as Policy, _run_and_receipt
+    elif target=="flatbread_q3_native_splice.solve_course_q3":
+        from flatbread_q3_native_splice import FamilySpliceQ3 as Policy, _run_and_receipt
+    else:
+        raise ValueError("unregistered course Q3 policy")
     session=CourseQ3Session()
-    receipt=_run_and_receipt(CourseQ3(session))
+    receipt=_run_and_receipt(Policy(session))
     session.finish()
     return receipt
