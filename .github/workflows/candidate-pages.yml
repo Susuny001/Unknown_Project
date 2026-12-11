@@ -34,8 +34,8 @@ jobs:
           python3 solution/stage_candidate_browser.py "$RUNNER_TEMP/course-runtime"
           python3 solution/stage_candidate_browser.py "$RUNNER_TEMP/course-runtime" --offline
           node solution/check_candidate_browser.cjs --self-test
-      - name: Run the actual Q3 page with preinstalled Chrome, with no network interface
-        timeout-minutes: 9
+      - name: Run the actual Q3 and Q4 pages with preinstalled Chrome, with no network interface
+        timeout-minutes: 24
         env:
           EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash

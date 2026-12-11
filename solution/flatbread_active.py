@@ -2,7 +2,7 @@
 from importlib import import_module
 
 # Only change an entry when its implementation is on this branch.
-TARGETS = {3: "flatbread_q3_native_splice.solve_course_q3", 4: "flatbread_q4.solve_q4"}
+TARGETS = {3: "flatbread_q3_native_splice.solve_course_q3", 4: "flatbread_q4_tail_candidate.solve_course_q4"}
 
 
 def run_active(robot, question):

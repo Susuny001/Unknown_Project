@@ -268,6 +268,33 @@ async function verify(sha,site,cache,exe,output){
    evidence.workerGateNegativeProbes=DENY.length;
    for(const f of Object.keys(PINS))assert(requests.some(x=>x.name===f && x.served),"unused required runtime: "+f);
    assert(requests.some(x=>x.name==="online-worker."+sha+".js" && x.served));
+   // Force a second run through the same real UI, release, storage and Pyodide worker.
+   // Wait for the NEW export filename; Q3's previous download can remain visible.
+   assert(await evalPage(`(()=>{document.querySelector('#create-game input[name="question"][value="4"]').click();
+     const x=document.querySelector("#seed");x.value="64122";x.dispatchEvent(new Event("input",{bubbles:true}));
+     document.querySelector("#new-game").click();return true;})()`));
+   const q4name="flatbread-q4-64122.json";
+   await until(()=>evalPage(`(()=>{const a=document.querySelector("#download");
+     return !!a && !a.hidden && a.download==="flatbread-q4-64122.json";})()`),"real Q4 C1 replay",900000);
+   const q4detail=await evalPage('document.querySelector("#map-detail").textContent');
+   assert(q4detail.includes(sha.slice(0,8)) && q4detail.includes(manifest.targets["4"]));
+   assert(await evalPage(`(()=>{const a=document.querySelector("#download");
+     if(!a.href.startsWith("blob:"+location.origin+"/"))return false;a.click();return true;})()`));
+   const q4=await until(()=>{try{return JSON.parse(fs.readFileSync(path.join(download,q4name),"utf8"));}catch{return null;}},"downloaded Q4 replay",20000);
+   const ev4=q4.result.course_strategy;
+   assert.equal(manifest.targets["4"],"flatbread_q4_tail_candidate.solve_course_q4");
+   assert.equal(q4.algorithm_entrypoint,manifest.targets["4"]);assert.equal(q4.algorithm_commit,sha);
+   assert.equal(q4.scenario.question,4);assert.equal(q4.scenario.seed,64122);
+   assert.equal(ev4.id,"q4.certified-tail-consolidation.v1");
+   assert(ev4.confirmation_calls_examined>0 && ev4.accepted_routes.length>0 &&
+     ev4.accepted_routes.every(([before,after])=>Number.isInteger(before)&&Number.isInteger(after)&&after>0&&after<before));
+   assert(ev4.coverage_certificate===true && ev4.count_cap_reached===false &&
+     ev4.count_cap_unruled_out===false && ev4.eligible_for_course_acceptance===true);
+   assert(q4.result.complete && q4.result.eaten===q4.result.total && q4.result.total===15);
+   const q4bytes=fs.readFileSync(path.join(download,q4name));fs.writeFileSync(path.join(output,"q4-64122.json"),q4bytes);
+   evidence.q4={seed:64122,detail:q4detail,entrypoint:q4.algorithm_entrypoint,strategy:ev4,
+     eaten:q4.result.eaten,total:q4.result.total,replaySha256:digest(q4bytes)};
+   console.log("PASS: genuine Chromium/Wasm/NumPy Q4 C1; accepted_routes="+JSON.stringify(ev4.accepted_routes));
    assert(!fatal);assert(!requests.some(x=>x.blocked && !x.expected));
    const data=fs.readFileSync(path.join(download,name));
    Object.assign(evidence,{result:"pass",displayed,detail,entrypoint:game.algorithm_entrypoint,
