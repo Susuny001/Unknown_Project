@@ -246,8 +246,8 @@ async function verify(sha,site,cache,exe,output){
    const game=await until(()=>{try{return JSON.parse(fs.readFileSync(path.join(download,name),"utf8"));}catch{return null;}},"downloaded replay",20000);
    assert.equal(game.algorithm_commit,sha);assert.equal(game.algorithm_entrypoint,manifest.targets["3"]);
    assert.equal(game.scenario.question,3);assert.equal(game.scenario.seed,71);
-   assert.equal(manifest.targets["3"],"flatbread_q3_native_splice.solve_course_q3");
-   assert.equal(game.result.course_strategy.id,"q3.native-v1-family-splice.v7");
+   assert.equal(manifest.targets["3"],"flatbread_q3_missed_contact.solve_course_q3");
+   assert.equal(game.result.course_strategy.id,"q3.post-miss-certified-finish.v1");
    assert(game.result.course_strategy.families_compared>0 && game.result.course_strategy.changed_first>0);
    assert(game.result.course_strategy.change_types.includes("splice"));
    assert(game.result.course_strategy.coverage_certificate===true && game.result.course_strategy.count_cap_unruled_out===false);
@@ -268,6 +268,34 @@ async function verify(sha,site,cache,exe,output){
    evidence.workerGateNegativeProbes=DENY.length;
    for(const f of Object.keys(PINS))assert(requests.some(x=>x.name===f && x.served),"unused required runtime: "+f);
    assert(requests.some(x=>x.name==="online-worker."+sha+".js" && x.served));
+   { // Keep the Q3 action certificate separate from the Q4 action audit.
+   // The old v7 positive fixture stays in place above. Now exercise a real
+   // post-miss Q3 shortcut and verify the underlying actions, not its name.
+   assert(await evalPage('(()=>{const x=document.querySelector("#seed");x.value="72";x.dispatchEvent(new Event("input",{bubbles:true}));document.querySelector("#new-game").click();return true;})()'));
+   const n72="flatbread-q3-72.json";
+   await until(()=>evalPage('(()=>{const a=document.querySelector("#download");return !!a&&!a.hidden&&a.download==="flatbread-q3-72.json";})()'),"actual Q3 post-miss replay",300000);
+   assert(await evalPage('(()=>{const a=document.querySelector("#download");if(!a.href.startsWith("blob:"+location.origin+"/"))return false;a.click();return true;})()'));
+   const g72=await until(()=>{try{return JSON.parse(fs.readFileSync(path.join(download,n72),"utf8"));}catch{return null;}},"downloaded Q3 post-miss replay",20000);
+   assert.equal(g72.algorithm_commit,sha);assert.equal(g72.algorithm_entrypoint,manifest.targets["3"]);
+   assert.equal(g72.scenario.question,3);assert.equal(g72.scenario.seed,72);
+   assert(g72.result.complete&&g72.result.q3_eligibility.eligible&&g72.result.q3_eligibility.full_field);
+   const proof=g72.result.course_strategy,actions=g72.result.actions,near=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1])<1e-5;
+   assert.equal(proof.id,"q3.post-miss-certified-finish.v1");
+   assert.equal(proof.contradictions,0);assert(proof.certified_shortcuts.length>0);
+   for(const c of proof.certified_shortcuts){
+     assert(c.actual_identified&&c.miss_count>0);
+     const j=actions.findIndex(a=>a.action==="identify"&&a.channel===c.ch&&Array.isArray(a.result)&&near(a.position_m,c.chosen));
+     assert(j>0 && actions.slice(0,j).some(a=>a.action==="identify"&&a.channel===c.ch&&a.result===null&&near(a.position_m,c.at)));
+     assert(actions.slice(j+1).some(a=>a.action==="eat"&&a.channel===c.ch&&a.result===true&&near(a.position_m,actions[j].result)));
+   }
+   const bytes72=fs.readFileSync(path.join(download,n72));fs.writeFileSync(path.join(output,"q3-72.json"),bytes72);
+   evidence.q3PostMiss={seed:72,entrypoint:g72.algorithm_entrypoint,coverage:g72.result.q3_eligibility,shortcuts:proof.certified_shortcuts.length,clock:g72.result.time_until_strategy_stops_s,replaySha256:digest(bytes72)};
+   assert.equal(g72.result.eaten,g72.result.total);
+   const detail72=await evalPage('document.querySelector("#map-detail").textContent');
+   assert(detail72.includes(sha.slice(0,8)) && detail72.includes(manifest.targets["3"]));
+   assert(game.result.q3_eligibility.eligible && game.result.q3_eligibility.full_field);
+   console.log("PASS: Q3 general replay and post-miss identify/pickup trace, expected SHA and actual entry");
+   }
    // Force a second run through the same real UI, release, storage and Pyodide worker.
    // Wait for the NEW export filename; Q3's previous download can remain visible.
    assert(await evalPage(`(()=>{document.querySelector('#create-game input[name="question"][value="4"]').click();
@@ -307,7 +335,7 @@ async function verify(sha,site,cache,exe,output){
      ev4.count_cap_unruled_out===false && ev4.eligible_for_course_acceptance===true);
    assert(q4.result.complete && q4.result.eaten===q4.result.total && q4.result.total===15);
    const q4bytes=fs.readFileSync(path.join(download,q4name));fs.writeFileSync(path.join(output,"q4-64122.json"),q4bytes);
-   evidence.q4={seed:64122,detail:q4detail,entrypoint:q4.algorithm_entrypoint,strategy:ev4,
+   evidence.q4={seed:64122,eligibility:audit,detail:q4detail,entrypoint:q4.algorithm_entrypoint,strategy:ev4,
      eaten:q4.result.eaten,total:q4.result.total,replaySha256:digest(q4bytes)};
    console.log("PASS: genuine Chromium/Wasm/NumPy Q4 compact itinerary; actual full scans="+audit.common_full_scan_stations);
    assert(!fatal);assert(!requests.some(x=>x.blocked && !x.expected));

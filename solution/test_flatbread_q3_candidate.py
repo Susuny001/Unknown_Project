@@ -46,7 +46,7 @@ class CandidateTest(unittest.TestCase):
         r=play_game(3,71)['result']
         marker=r['course_strategy']
         self.assertTrue(r['complete'])
-        self.assertEqual(marker['id'],'q3.native-v1-family-splice.v7')
+        self.assertEqual(marker['id'],'q3.post-miss-certified-finish.v1')
         self.assertGreater(marker['families_compared'],0)
         self.assertGreater(marker['changed_first'],0)
         self.assertIn('splice',marker['change_types'])

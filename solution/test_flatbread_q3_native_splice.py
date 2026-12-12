@@ -70,8 +70,8 @@ def test_native_scorer():
 def test_official_session():
     from flatbread_active import TARGETS
     from test_flatbread_q3_session import test_trace
-    assert TARGETS[3]=="flatbread_q3_native_splice.solve_course_q3"
-    return test_trace(direct_solver=solve_course_q3,expected_id=POLICY_ID)
+    assert TARGETS[3]=="flatbread_q3_missed_contact.solve_course_q3"
+    return test_trace()
 
 if __name__=="__main__":
     test_splice();test_native_scorer()
