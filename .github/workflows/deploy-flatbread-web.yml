@@ -1,55 +1,85 @@
-name: Publish public flatbread replay
-
+name: Publish verified artifact to existing Pages
 on:
-  push:
-    branches: [codex/bearing-geometry]
   workflow_dispatch:
 
-permissions:
-  contents: read
-
+permissions: {}
 concurrency:
   group: flatbread-pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  prepare:
+    if: github.repository == 'Susuny001/Unknown_Project' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/bearing-geometry'
+    runs-on: ubuntu-24.04
+    permissions: {actions: read, contents: read}
+    outputs:
+      run_id: ${{ steps.resolve.outputs.run_id }}
+      sha: ${{ steps.verify.outputs.sha }}
+      index: ${{ steps.verify.outputs.index }}
+      release: ${{ steps.verify.outputs.release }}
+      worker: ${{ steps.verify.outputs.worker }}
+      prior_release: ${{ steps.verify.outputs.prior_release }}
+      prior_index: ${{ steps.verify.outputs.prior_index }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'push' && github.sha || 'codex/bearing-geometry' }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build replay site
-        run: python solution/build_flatbread_web.py --output site-test/Unknown_Project
-      - name: Install browser smoke-test tools
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: tools/pages_sync
+          sparse-checkout-cone-mode: true
+      - name: Resolve the current candidate's exact successful CI run
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python -m pip install playwright==1.62.0
-          python -m playwright install --with-deps chromium
-      - name: Exercise single games, the ten-game evaluator, and history
+          set -euo pipefail
+          rid="$(python3 tools/pages_sync/promote.py resolve-current)"
+          [[ "$rid" =~ ^[0-9]+$ ]]
+          # Owner authorized only this previously verified artifact and source commit.
+          [[ "$rid" == "48813880236" ]]
+          [[ "$(gh api "repos/Susuny001/Unknown_Project/actions/runs/$rid" --jq .head_sha)" == "d17acf2f86a776fe7dd14414fbcd8330268abec0" ]]
+          echo "run_id=$rid" >> "$GITHUB_OUTPUT"
+      - name: Validate provenanced archives and preserve the original site
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
         run: |
-          python -m http.server 18010 --bind 127.0.0.1 --directory site-test &
-          server=$!
-          trap 'kill "$server"' EXIT
-          python solution/check_flatbread_web.py http://127.0.0.1:18010/Unknown_Project/
-      - uses: actions/upload-pages-artifact@v3
+          python3 tools/pages_sync/promote.py prepare "$RUN_ID" tools/pages_sync/production-baseline.zip "$RUNNER_TEMP/site"
+          # Preserve hidden static assets (including .well-known and .nojekyll).
+          tar --format=posix -cf "$RUNNER_TEMP/artifact.tar" -C "$RUNNER_TEMP/site" .
+      - uses: actions/upload-artifact@v4
         with:
-          path: site-test/Unknown_Project
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          if-no-files-found: error
+          # Use the repository’s maximum configured retention for recovery; do not prune the site.
 
-  deploy:
-    needs: build
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
+  publish:
+    needs: prepare
+    runs-on: ubuntu-24.04
     environment:
       name: github-pages
-      url: ${{ steps.publish.outputs.page_url }}
-    runs-on: ubuntu-latest
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions: {actions: read, contents: read, pages: write, id-token: write}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ needs.prepare.outputs.run_id }}
+      EXPECT: ${{ needs.prepare.outputs.sha }}
+      INDEX: ${{ needs.prepare.outputs.index }}
+      RELEASE: ${{ needs.prepare.outputs.release }}
+      WORKER: ${{ needs.prepare.outputs.worker }}
+      OLD_RELEASE: ${{ needs.prepare.outputs.prior_release }}
+      OLD_INDEX: ${{ needs.prepare.outputs.prior_index }}
     steps:
-      - uses: actions/configure-pages@v5
-      - name: Publish replay site
-        id: publish
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: tools/pages_sync
+      - name: After approval and under the publishing lock, reject stale output or a second publisher
+        run: python3 tools/pages_sync/promote.py last-check "$RUN_ID" "$EXPECT" "$OLD_RELEASE" "$OLD_INDEX"
+      - id: deploy
         uses: actions/deploy-pages@v4
+      - name: Confirm the existing public URL actually serves this SHA
+        run: python3 tools/pages_sync/promote.py check-live "$EXPECT" "$INDEX" "$RELEASE" "$WORKER"

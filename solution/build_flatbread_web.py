@@ -1,5 +1,10 @@
 """Build the public static replay site from the current checkout."""
 
+# The preserved main-branch workflow checks out this publishing branch even on manual dispatch.
+# It must not rebuild and overwrite an independently verified candidate artifact.
+import os
+if os.environ.get("GITHUB_ACTIONS") == "true":
+    raise SystemExit("Legacy Pages rebuild retired; use the verified-artifact publishing branch.")
 import argparse
 import json
 import shutil
