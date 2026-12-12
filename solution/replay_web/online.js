@@ -69,6 +69,7 @@
     version.textContent = `算法 ${release.commit.slice(0, 8)} · Q3 ${release.targets["3"]} · Q4 ${release.targets["4"]}`;
     version.href = `https://github.com/Susuny001/Unknown_Project/tree/${release.commit}/solution`;
     version.hidden = false;
+    window.replayOnline.onRelease?.(release);
     return release;
   }
 
@@ -95,12 +96,14 @@
     return game;
   }
 
-  async function runSeries(question, seed, progress) {
+  async function runSeries(question, seed, progress, completed) {
     const release = await loadRelease();
     const games = [];
     for (let index = 0; index < 10; index++) {
       progress(index + 1);
-      games.push(await createGame(question, seed + index, release));
+      const game = await createGame(question, seed + index, release);
+      games.push(game);
+      completed?.(index + 1, game);
     }
     return games;
   }

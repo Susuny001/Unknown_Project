@@ -37,7 +37,9 @@ function formatTime(seconds) {
 }
 
 function meanAtStop(result) {
-  return result.time_until_strategy_stops_s / result.total;
+  const elapsed = result.time_until_strategy_stops_s;
+  return Number.isFinite(elapsed) && elapsed >= 0 && Number.isInteger(result.total) && result.total > 0
+    ? elapsed / result.total : NaN;
 }
 
 async function request(path, body) {
@@ -51,6 +53,46 @@ async function request(path, body) {
 }
 
 function tell(message = "") { $("message").textContent = message; }
+const metric = (n, digits = 1) => Number.isFinite(n) && n >= 0 ? n.toFixed(digits) : "—";
+function evidenceOf(game) {
+  const r = game?.result || {}, s = r.course_strategy || {}, q = Number(game?.scenario?.question ?? r.question);
+  const record = q === 3 && r.q3_eligibility?.rule === "q3.full-field.v1" ? r.q3_eligibility : null;
+  const values = [record?.full_field, s.coverage_certificate].filter(v => typeof v === "boolean");
+  const certificate = values.includes(false) ? false : values.includes(true) ? true : null;
+  const explicit = q === 3 ? record?.eligible : q === 4 ? s.eligible_for_course_acceptance : null;
+  let eligible = null;
+  if (r.complete === false || explicit === false || certificate === false || s.count_cap_unruled_out === true) eligible = false;
+  else if (Number.isFinite(meanAtStop(r)) && r.complete === true && certificate === true && explicit === true && r.eaten === r.total && Number.isInteger(r.total) && r.total > 0) eligible = true;
+  return {certificate, eligible};
+}
+function evidenceWords(value, yes, no) { return value === true ? yes : value === false ? no : "未验证"; }
+function runStatus(mode, label, detail = "") {
+  $("run-state").parentElement.dataset.state = mode;
+  $("run-state").textContent = label; $("run-detail").textContent = detail;
+}
+function showReceipt(game, visible) {
+  const ev = evidenceOf(game);
+  for (const [id, value, yes, no] of [["coverage",ev.certificate,"已确认","未覆盖全域"],["eligibility",ev.eligible,"可计时","不计时"]]) {
+    const el = $(id); el.dataset.tone = !visible ? "" : value === true ? "good" : value === false ? "warn" : "";
+    el.textContent = visible ? evidenceWords(value,yes,no) : game ? "回放结束后显示" : "未验证";
+  }
+  $("evidence-note").textContent = visible && ev.eligible === false ? "本局耗时仅供复盘，不计入验收。" :
+    "读取回放中的覆盖证据，不作为正式盲测结论。";
+}
+function setRunControls(busy) {
+  state.busy = busy;
+  [$("new-game"), $("new-series"), $("seed"), $("editor-run"), ...document.querySelectorAll('input[name="question"]')].forEach(el => { el.disabled = busy; });
+  $("loading").hidden = !busy;
+  $("empty-map").hidden = busy || !!state.game || editorState.active;
+}
+function runStarted(question, seed, custom = false) {
+  setRunControls(true); pause();
+  const detail = `Q${question} · ${custom ? "自定地图 · " : ""}${seed == null ? "随机种子" : "种子 " + seed}`;
+  runStatus("busy", "运行中", detail); $("loading-copy").textContent = "正在运行" + (custom ? "自定义地图" : "模拟");
+}
+function runFinished(game) {
+  runStatus("done", "已生成回放", `Q${game.scenario.question} · 种子 ${game.scenario.seed}`);
+}
 
 function loadGame(game, autoplay = false) {
   if (editorState.active) setEditorActive(false);
@@ -68,7 +110,7 @@ function loadGame(game, autoplay = false) {
     if (action.action === "eat" && action.result === true) state.lastBite = elapsed;
     return step;
   });
-  state.end = game.result.time_until_strategy_stops_s;
+  state.end = Number.isFinite(game.result.time_until_strategy_stops_s) ? game.result.time_until_strategy_stops_s : elapsed;
   state.time = 0;
   state.span = Math.max(2000, ...state.route.flat().map(Math.abs)) + 140;
   seek.max = Math.max(0.01, state.end);
@@ -76,16 +118,9 @@ function loadGame(game, autoplay = false) {
   $("finish").disabled = state.lastBite === null;
   const result = game.result;
   const verdict = $("verdict");
-  const mean = meanAtStop(result);
-  const comparison = result.threshold_inclusive === false ? "<" : "≤";
-  const previousClock = Math.abs(result.seconds_per_flatbread - mean) > 1e-8;
-  const withinLimit = comparison === "<" ? mean < result.threshold_seconds : mean <= result.threshold_seconds;
-  const eligible = q3Qualified(game);
-  const passes = eligible && (previousClock ? result.complete && withinLimit : result.passes);
-  verdict.classList.toggle("pass", passes);
-  verdict.textContent = result.complete ? `本局${passes ? "达标" : "未达标"} · ${comparison}${result.threshold_seconds}s` : "本局有漏吃";
-  if (result.complete && !eligible) verdict.textContent = "未完成验收 · 缺少全域覆盖凭据";
-  if (eligible && previousClock) verdict.textContent += ` · 原计时${result.passes ? "达标" : "未达标"}`;
+  verdict.classList.toggle("pass", result.complete === true);
+  verdict.textContent = result.complete === true ? "已收齐" : result.complete === false ? "未收齐" : "未验证";
+  $("readout-source").textContent = `当前回放 · Q${game.scenario.question} · 种子 ${game.scenario.seed}` + (game.custom ? " · 自定地图" : "");
   const download = $("download");
   if (online) {
     if (replayDownload) URL.revokeObjectURL(replayDownload);
@@ -635,21 +670,15 @@ async function runCustomMap() {
       direction_deg: editorState.question === 4 ? bread.direction_deg : null,
     })),
   };
-  state.busy = true;
-  pause();
-  $("editor-run").disabled = true;
-  $("loading").hidden = false;
-  $("loading-copy").textContent = "正在用自定地图生成并模拟新局";
+  tell(); runStarted(editorState.question, seed, true);
   try {
     const game = await request("/api/games", { custom: scenario });
     setEditorActive(false);
-    loadGame(game, true);
-    await refreshHistory();
-  } catch (error) { tell(error.message); }
+    loadGame(game, true); runFinished(game);
+    await refreshHistory().catch(e => tell("回放已生成；历史读取失败：" + e.message));
+  } catch (error) { tell(error.message); runStatus("error", "运行失败", "未生成新回放"); }
   finally {
-    state.busy = false;
-    $("editor-run").disabled = false;
-    $("loading").hidden = true;
+    setRunControls(false);
     updateEditorPanel();
   }
 }
@@ -727,15 +756,20 @@ function showGameDetails() {
 
 function render() {
   const playback = stateAt(state.time);
+  $("empty-map").hidden = !!state.game || editorState.active || state.busy;
   draw(playback);
   renderLog(playback.completed);
   seek.value = state.time;
   $("clock").textContent = `${formatTime(state.time)} / ${formatTime(state.end)}`;
   const result = state.game?.result;
   const showResult = result && (!state.robotView || state.time >= state.end);
-  $("eaten").textContent = !result ? "—" : showResult ? `${playback.eaten.size}/${result.total}` : String(playback.eaten.size);
-  $("stop-duration").textContent = showResult ? formatTime(result.time_until_strategy_stops_s) : "—";
-  $("stop-mean").textContent = showResult ? meanAtStop(result).toFixed(1) : "—";
+  $("eaten").textContent = !result ? "—" : showResult ? `${Number.isInteger(result.eaten) ? result.eaten : "—"}/${Number.isInteger(result.total) ? result.total : "—"}` : String(playback.eaten.size);
+  $("stop-duration").textContent = showResult ? metric(result.time_until_strategy_stops_s) : "—";
+  $("stop-mean").textContent = showResult ? metric(meanAtStop(result)) : "—";
+  const receiptKey = String(Boolean(showResult)) + ":" + String(state.robotView);
+  if (render.lastGame !== state.game || render.receiptKey !== receiptKey) {
+    showReceipt(state.game, Boolean(showResult)); render.lastGame = state.game; render.receiptKey = receiptKey;
+  }
   $("verdict").hidden = !showResult;
   const activity = playback.action ? describe(playback.action, state.robotView) : result ? "回放结束" : "";
   const confirmation = result?.complete && !state.robotView && playback.action
@@ -792,7 +826,7 @@ async function refreshHistory() {
     button.setAttribute("aria-current", String(item.id === state.game?.id));
     const title = document.createElement("span"); title.className = "history-top";
     const name = document.createElement("span"); name.textContent = `第 ${item.question} 问 · ${item.eaten}/${item.total}`;
-    const mean = document.createElement("span"); mean.textContent = `${meanAtStop(item).toFixed(1)} 秒/个`;
+    const mean = document.createElement("span"); mean.textContent = `${metric(meanAtStop(item))} 秒/个`;
     title.append(name, mean);
     const detail = document.createElement("span"); detail.className = "history-meta";
     detail.textContent = `${new Date(item.created_at).toLocaleString("zh-CN", { hour12: false })} · 种子 ${item.seed}`;
@@ -808,74 +842,77 @@ async function refreshHistory() {
   return history;
 }
 
-function loadSeries(games) {
-  const misses = games.filter(({ result }) => !result.complete).length;
-  const invalid = games.filter(game => game.result.complete && !q3Qualified(game)).length;
-  const passes = games.filter(game => q3Qualified(game) && game.result.passes).length;
-  let streak = 0;
-  let longest = 0;
-  for (const game of games) {
-    streak = q3Qualified(game) && game.result.passes ? streak + 1 : 0;
-    longest = Math.max(longest, streak);
-  }
-  const verdict = $("series-result");
-  verdict.textContent = invalid ? "未完成验收" : passes === 10 ? "十局达标" : "未达十连";
-  verdict.classList.toggle("pass", passes === 10);
-  $("series-summary").textContent = `${passes}/10 局达标 · 最长 ${longest} 连 · ${10 - misses}/10 局全吃完`;
-  const rows = $("series-games");
-  rows.replaceChildren();
-  for (const game of games) {
-    const { result } = game;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "history-item";
-    button.textContent = `${result.seed} · ${result.eaten}/${result.total} · ${result.seconds_per_flatbread.toFixed(2)} 秒/个 · ${result.complete && !q3Qualified(game) ? "未完成验收" : q3Qualified(game) && result.passes ? "达标" : "未达标"}`;
-    button.addEventListener("click", () => {
-      if (!state.busy) loadGame(game);
-    });
-    rows.append(button);
-  }
+// A batch is an execution log, not an independent acceptance verdict.
+let batch = [];
+function paintBatch() {
+  const finished = batch.filter(s => s.game), failed = batch.find(s => s.status === "failed");
+  const running = batch.find(s => s.status === "running");
   $("series").hidden = false;
+  $("series-result").textContent = failed ? "已中断" : finished.length === 10 ? "运行完成" : "运行中";
+  $("series-result").classList.toggle("pass", finished.length === 10);
+  const counted = finished.filter(s => evidenceOf(s.game).eligible === true).length;
+  $("series-summary").textContent = `已完成 ${finished.length}/10 · 有计时资格 ${counted} 局` +
+    (running ? ` · 正在运行第 ${running.index + 1} 局` : failed ? ` · 第 ${failed.index + 1} 局出错，未补局` : " · 仅展示本次运行");
+  $("series-games").replaceChildren(...batch.map(slot => {
+    const li = document.createElement("li"), btn = document.createElement("button");
+    btn.type = "button"; btn.className = "batch-step"; btn.dataset.state = slot.status;
+    const i = document.createElement("b"), label = document.createElement("span"), detail = document.createElement("small");
+    i.textContent = String(slot.index + 1).padStart(2, "0");
+    const word = {waiting:"待运行",running:"运行中",done:"已完成",failed:"失败",skipped:"未运行"}[slot.status];
+    label.textContent = word + " · 种子 " + slot.seed;
+    if (slot.game) {
+      const r = slot.game.result, ev = evidenceOf(slot.game);
+      detail.textContent = `${r.eaten ?? "—"}/${r.total ?? "—"} · ${metric(meanAtStop(r))} 秒/个 · ${evidenceWords(ev.eligible,"可计时","不计时")}`;
+    } else detail.textContent = slot.error || (slot.status === "running" ? "等待模拟器返回" : "—");
+    btn.disabled = !slot.game || state.busy;
+    if (slot.game) btn.addEventListener("click", () => { if (!state.busy) loadGame(slot.game); });
+    btn.append(i,label,detail); li.append(btn); return li;
+  }));
 }
-
 $("create-game").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (state.busy) return;
-  tell();
+  event.preventDefault(); if (state.busy) return; tell();
   const entry = $("seed").value.trim();
   const series = online && event.submitter?.id === "new-series";
   const seed = entry ? Number(entry) : series ? online.randomSeed() : null;
-  if (entry && (!/^-?\d+$/.test(entry) || !Number.isSafeInteger(seed)
-      || (series && !Number.isSafeInteger(seed + 9)))) {
-    tell("种子请填写有效整数，或留空随机生成。");
-    return;
+  if (entry && (!/^-?\d+$/.test(entry) || !Number.isSafeInteger(seed) || (series && !Number.isSafeInteger(seed + 9)))) {
+    tell("种子请填写有效整数，或留空随机生成。"); runStatus("error", "种子无效", "未开始运行"); $("seed").focus(); return;
   }
-  state.busy = true;
-  pause();
-  $("new-game").disabled = $("new-series").disabled = true;
-  $("loading").hidden = false;
   const question = Number(document.querySelector('input[name="question"]:checked').value);
+  runStarted(question, seed);
+  if (series) {
+    batch = Array.from({length:10}, (_,index) => ({index, seed:seed+index, status:"waiting"}));
+    paintBatch();
+  }
   try {
     if (series) {
-      $("series").hidden = true;
-      const games = await online.runSeries(question, seed, (round) => {
-        $("loading-copy").textContent = `正在评测第 ${round}/10 局`;
-      });
-      loadSeries(games);
-      loadGame(games[0]);
+      const event = (round, game) => {
+        const slot = batch[round-1];
+        if (game) {slot.status = "done"; slot.game = game;}
+        else {slot.status = "running"; $("loading-copy").textContent = `正在运行第 ${round}/10 局`; runStatus("busy","十局运行中",`Q${question} · 第 ${round}/10 局`);}
+        paintBatch();
+      };
+      const games = await online.runSeries(question, seed, n => event(n), event);
+      loadGame(games[0]); runStatus("done","十局运行完成","可点击已完成的局查看回放");
     } else {
-      $("loading-copy").textContent = "正在生成并模拟新局";
-      loadGame(await request("/api/games", { question, seed }), true);
+      const game = await request("/api/games", {question,seed}); loadGame(game,true); runFinished(game);
     }
-    await refreshHistory();
-  } catch (error) { tell(error.message); }
-  finally {
-    state.busy = false;
-    $("new-game").disabled = $("new-series").disabled = false;
-    $("loading").hidden = true;
+    await refreshHistory().catch(e => tell("回放已生成；历史读取失败：" + e.message));
+  } catch (error) {
+    tell(error.message); runStatus("error","运行失败",series ? "保留已完成的局" : "未生成新回放");
+    if (series) {
+      const active = batch.find(s => s.status === "running");
+      if (active) {active.status = "failed"; active.error = error.message;}
+      for (const s of batch) if (s.status === "waiting") s.status = "skipped";
+    }
+  } finally {
+    setRunControls(false);
+    if (series) {
+      paintBatch();
+      if (batch.every(s => s.status === "skipped")) { $("series-result").textContent = "未启动"; $("series-summary").textContent = "已完成 0/10 · 算法包未就绪，没有运行任何局。"; }
+    }
+    updateEditorPanel();
   }
 });
-
 $("play").addEventListener("click", () => state.playing ? pause() : play());
 $("restart").addEventListener("click", () => jump(0));
 $("finish").addEventListener("click", () => {
@@ -966,7 +1003,16 @@ $("quit").addEventListener("click", async () => {
 if (online) {
   $("quit").hidden = true;
   $("new-series").hidden = false;
-  online.loadRelease().catch(() => {});
+  online.onRelease = release => {
+    $("release-short").textContent = release.commit.slice(0, 8);
+    $("release-note").textContent = "算法包校验一致；展开的链接指向该版本源码。";
+  };
+  online.loadRelease().catch(error => {
+    $("release-short").textContent = "未验证"; $("release-note").textContent = error.message;
+    if (!state.busy && !state.game) { runStatus("error","版本未验证","可再次开局重试"); tell(error.message); }
+  });
+} else {
+  $("release-short").textContent = "本地服务"; $("release-note").textContent = "本地服务未提供网页算法包校验。";
 }
 new ResizeObserver(render).observe(map);
 render();

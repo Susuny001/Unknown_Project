@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>烧饼搜寻回放</title>
+  <title>搜寻测试台 · 烧饼搜寻</title>
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
 </head>
@@ -24,16 +24,42 @@
     <symbol id="i-series" viewBox="0 0 24 24"><path d="M4 7h9m-9 5h9m-9 5h9m2-2 2 2 4-5"/></symbol>
     <symbol id="i-exit" viewBox="0 0 24 24"><path d="M11 4H5v16h6m1-8h9m-4-4 4 4-4 4"/></symbol>
   </svg>
-  <header class="topbar">
-    <div class="identity"><span class="brand" aria-hidden="true"><svg><use href="#i-scan"/></svg></span><h1>烧饼搜寻回放</h1></div>
-    <a id="build-version" class="version" hidden></a>
+  <a class="skip-link" href="#console">跳至运行配置</a>
+  <header class="topbar"><div class="bar-inner">
+    <a class="identity" href="#console" aria-label="烧饼搜寻工作台"><span class="brand" aria-hidden="true"><svg><use href="#i-scan"/></svg></span><strong>烧饼搜寻</strong><span class="brand-en" lang="en">FIELD LAB</span></a>
+    <nav aria-label="页面导航"><a href="#console">运行</a><a href="#map-panel">地图</a><a href="#readout">读数</a><a href="#history-panel">历史</a></nav>
     <button id="quit" class="quiet icon-button" type="button" aria-label="退出应用" title="退出应用"><svg aria-hidden="true"><use href="#i-exit"/></svg></button>
-  </header>
-  <main>
+  </div></header>
+  <main id="console">
+    <div class="intro"><div><span class="eyebrow"><i class="signal"></i> SIMULATION / REPLAY</span><h1>搜寻测试台</h1><p>运行第三、四问，核对本局记录，在地图上复盘每一步。</p></div>
+      <details class="release-box"><summary><span>运行版本</span><code id="release-short">待核对</code><svg aria-hidden="true"><use href="#i-chevron"/></svg></summary><div>
+        <span class="eyebrow">ALGORITHM SOURCE</span><a id="build-version" class="version" hidden></a><p id="release-note">尚未核实算法包。</p>
+      </div></details>
+    </div>
+    <section class="card new-game">
+          <div class="setup-title"><span class="eyebrow">01 / RUN SETUP</span><h2>运行配置</h2></div>
+          <form id="create-game">
+            <div class="segmented" aria-label="选择题号">
+              <label><input type="radio" name="question" value="3"><span>第三问 · 全向</span></label>
+              <label><input type="radio" name="question" value="4" checked><span>第四问 · 混合</span></label>
+            </div>
+            <div class="seed-row"><label for="seed">起始种子</label><input type="text" id="seed" inputmode="numeric" placeholder="留空随机" maxlength="18"></div>
+            <div class="game-buttons">
+              <button id="new-game" class="primary" type="submit" aria-label="生成并播放"><svg aria-hidden="true"><use href="#i-plus"/></svg>运行单局</button>
+              <button id="new-series" class="quiet" type="submit" aria-label="验收连续十局" hidden><svg aria-hidden="true"><use href="#i-series"/></svg>连续十局</button>
+            </div>
+          </form>
+        </section>
+    <div class="run-strip" role="status" aria-live="polite"><span class="run-dot"></span><strong id="run-state">就绪</strong><span id="run-detail">选择题号后开始</span></div>
+    <p id="message" class="message" role="status" aria-live="polite"></p>
+    <section id="series" class="card series-card" aria-label="连续十局验收" hidden>
+      <div class="card-header"><div><span class="eyebrow">BATCH MONITOR</span><h2>连续十局</h2></div><span id="series-result" class="verdict"></span></div>
+      <p id="series-summary" class="activity"></p><ol id="series-games" class="batch-list" aria-label="逐局进度与回放"></ol>
+    </section>
     <div class="workspace">
-      <section class="map-card" aria-label="搜寻地图和回放">
+      <div class="map-stack" id="map-panel"><section class="map-card" aria-label="搜寻地图和回放">
         <div class="map-header">
-          <div><h2>搜寻地图 <span id="edit-badge" class="edit-badge" hidden>编辑中</span></h2><p id="map-detail" hidden></p></div>
+          <div><span class="eyebrow">02 / FIELD MAP</span><h2>搜寻地图 <span id="edit-badge" class="edit-badge" hidden>编辑中</span></h2><p id="map-detail" hidden></p></div>
           <div class="map-options">
             <button id="robot-view" class="quiet view-button" type="button" aria-pressed="false" title="机器狗视角"><svg aria-hidden="true"><use href="#i-eye"/></svg>机器狗视角</button>
             <label class="map-switch" title="显示烧饼"><input type="checkbox" id="show-targets" aria-label="显示烧饼" checked><svg aria-hidden="true"><use href="#i-food"/></svg></label>
@@ -43,6 +69,7 @@
         </div>
         <div class="canvas-wrap">
           <canvas id="map" aria-label="机器狗路径、测向点与烧饼位置"></canvas>
+          <div id="empty-map" class="map-empty"><svg aria-hidden="true"><use href="#i-route"/></svg><strong>等待第一条轨迹</strong><span>开局后可拖动时间轴，或点击动作定位。</span></div>
           <div id="loading" class="loading" hidden><span class="spinner" aria-hidden="true"></span><span id="loading-copy">正在生成并模拟新局</span></div>
         </div>
         <div class="legend" aria-label="地图图例">
@@ -69,27 +96,27 @@
           </div>
         </div>
       </section>
-      <aside class="sidebar" aria-label="本局和历史">
         <details id="action-log" class="card log-card">
           <summary><svg aria-hidden="true"><use href="#i-log"/></svg><span>动作日志</span><span id="log-count" class="muted"></span><svg class="log-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
           <ol id="log-rows" aria-label="逐动作回放"></ol>
         </details>
-        <section class="card new-game">
-          <h2>开局</h2>
-          <form id="create-game">
-            <div class="segmented" aria-label="选择题号">
-              <label><input type="radio" name="question" value="3"><span>第三问 · 全向</span></label>
-              <label><input type="radio" name="question" value="4" checked><span>第四问 · 混合</span></label>
-            </div>
-            <div class="seed-row"><label for="seed">种子</label><input type="text" id="seed" inputmode="numeric" placeholder="留空随机" maxlength="18"></div>
-            <div class="game-buttons">
-              <button id="new-game" class="primary" type="submit" aria-label="生成并播放"><svg aria-hidden="true"><use href="#i-plus"/></svg>开局</button>
-              <button id="new-series" class="quiet" type="submit" aria-label="验收连续十局" hidden><svg aria-hidden="true"><use href="#i-series"/></svg>十局</button>
-            </div>
-          </form>
+      </div>
+      <aside class="sidebar" aria-label="本局读数、历史回放和编辑器">
+        <section class="card metrics" id="readout">
+          <div class="card-header"><div><span class="eyebrow">03 / READOUT</span><h2>本局读数</h2></div><span id="verdict" class="verdict" hidden></span></div>
+          <p id="readout-source" class="readout-source">尚无回放</p>
+          <dl class="stats"><div class="metric-major"><dt>每个烧饼平均用时</dt><dd><span id="stop-mean">—</span><small>秒/个</small></dd></div>
+            <div><dt>策略结束用时</dt><dd><span id="stop-duration">—</span><small>秒</small></dd></div><div><dt>已取食 / 总数</dt><dd id="eaten">—</dd></div></dl>
+          <dl class="evidence"><div><dt>全域覆盖</dt><dd id="coverage">未验证</dd></div><div><dt>计时资格</dt><dd id="eligibility">未验证</dd></div></dl>
+          <p id="evidence-note" class="readout-note">读取回放中的覆盖证据，不作为正式盲测结论。</p>
+          <div class="current-action"><p id="activity" class="activity"></p><a id="download" class="quiet icon-button" aria-label="导出回放" title="导出回放" hidden><svg aria-hidden="true"><use href="#i-download"/></svg></a></div>
         </section>
-        <section id="editor" class="card editor-card" aria-label="地图编辑器">
-          <div class="card-header"><h2>地图编辑器</h2><span id="editor-count" class="muted">0 枚</span></div>
+        <section id="history-panel" class="card history-card">
+          <div class="card-header"><h2>历史回放</h2><span id="history-count" class="muted"></span></div>
+          <div id="history" class="history" aria-label="已保存局列表"></div>
+        </section>
+        <details id="editor" class="card fold"><summary>地图编辑器<span class="fold-note">自定义场景</span></summary><div class="editor-card">
+          <div class="card-header"><span class="eyebrow">MAP EDITOR</span><span id="editor-count" class="muted">0 枚</span></div>
           <div class="segmented editor-question" aria-label="编辑题号">
             <label><input type="radio" name="edit-question" value="3" checked><span>第三问 · 全向</span></label>
             <label><input type="radio" name="edit-question" value="4"><span>第四问 · 混合</span></label>
@@ -116,28 +143,10 @@
             <label class="quiet file-button">导入地图<input id="editor-import" type="file" accept="application/json,.json" hidden></label>
           </div>
           <p id="editor-status" class="activity"></p>
-        </section>
-        <section id="series" class="card series-card" aria-label="连续十局验收" hidden>
-          <div class="card-header"><h2>连续十局</h2><span id="series-result" class="verdict"></span></div>
-          <p id="series-summary" class="activity"></p>
-          <div id="series-games" class="history"></div>
-        </section>
-        <section class="card metrics">
-          <div class="card-header"><h2>本局</h2><span id="verdict" class="verdict" hidden></span></div>
-          <dl class="stats">
-            <div><dt>已取食</dt><dd id="eaten">—</dd></div>
-            <div><dt>结束用时</dt><dd id="stop-duration">—</dd></div>
-            <div><dt>平均秒/个</dt><dd id="stop-mean">—</dd></div>
-          </dl>
-          <div class="current-action"><p id="activity" class="activity"></p><a id="download" class="quiet icon-button" aria-label="导出回放" title="导出回放" hidden><svg aria-hidden="true"><use href="#i-download"/></svg></a></div>
-        </section>
-        <section class="card history-card">
-          <div class="card-header"><h2>历史</h2><span id="history-count" class="muted"></span></div>
-          <div id="history" class="history" aria-label="已保存局列表"></div>
-        </section>
+        </div></details>
       </aside>
     </div>
-    <p id="message" class="message" role="status" aria-live="polite"></p>
+    <footer><span>烧饼搜寻 · 模拟测试台</span><a href="#console">返回顶部 ↑</a></footer>
   </main>
 </body>
 </html>

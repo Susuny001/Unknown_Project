@@ -1,0 +1,42 @@
+name: Frontend preview (no deployment)
+on:
+  push:
+    branches: [dot/pages-frontend-refresh]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the existing Pages entry and check its version and dispatch
+        run: |
+          python3 solution/build_flatbread_web.py --output "$RUNNER_TEMP/site"
+          python3 solution/check_candidate_bundle.py "$RUNNER_TEMP/site" "$GITHUB_SHA"
+          node solution/check_candidate_runtime.cjs "$RUNNER_TEMP/site" "$GITHUB_SHA"
+      - name: Exercise real desktop and narrow-screen UI with offline synthetic responses
+        shell: bash
+        run: |
+          set -euo pipefail
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          test -x "$chrome"
+          mkdir -p "$RUNNER_TEMP/ui-proof"
+          sudo -n unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            env HOME="$HOME" PATH="$PATH" node solution/test_frontend_view.cjs "$RUNNER_TEMP/site" "$GITHUB_SHA" "$chrome" "$RUNNER_TEMP/ui-proof"
+      - name: Save desktop and mobile screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-screenshots-${{ github.sha }}
+          path: ${{ runner.temp }}/ui-proof/
+          if-no-files-found: warn
+      - name: Save the built preview only; do not deploy it
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/site/
+          include-hidden-files: true
+          if-no-files-found: error
