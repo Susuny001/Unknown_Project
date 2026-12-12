@@ -41,7 +41,9 @@ def public_fixture():
 def test_trace(args=None, *, direct_solver=None, expected_id=None):
     if direct_solver is None:
         from flatbread_active import TARGETS
-        if TARGETS[3] == "flatbread_q3_native_splice.solve_course_q3":
+        if TARGETS[3] == "flatbread_q3_missed_contact.solve_course_q3":
+            from flatbread_q3_missed_contact import solve_course_q3 as direct_solver, POLICY_ID as expected_id
+        elif TARGETS[3] == "flatbread_q3_native_splice.solve_course_q3":
             from flatbread_q3_native_splice import solve_course_q3 as direct_solver, POLICY_ID as expected_id
         elif TARGETS[3] == "flatbread_q3_candidate.solve_course_q3":
             direct_solver,expected_id=solve_course_q3,"q3.fixed-open-dp.v1"

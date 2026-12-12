@@ -88,6 +88,21 @@ def run_judged_q3():
         from flatbread_q3_candidate import CourseQ3 as Policy, _run_and_receipt
     elif target=="flatbread_q3_native_splice.solve_course_q3":
         from flatbread_q3_native_splice import FamilySpliceQ3 as Policy, _run_and_receipt
+    elif target=="flatbread_q3_missed_contact.solve_course_q3":
+        from flatbread_q3_missed_contact import MissedContactQ3 as Policy, POLICY_ID
+        from flatbread_q3 import field_covered
+        from flatbread_simulator import MAX_FLATBREADS
+        def _run_and_receipt(policy):
+            if type(policy) is not Policy:raise ValueError("wrong built-in Q3 course policy")
+            policy.run()
+            covered=field_covered(policy.scouted)
+            cap=len(set(policy.eaten)|set(policy.tracks))>=MAX_FLATBREADS
+            return dict(id=POLICY_ID,coverage_certificate=covered,count_cap_reached=cap,
+                count_cap_unruled_out=cap and not covered,families_compared=policy.splice_calls,
+                changed_first=policy.splice_change,change_types=policy.splice_kind,
+                fixed_order_calls=policy.fixed_order_calls,eligible_lists=policy.exact_calls,
+                chain_dp_lists=policy.chain_calls,certified_shortcuts=policy.shortcuts,
+                contradictions=policy.contradictions)
     else:
         raise ValueError("unregistered course Q3 policy")
     session=CourseQ3Session()

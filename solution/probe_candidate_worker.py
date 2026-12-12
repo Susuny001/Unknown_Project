@@ -44,8 +44,8 @@ def main():
             assert report["all_collected"] is False and report["fully_checked_stations"] == 0
         if "--real" in sys.argv and output["scenario"]["question"] == 3:
             proof = output["result"]["course_strategy"]
-            assert proof["id"] == "q3.native-v1-family-splice.v7" and proof["families_compared"] > 0
-            assert output["algorithm_entrypoint"] == "flatbread_q3_native_splice.solve_course_q3"
+            assert proof["id"] == "q3.post-miss-certified-finish.v1" and proof["families_compared"] > 0
+            assert output["algorithm_entrypoint"] == "flatbread_q3_missed_contact.solve_course_q3"
             assert proof["coverage_certificate"] and not proof["count_cap_unruled_out"]
             if output["scenario"]["seed"] == 71:
                 assert proof["changed_first"] > 0 and "splice" in proof["change_types"]

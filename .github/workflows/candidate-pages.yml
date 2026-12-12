@@ -2,7 +2,7 @@ name: Candidate Pages consistency
 
 on:
   push:
-    branches: [dot/pages-q3-q4-candidate]
+    branches: [dot/pages-q3-q4-candidate, dot/q3-postmiss-browser-candidate]
   pull_request:
     branches: [main]
 
