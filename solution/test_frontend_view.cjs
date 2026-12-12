@@ -92,6 +92,13 @@ async function main(){
   await c("Page.addScriptToEvaluateOnNewDocument",{source:"("+simulator.toString()+")("+JSON.stringify(sha)+","+JSON.stringify(release.targets)+")"});
   await viewport(1440,900);await c("Page.navigate",{url:root});
   await wait("document.getElementById('release-short')?.textContent==="+JSON.stringify(sha.slice(0,8)));
+
+  await js("document.documentElement.style.fontFamily="+JSON.stringify('"Microsoft YaHei","PingFang SC","Noto Sans CJK SC","Field Lab Proof Han",system-ui,sans-serif')+";document.fonts.ready.then(()=>true)");
+  await c("DOM.enable");await c("CSS.enable");const doc=await c("DOM.getDocument");
+  const h1=await c("DOM.querySelector",{nodeId:doc.root.nodeId,selector:"h1"});const used=await c("CSS.getPlatformFontsForNode",{nodeId:h1.nodeId});
+  assert.ok(used.fonts.some(f=>/Field Lab Proof Han|Noto Sans CJK|Source Han Sans/.test(f.familyName)&&f.glyphCount>=5),JSON.stringify(used));
+  good("actual CJK glyphs verified by Chromium font usage");
+  const playerBottom=await js("document.querySelector('.player').getBoundingClientRect().bottom");assert.ok(playerBottom<=900,"desktop controls below fold: "+playerBottom);good("desktop player visible at 1440x900");
   assert.equal(await txt("coverage"),"未验证");await shot("desktop-ready");good("initial verified version and no fabricated score");
   await submit(3,"invalid","new-game");assert.equal(await txt("run-state"),"种子无效");assert.equal(await js("window.testResponses.length"),0);good("invalid seed rejected before dispatch");
   await submit(3,71,"new-game");await wait("window.testResponses.length===1");assert.equal(await txt("run-state"),"运行中");await shot("desktop-running");await ans("complete");await idle();

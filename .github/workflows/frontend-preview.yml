@@ -23,7 +23,11 @@ jobs:
           set -euo pipefail
           chrome="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
           test -x "$chrome"
-          mkdir -p "$RUNNER_TEMP/ui-proof"
+          mkdir -p "$RUNNER_TEMP/ui-proof" "$HOME/.local/share/fonts/field-lab-proof"
+          cp solution/test_assets/ui-proof-font/*.otf "$HOME/.local/share/fonts/field-lab-proof/"
+          fc-cache "$HOME/.local/share/fonts/field-lab-proof"
+          fc-match "Field Lab Proof Han" | grep -F "Field Lab Proof Han"
+          test -z "$(find "$RUNNER_TEMP/site" -type f \( -name '*.otf' -o -name '*.ttf' -o -name '*.woff*' \) -print)"
           sudo -n unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             env HOME="$HOME" PATH="$PATH" node solution/test_frontend_view.cjs "$RUNNER_TEMP/site" "$GITHUB_SHA" "$chrome" "$RUNNER_TEMP/ui-proof"
       - name: Save desktop and mobile screenshots
