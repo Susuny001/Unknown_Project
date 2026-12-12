@@ -100,6 +100,11 @@ def play_scenario(scenario: Scenario, *, custom: bool = False) -> dict:
         report = qualify(result)
         result["q3_eligibility"] = report
         result["passes"] = result["passes"] and report["eligible"]
+    elif scenario.question == 4:
+        from flatbread_q4_qualification import qualify
+        report = qualify(result)
+        result["q4_eligibility"] = report
+        result["passes"] = result["passes"] and report["eligible"]
     result.update(seed=scenario.seed, program_wall_time_s=elapsed)
     game = {
         "id": uuid4().hex,

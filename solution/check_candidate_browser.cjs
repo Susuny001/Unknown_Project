@@ -275,40 +275,41 @@ async function verify(sha,site,cache,exe,output){
      document.querySelector("#new-game").click();return true;})()`));
    const q4name="flatbread-q4-64122.json";
    await until(()=>evalPage(`(()=>{const a=document.querySelector("#download");
-     return !!a && !a.hidden && a.download==="flatbread-q4-64122.json";})()`),"real Q4 C2 replay",900000);
+     return !!a && !a.hidden && a.download==="flatbread-q4-64122.json";})()`),"real Q4 compact itinerary replay",900000);
    const q4detail=await evalPage('document.querySelector("#map-detail").textContent');
    assert(q4detail.includes(sha.slice(0,8)) && q4detail.includes(manifest.targets["4"]));
    assert(await evalPage(`(()=>{const a=document.querySelector("#download");
      if(!a.href.startsWith("blob:"+location.origin+"/"))return false;a.click();return true;})()`));
    const q4=await until(()=>{try{return JSON.parse(fs.readFileSync(path.join(download,q4name),"utf8"));}catch{return null;}},"downloaded Q4 replay",20000);
    const ev4=q4.result.course_strategy;
-   assert.equal(manifest.targets["4"],"flatbread_q4_final_station.solve_course_q4");
+   assert.equal(manifest.targets["4"],"flatbread_q4_skeleton_tour.solve_course_q4");
    assert.equal(q4.algorithm_entrypoint,manifest.targets["4"]);assert.equal(q4.algorithm_commit,sha);
    assert.equal(q4.scenario.question,4);assert.equal(q4.scenario.seed,64122);
-   assert.equal(ev4.id,"q4.certified-final-station.v2");
-   const ds=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
-   const fromTo=(a,b)=>ds(a,b)<1e-6;
-   assert(ev4.terminal_changes.length>0, "public Q4 fixture must actually change a terminal station");
-   for(const c of ev4.terminal_changes){
-     assert(ds(c.start,c.scanned)<ds(c.start,c.original)-0.09);
-     const aa=q4.result.actions, step=aa.findIndex(a=>a.action==="move" && fromTo(a.position_m,c.scanned));
-     assert(step>=0);
-     const known=new Set(aa.slice(0,step).filter(a=>a.action==="listen" && a.result!=="absent").map(a=>a.channel));
-     let end=step+1;while(end<aa.length && aa[end].action!=="move")end++;
-     const reads=aa.slice(step+1,end).filter(a=>a.action==="listen");
-     const expected=Array.from({length:20},(_,i)=>i+1).filter(ch=>!known.has(ch));
-     assert.equal(c.unknown_channels,expected.length);
-     assert.deepEqual(reads.map(a=>a.channel).sort((a,b)=>a-b),expected);
+   assert.equal(ev4.id,"q4.compact-whole-board-itinerary.v1");
+   assert(ev4.selected_compact && ev4.skeleton_sites===20 && ev4.actual_sweep_count===21);
+   assert(ev4.planned_full_tours>1 && ev4.shared_known_reads>0);
+   const audit=q4.result.q4_eligibility;
+   assert(audit.rule==="q4.directional-clock-field.v1" && audit.eligible && audit.clock_valid &&
+          audit.all_collected && audit.full_field && !audit.count_cap_reached && audit.common_full_scan_stations===21);
+   const actions=q4.result.actions;
+   const eaten=new Set(actions.filter(a=>a.action==="eat" && a.result===true).map(a=>a.channel));
+   let covered=null, clock=0;
+   for(let ch=1;ch<=20;ch++) if(!eaten.has(ch)){
+     const scans=new Set(actions.filter(a=>a.action==="listen" && a.channel===ch && a.result==="absent")
+         .map(a=>JSON.stringify(a.position_m)));
+     covered=covered===null?scans:new Set([...covered].filter(k=>scans.has(k)));
    }
-   assert(ev4.confirmation_calls_examined>0 && ev4.accepted_routes.length>0 &&
-     ev4.accepted_routes.every(([before,after])=>Number.isInteger(before)&&Number.isInteger(after)&&after>0&&after<before));
+   for(const a of actions){clock+=a.duration_s;assert(Math.abs(a.elapsed_s-clock)<1e-6);}
+   assert.equal(covered?.size,21);
+   assert(Math.abs(q4.result.time_until_strategy_stops_s-clock)<1e-6);
+   assert(Math.abs(q4.result.seconds_per_flatbread-clock/q4.result.total)<1e-6);
    assert(ev4.coverage_certificate===true && ev4.count_cap_reached===false &&
      ev4.count_cap_unruled_out===false && ev4.eligible_for_course_acceptance===true);
    assert(q4.result.complete && q4.result.eaten===q4.result.total && q4.result.total===15);
    const q4bytes=fs.readFileSync(path.join(download,q4name));fs.writeFileSync(path.join(output,"q4-64122.json"),q4bytes);
    evidence.q4={seed:64122,detail:q4detail,entrypoint:q4.algorithm_entrypoint,strategy:ev4,
      eaten:q4.result.eaten,total:q4.result.total,replaySha256:digest(q4bytes)};
-   console.log("PASS: genuine Chromium/Wasm/NumPy Q4 C2; accepted_routes="+JSON.stringify(ev4.accepted_routes));
+   console.log("PASS: genuine Chromium/Wasm/NumPy Q4 compact itinerary; actual full scans="+audit.common_full_scan_stations);
    assert(!fatal);assert(!requests.some(x=>x.blocked && !x.expected));
    const data=fs.readFileSync(path.join(download,name));
    Object.assign(evidence,{result:"pass",displayed,detail,entrypoint:game.algorithm_entrypoint,
