@@ -65,3 +65,37 @@ class OpenPlanTests(unittest.TestCase):
     def test_inconclusive_witness_search_does_not_clear_the_field(self):
         with patch('flatbread_q4_coverage.uncovered_heading', return_value=None):
             self.assertFalse(CertifiedNetwork().verifies([(0., 0.)]))
+
+
+class OmniPlanTests(unittest.TestCase):
+    def test_adjacent_arc_migration_preserves_the_intersection_and_shortens_tour(self):
+        from flatbread_q3 import JointOmniSearch, Visit, field_covered
+        from flatbread_simulator import Flatbread, Scenario, Simulator
+        origin = (0., 0.)
+        robot = Simulator(Scenario(3, 0, (Flatbread(1, origin, 1000.),))).robot
+        search = JointOmniSearch(robot)
+        search.scout(origin)
+        route = [Visit(p, survey=True) for p in ring(6, 1250.)]
+        revised = search.adjust_arcs(origin, route)
+        self.assertTrue(field_covered({origin, *(v.point for v in revised)}))
+        self.assertLess(search.travel(origin, revised), search.travel(origin, route))
+
+    def test_last_sweep_has_full_cost_in_both_q3_solvers(self):
+        from flatbread_q3 import JointOmniSearch, Visit
+        from flatbread_simulator import Flatbread, Scenario, Simulator
+        origin = (0., 0.)
+        search = JointOmniSearch(Simulator(Scenario(3, 1, (Flatbread(1, origin, 1000.),))).robot)
+        search.scout(origin)
+        route = [Visit((1000., 0.), survey=True)]
+        full = 1000 / SPEED + len(search.unknown) * 6
+        self.assertEqual(search.forecast(origin, route, {}, {}), full)
+        self.assertEqual(search.exact_forecast_route(origin, route, {}, {}, lambda _: 0.)[0], full)
+
+    def test_coverage_bound_accounts_for_channel_runs_and_count_limit(self):
+        from flatbread_coverage_bound import exclusion_bound
+        from fractions import Fraction
+        sites = ((0., 0.),) * 10
+        certificate = exclusion_bound(sites)
+        self.assertEqual(Fraction(certificate['lower_s']), 360)
+        self.assertEqual(Fraction(certificate['branches_s']['one_block_per_channel']), 3559)
+        self.assertEqual(exclusion_bound(((0., 0.),) * 16)['basis'], 'count_limit')
