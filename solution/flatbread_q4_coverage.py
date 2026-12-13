@@ -296,3 +296,58 @@ class CertifiedNetwork:
                 continue
             if self.verifies(fixed | {site}):
                 yield tuple(site if point == old else point for point in pending)
+
+    def contract_pair(self, fixed: set[Point], pair: tuple[Point, Point],
+                      goals: tuple[Point, Point]) -> tuple[Point, Point]:
+        """Move two receivers toward their route chords with lazy witness cuts.
+
+        For a given witness and a serving station, the feasible region
+        is the intersection of a disk and a closed half-plane. Its slice
+        along the proposed motion is an interval. Keep the larger allowed
+        displacement if both original stations can serve the same cut.
+        """
+        limits = [1., 1.]
+
+        def point(i: int, fraction: float) -> Point:
+            a, b = pair[i], goals[i]
+            return a[0] + (b[0]-a[0])*fraction, a[1] + (b[1]-a[1])*fraction
+
+        def restrict(witness: CoverageWitness) -> None:
+            if any(witness.receives_at(p) for p in fixed):
+                return
+            choices = []
+            for i in range(2):
+                if witness.receives_at(point(i, limits[i])):
+                    return
+                if not witness.receives_at(pair[i]):
+                    continue
+                low, high = 0., limits[i]
+                for _ in range(20):
+                    mid = (low + high) / 2
+                    if witness.receives_at(point(i, mid)):
+                        low = mid
+                    else:
+                        high = mid
+                choices.append(((limits[i] - low) * math.dist(pair[i], goals[i]), i, low))
+            if choices:
+                _, i, limit = min(choices)
+                limits[i] = limit * .98
+
+        for witness in self.witnesses:
+            restrict(witness)
+        for attempt in range(9):
+            # Preserve a margin on near-tangent cells after repeated cuts.
+            if attempt in (3, 5, 7):
+                limits = [v * .25 for v in limits]
+            candidate = (point(0, limits[0]), point(1, limits[1]))
+            if max(math.dist(a, b) for a, b in zip(pair, candidate)) < 1.:
+                break
+            count = len(self.witnesses)
+            if not fixed.intersection(candidate) and self.verifies((*fixed, *candidate)):
+                return candidate
+            if len(self.witnesses) > count:
+                restrict(self.witnesses[-1])
+            else:
+                # A proof can also time out near a range or hull boundary.
+                limits = [v * .5 for v in limits]
+        return pair

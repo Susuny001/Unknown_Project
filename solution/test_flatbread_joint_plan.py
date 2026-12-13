@@ -7,7 +7,7 @@ from flatbread_q3_global import StopSite, plan_open_sites
 from flatbread_q4_coverage import CertifiedNetwork
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
-from flatbread_search import ring
+from flatbread_search import ring, survey_anchors
 from flatbread_q4_route import ring_backbone
 from flatbread_simulator import SPEED
 
@@ -62,6 +62,18 @@ class OpenPlanTests(unittest.TestCase):
             self.assertEqual(len(path), 20)
             self.assertTrue(CertifiedNetwork().verifies((origin, *path)))
 
+    def test_joint_motion_rejects_holes_and_preserves_a_certified_pair(self):
+        stations = survey_anchors(4, 0.)
+        fixed = {(0., 0.), *stations[:-2]}
+        pair = stations[-2:]
+        goals = tuple((x * .8, y * .8) for x, y in pair)
+        network = CertifiedNetwork()
+        revised = network.contract_pair(fixed, pair, goals)
+        self.assertTrue(network.witnesses)
+        self.assertNotEqual(goals, revised)
+        self.assertNotEqual(pair, revised)
+        self.assertTrue(CertifiedNetwork().verifies((*fixed, *revised)))
+
     def test_inconclusive_witness_search_does_not_clear_the_field(self):
         with patch('flatbread_q4_coverage.uncovered_heading', return_value=None):
             self.assertFalse(CertifiedNetwork().verifies([(0., 0.)]))
@@ -99,3 +111,26 @@ class OmniPlanTests(unittest.TestCase):
         self.assertEqual(Fraction(certificate['lower_s']), 360)
         self.assertEqual(Fraction(certificate['branches_s']['one_block_per_channel']), 3559)
         self.assertEqual(exclusion_bound(((0., 0.),) * 16)['basis'], 'count_limit')
+
+
+class ReplayAuditTests(unittest.TestCase):
+    def test_a_missed_channel_cannot_borrow_another_channels_receivers(self):
+        from flatbread_coverage_audit import audit
+        from flatbread_simulator import CHANNELS
+        stations = ((0., 0.), *ring(6, 1130.))
+        actions = [dict(action='eat', channel=1, result=True, duration_s=2.)]
+        for channel in CHANNELS[1:]:
+            for point in stations:
+                actions.append(dict(action='listen', channel=channel, position_m=point, duration_s=5.))
+
+        def replay():
+            elapsed = sum(a['duration_s'] for a in actions)
+            return dict(scenario=dict(question=3, seed=0, flatbreads=[dict(channel=1)]),
+                        result=dict(actions=actions, total=1, eaten=1, time_until_strategy_stops_s=elapsed,
+                                    seconds_per_flatbread_until_stop=elapsed))
+
+        self.assertTrue(audit(replay())['verified'])
+        actions.pop()
+        report = audit(replay())
+        self.assertFalse(report['verified'])
+        self.assertEqual(report['unproved'], [CHANNELS[-1]])

@@ -29,3 +29,18 @@ python solution/flatbread_benchmark.py --question 3 --seed 60000 --rounds 10 --c
 python solution/flatbread_coverage_bound.py /tmp/q3/question3-seed60004.json
 python solution/flatbread_replay_audit.py /tmp/q3/question*.json /tmp/q4/question*.json
 ```
+
+## 移动站和回放核验
+
+第三问固定其他站后，把相邻两站负责的剩余角区间分成两段，分别试中间和两侧的分界。每段端点在半径 1000 米和 1800 米处给出四个距离约束。交替最小化两站前后路段，验证接收圆并集，再比较重排后的整程。
+
+第四问首次准备进入外环时，再用当时的取食估计比较外环相位。对相邻的独立扫站，选绕行较大的一对，沿各站朝相邻路线段投影的方向移动。若发现见证缺口，接收圆盘与朝向半平面在该方向的交集给出允许位移区间。搜索可提前耗尽预算，找不到经过整网认证且成本更低的方案时，使用原有站网。某次决策节省的预计时间不保证真实执行时同样节省。
+
+以下工具在策略运行结束后，按每个缺席频道实际执行的 listen 坐标单独重建证书，并按全部动作累加计时。verified 检查取食、覆盖和停测对账，ten_consecutive 检查种子连续性，comparisons 给出各档比较，三者分别报告。没有按分数筛选局次。
+
+```sh
+python solution/flatbread_coverage_audit.py /tmp/q3/question*.json
+python solution/flatbread_coverage_audit.py /tmp/q4/question*.json
+```
+
+[固定开发段的逐局复核表](joint-plan-development.csv)列出真实停止用时、终止依据和各档比较。表内仅有离线审计结果，策略不读取此文件。

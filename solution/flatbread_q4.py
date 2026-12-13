@@ -27,6 +27,8 @@ class JointDirectionalSearch(Search):
         self.network = CertifiedNetwork()
         self.pending: tuple[Point, ...] = ()
         self.opening_mesh: dict | None = None
+        self.adjusted_bands: set[int] = set()
+        self.outer_aligned = False
         self.planned_seconds = 0.
         self.route_proved = False
 
@@ -180,6 +182,58 @@ class JointDirectionalSearch(Search):
             raise ArithmeticError("directional cover could not be certified")
         return fallback
 
+    def _outer_options(self, route: list[Stop]):
+        """Just before leaving for the outer ring, align it to current pickups.
+
+        The inner mesh, including any already moved stations, stays fixed.
+        Keep the incumbent available when an alignment lacks a proof.
+        """
+        if self.outer_aligned or not self.opening_mesh or not route or not route[0].sweep:
+            return
+        if math.hypot(*route[0].point) < 1800.:
+            return
+        self.outer_aligned = True
+        inner = tuple(s.point for s in route if s.sweep and math.hypot(*s.point) < 1800.)
+        if len(inner) + 12 != sum(s.sweep for s in route):
+            return
+        angle = self.opening_mesh['angle_rad']
+        for shift in (math.pi / 12, 0.):
+            proposed = (*inner, *ring(12, 1865., angle + shift))
+            if set(proposed) != {s.point for s in route if s.sweep}:
+                yield proposed
+
+    def _paired_sweeps(self, start: Point, route: list[Stop]) -> tuple[Point, ...] | None:
+        """Try the adjacent free sweep pair with the largest combined detour."""
+        free = [i for i, stop in enumerate(route) if stop.sweep and not stop.trials]
+        if len(free) < 2:
+            return None
+        band = len(self.scouted) // 8
+        if band in self.adjusted_bands:
+            return None
+        self.adjusted_bands.add(band)
+        path = [start, *(stop.point for stop in route)]
+
+        def detour(i: int) -> float:
+            extra = math.dist(path[i], path[i+1])
+            if i+2 < len(path):
+                extra += math.dist(path[i+1], path[i+2]) - math.dist(path[i], path[i+2])
+            return extra
+
+        def projection(i: int) -> Point:
+            a, b = path[i], path[i+2] if i+2 < len(path) else path[i]
+            axis = b[0]-a[0], b[1]-a[1]
+            delta = path[i+1][0]-a[0], path[i+1][1]-a[1]
+            return offset(a, axis, max(0., min(1., dot(axis, delta) / max(1e-12, dot(axis, axis)))))
+
+        i, j = max(zip(free, free[1:]), key=lambda indices: sum(map(detour, indices)))
+        pair = route[i].point, route[j].point
+        fixed = self.scouted | {stop.point for k, stop in enumerate(route) if stop.sweep and k not in (i, j)}
+        revised = self.network.contract_pair(fixed, pair, (projection(i), projection(j)))
+        if revised == pair:
+            return None
+        moved = dict(zip(pair, revised))
+        return tuple(moved.get(s.point, s.point) for s in route if s.sweep)
+
     def _plan(self, rotation: float | None = None) -> list[Stop]:
         position = self.robot.position()
         found = len(self.eaten) + len(self.tracks)
@@ -228,6 +282,15 @@ class JointDirectionalSearch(Search):
         contacts = (position, *centers, *(stop.point for stop in route if stop.trials))
         for alternative in self.network.substitutions(self.scouted, required, contacts):
             seconds, candidate, optimal = evaluate(alternative)
+            if seconds < best:
+                best, route, proved = seconds, candidate, optimal
+        for aligned in self._outer_options(route):
+            seconds, candidate, optimal = evaluate(aligned)
+            if seconds < best and self.network.verifies(self.scouted | set(aligned)):
+                best, route, proved = seconds, candidate, optimal
+        paired = self._paired_sweeps(position, route)
+        if paired:
+            seconds, candidate, optimal = evaluate(paired, True)
             if seconds < best:
                 best, route, proved = seconds, candidate, optimal
         self.pending = tuple(stop.point for stop in route if stop.sweep)
