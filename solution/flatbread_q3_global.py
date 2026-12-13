@@ -523,3 +523,76 @@ def plan_two_surveys(start: Point, stops: list[Point], prerequisites: list[int],
                 removed_lower = min(removed_lower, value)
     frontier = pending[0][0] if pending else math.inf
     return TwoSurveyRoute(best, order, min(upper, removed_lower, frontier), upper, fixed_only)
+
+
+def plan_open_sites(start: Point, tasks: list[list[StopSite]], prerequisites: list[int],
+                    backbone: tuple[int, ...] = ()) -> PickedSites:
+    """Construct a complete open route, then change both sites and order.
+
+    Tasks are supplied in topological order. The independent backbone can
+    already have a good geographic order (e.g. two survey rings). Service
+    times are in seconds, so a more distant but cheaper site can win.
+    """
+    if len(tasks) != len(prerequisites) or any(not sites for sites in tasks):
+        raise ValueError("one nonempty site list and prerequisite mask per task")
+    if any(mask < 0 or mask >> i for i, mask in enumerate(prerequisites)):
+        raise ValueError("supply tasks in prerequisite order")
+    if len(set(backbone)) != len(backbone) or any(prerequisites[i] for i in backbone):
+        raise ValueError("the backbone must contain distinct independent tasks")
+    dependents = [sum(1 << j for j, mask in enumerate(prerequisites) if mask & (1 << i))
+                  for i in range(len(tasks))]
+
+    def insert(order: list[tuple[int, int]], task: int) -> list[tuple[int, int]]:
+        lo, hi = 0, len(order)
+        for index, (other, _) in enumerate(order):
+            if prerequisites[task] & (1 << other):
+                lo = index + 1
+            if dependents[task] & (1 << other):
+                hi = min(hi, index)
+        points = [start, *(tasks[i][j].point for i, j in order)]
+        best = math.inf
+        for index in range(lo, hi + 1):
+            left = points[index]
+            right = points[index + 1] if index < len(order) else None
+            direct = math.dist(left, right) if right is not None else 0.
+            for option, site in enumerate(tasks[task]):
+                detour = math.dist(left, site.point)
+                if right is not None:
+                    detour += math.dist(site.point, right) - direct
+                cost = detour / SPEED + site.seconds
+                if cost < best:
+                    best, at, choice = cost, index, option
+        return order[:at] + [(task, choice)] + order[at:]
+
+    order = [(task, 0) for task in backbone]
+    for task in range(len(tasks)):
+        if task not in backbone:
+            order = insert(order, task)
+
+    # An inversion violates precedence iff it contains both ends of an edge.
+    for _ in range(4):
+        previous = order
+        for task, _ in previous:
+            order = insert([pair for pair in order if pair[0] != task], task)
+        points = [start, *(tasks[i][j].point for i, j in order)]
+        best_gain = 1e-7
+        cut = None
+        for first in range(len(order) - 1):
+            inside = 1 << order[first][0]
+            for last in range(first + 1, len(order)):
+                task = order[last][0]
+                if prerequisites[task] & inside:
+                    break
+                inside |= 1 << task
+                gain = math.dist(points[first], points[first + 1]) - math.dist(points[first], points[last + 1])
+                if last + 1 < len(order):
+                    gain += (math.dist(points[last + 1], points[last + 2])
+                             - math.dist(points[first + 1], points[last + 2]))
+                if gain > best_gain:
+                    best_gain, cut = gain, (first, last + 1)
+        if cut is not None:
+            first, end = cut
+            order[first:end] = reversed(order[first:end])
+        if order == previous:
+            break
+    return tuple(order)

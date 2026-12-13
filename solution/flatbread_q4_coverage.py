@@ -246,3 +246,53 @@ def certifies_arena_exact(stations: Iterable[Point], *, max_depth: int = 13,
         cells = [(x + sx * (half // 2), y + sy * (half // 2))
                  for x, y in unresolved for sx, sy in corners]
     return False
+
+
+class CertifiedNetwork:
+    """Cache proofs and counterexamples across successive actual sweeps."""
+
+    def __init__(self) -> None:
+        self.proved: set[frozenset[Point]] = set()
+        self.rejected: set[frozenset[Point]] = set()
+        self.witnesses: list[CoverageWitness] = []
+
+    def verifies(self, stations: Iterable[Point]) -> bool:
+        key = frozenset(stations)
+        if key in self.proved:
+            return True
+        if key in self.rejected:
+            return False
+        if any(previous <= key for previous in self.proved):
+            return True
+        ordered = sorted(key)
+        if certifies_arena(ordered) and certifies_arena_exact(ordered):
+            self.proved.add(key)
+            return True
+        self.rejected.add(key)
+        witness = uncovered_heading(ordered)
+        if witness is not None:
+            self.witnesses.append(witness)
+        return False
+
+    def substitutions(self, surveyed: set[Point], pending: tuple[Point, ...],
+                      contacts: tuple[Point, ...]):
+        """Try reusing real service sites, cutting proposals on missing headings.
+
+        Each established witness must be received somewhere, even if a
+        future proposal differs from the one that exposed it. Failure to
+        extract a witness never serves as a positive certificate.
+        """
+        known = surveyed | set(pending)
+        options = sorted((math.dist(old, site), old, site)
+                         for site in set(contacts) - known for old in pending
+                         if math.dist(old, site) < 500.)
+        for _, old, site in options:
+            fixed = known - {old}
+            if self.verifies(fixed):
+                yield tuple(point for point in pending if point != old)
+                continue
+            if any(not witness.receives_at(site) and not any(witness.receives_at(p) for p in fixed)
+                   for witness in reversed(self.witnesses)):
+                continue
+            if self.verifies(fixed | {site}):
+                yield tuple(site if point == old else point for point in pending)

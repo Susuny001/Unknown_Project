@@ -6,11 +6,10 @@ import math
 from collections.abc import Callable
 
 from flatbread_q4_belief import LOCALIZED_RADIUS, BearingBelief, BearingSite
-from flatbread_q4_exact_model import build_exact_snapshot
+from flatbread_q4_coverage import CertifiedNetwork
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_local import BearingFinish, plan_bearing_finish
 from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
-from flatbread_q4_segment import refine_confirmation_order
 from flatbread_search import DirectionalCover, Search, Track, dot, offset, ring, survey_anchors
 from flatbread_simulator import MAX_FLATBREADS, SPEED, Point, Robot
 from question2_certify import clip
@@ -25,13 +24,13 @@ class JointDirectionalSearch(Search):
         self.stalled_trials: dict[int, int] = {}
         self.pending_sides: dict[int, Point] = {}
         self.bearing_cuts: dict[int, BearingFinish] = {}
-        self.extra_sweeps = 0
-        self.required_sweeps: set[Point] = set()
+        self.network = CertifiedNetwork()
+        self.pending: tuple[Point, ...] = ()
+        self.planned_seconds = 0.
         self.route_proved = False
 
     def scout(self, station: Point) -> None:
         self.robot.move(station)
-        before = len(self.tracks)
         for channel in sorted(self.unknown, key=lambda ch: (ch != self.robot.channel(), ch)):
             if len(self.eaten) + len(self.tracks) == MAX_FLATBREADS:
                 break
@@ -39,8 +38,6 @@ class JointDirectionalSearch(Search):
         self.scouted.add(station)
         self.cover.add(station)
         self.forecast.add(station)
-        if len(self.tracks) > before:
-            self.extra_sweeps = 0
 
     def opportunistic_scout(self, station: Point) -> None:
         # The next joint plan can explicitly include this stop as a sweep.
@@ -49,64 +46,6 @@ class JointDirectionalSearch(Search):
     def refine_at_contact(self, station: Point) -> None:
         # Treat the contact as the next common starting point for planning.
         return
-
-    def _survey_choices(self, position: Point, required: tuple[Point, ...],
-                        extras: tuple[Point, ...], estimates: list[Point], unknown: UnknownCount) -> tuple[Point, ...]:
-        if not required or self.extra_sweeps >= 3:
-            return ()
-        known = self.scouted | set(required)
-        inferred = self.cover.likely_receivers() if unknown.remaining < 0.28 else ()
-        candidates = tuple(dict.fromkeys(point for point in (position, *estimates, *extras, *inferred)
-                                        if point not in known))
-        current = self.forecast.actual
-        scan_time = 6 * len(self.unknown)
-
-        def value(point: Point) -> float:
-            after = self.forecast.remaining(current.combined(self.forecast.footprint(point)))
-            expected = unknown.expected_between(unknown.remaining, after)
-            if expected < 0.012:
-                return 0.
-            return expected / (scan_time + math.dist(position, point) / SPEED)
-
-        scored = sorted(((value(point), point) for point in candidates), reverse=True)
-        choices = [point for gain, point in scored[:9] if gain]
-        if 0.015 < unknown.remaining < 0.25:
-            # Sample nearby positions in the surviving cones. Compare only
-            # meaningful improvements and keep them as rival full routes.
-            for initial, point in scored[:3]:
-                distance = math.dist(position, point)
-                if initial <= 0. or distance <= 100.:
-                    continue
-                forward = ((point[0] - position[0]) / distance, (point[1] - position[1]) / distance)
-                sideways = (-forward[1], forward[0])
-                neighbors = [offset(offset(point, forward, shift), sideways, cross)
-                             for shift, cross in ((-180., 0.), (140., 0.), (0., 180.), (0., -180.),
-                                                  (-90., 125.), (-90., -125.))]
-                improved, best = max(((value(site), site) for site in neighbors if site not in known),
-                                     default=(0., point))
-                if improved >= 1.12 * initial:
-                    choices.append(best)
-        return tuple(dict.fromkeys(choices))
-
-    def _shared_sweeps(self, position: Point, required: tuple[Point, ...], optional: tuple[Point, ...],
-                       trials: dict[int, tuple[Trial, ...]], unknown: UnknownCount) -> tuple[Point, ...]:
-        if not required or self.extra_sweeps >= 3:
-            return ()
-        assigned = self.scouted | set(required) | set(optional)
-        candidates: dict[Point, list[Trial]] = {}
-        for choices in trials.values():
-            for trial in choices:
-                if trial.point not in assigned:
-                    candidates.setdefault(trial.point, []).append(trial)
-        scores = []
-        for point, services in candidates.items():
-            covered = self.forecast.actual.combined(self.forecast.footprint(point))
-            detections = unknown.expected_between(unknown.remaining, self.forecast.remaining(covered))
-            if detections >= 0.12:
-                benefit = detections + sum(0.3 + 0.35 * trial.success for trial in services)
-                cost = math.dist(position, point) / SPEED + 6 * (len(self.unknown) + len(services))
-                scores.append((benefit / cost, point))
-        return tuple(point for _, point in sorted(scores, reverse=True)[:6])
 
     def _bearings(self, channel: int, track: Track, belief: BearingBelief, position: Point,
                   receivers: tuple[Point, ...], pickup: Point, neighbors: list[Point]) -> tuple[Trial, ...]:
@@ -217,10 +156,10 @@ class JointDirectionalSearch(Search):
                 track.polygon = polygon
                 track._expected_position = None
 
-    def _plan(self, anchors: tuple[Point, ...], extras: tuple[Point, ...]) -> list[Stop]:
+    def _plan(self) -> list[Stop]:
         position = self.robot.position()
         found = len(self.eaten) + len(self.tracks)
-        required = self.forecast.required(self.scouted, anchors, position) if found < MAX_FLATBREADS else ()
+        required = tuple(p for p in self.pending if p not in self.scouted) if found < MAX_FLATBREADS else ()
         unknown = UnknownCount(found, self.forecast.remaining(self.forecast.actual))
         estimates = {}
         beliefs = {}
@@ -231,42 +170,43 @@ class JointDirectionalSearch(Search):
                 beliefs[channel] = BearingBelief(track)
                 estimates[channel] = beliefs[channel].mean_position(estimates[channel][0]), radius
         centers = [point for point, _ in estimates.values()]
-        optional = self._survey_choices(position, required, extras, centers, unknown)
         trials = {}
         pickups = {}
         for channel, (point, radius) in estimates.items():
             belief = beliefs.get(channel)
             options = () if belief is None else self._bearings(channel, self.tracks[channel], belief, position,
-                     (*required, *optional), point, [other for other in centers if other != point])
+                     required, point, [other for other in centers if other != point])
             if options:
                 trials[channel] = options
             distance_reserve = min(radius, LOCALIZED_RADIUS) / 15.
             if belief is not None and not options:
                 distance_reserve = min(180., radius / 3.)
             pickups[channel] = Pickup(point, 6. + distance_reserve)
-        optional += self._shared_sweeps(position, required, optional, trials, unknown)
-        replacement = self.forecast.replacement(self.scouted, required, (position, *centers, *optional), position, centers)
-        networks = (required,) if replacement is None else (required, replacement)
-        best = math.inf
-        route = []
-        self.route_proved = True
-        elapsed = self.robot.elapsed_seconds() if self.robot.elapsed_seconds is not None else 0.
-        for network in networks:
-            choices = tuple(point for point in optional if point not in network)
-            planner = JointRoute(position, pickups, trials, network, choices, self.forecast, unknown,
-                                 len(self.unknown), elapsed)
+        def evaluate(network: tuple[Point, ...]):
+            planner = JointRoute(position, pickups, trials, network, (), self.forecast, unknown,
+                                 len(self.unknown))
             candidate = planner.plan()
-            self.route_proved &= planner.proved
-            score = planner.score(candidate)
-            if score < best:
-                best, route = score, candidate
-                self.required_sweeps = set(network)
+            return planner.score(candidate), candidate, planner.proved
+
+        # Keep the previous certified network until a complete replacement
+        # route improves the predicted time through the final confirmation.
+        best, route, proved = evaluate(required)
+        self.pending = required
+        contacts = (position, *centers, *(stop.point for stop in route if stop.trials))
+        for alternative in self.network.substitutions(self.scouted, required, contacts):
+            seconds, candidate, optimal = evaluate(alternative)
+            if seconds < best:
+                best, route, proved = seconds, candidate, optimal
+                self.pending = alternative
+        actual_plan = self.scouted | {stop.point for stop in route if stop.sweep}
+        if not math.isfinite(best) or (found < MAX_FLATBREADS and not self.network.verifies(actual_plan)):
+            raise ArithmeticError("no certified route to active stop")
+        self.planned_seconds = best
+        self.route_proved = proved
         return route
 
     def _perform(self, stop: Stop) -> None:
         if stop.sweep:
-            if stop.point not in self.required_sweeps:
-                self.extra_sweeps += 1
             self.scout(stop.point)
         elif stop.trials:
             self.robot.move(stop.point)
@@ -293,19 +233,6 @@ class JointDirectionalSearch(Search):
             self.pending_sides.pop(stop.pickup, None)
             self.bearing_cuts.pop(stop.pickup, None)
 
-    def _confirmation_route(self, anchors: tuple[Point, ...]) -> list[Stop] | None:
-        snapshot = build_exact_snapshot(self.robot.position(), self.robot.channel(), {},
-                                        tuple(sorted(self.unknown)), self.scouted, anchors, require_survey=True)
-        proof = snapshot.solve(state_limit=12_000)
-        if not proof.field_covered or not proof.route.optimal:
-            return None
-        stations = tuple(snapshot.waypoints[action.index].point for action in proof.route.actions)
-        stations = refine_confirmation_order(snapshot.start, stations, self.scouted)
-        plan = [Stop(point, sweep=True) for point in stations]
-        self.required_sweeps = {stop.point for stop in plan}
-        self.route_proved = True
-        return plan
-
     def run(self) -> None:
         origin = self.robot.position()
         self.scout(origin)
@@ -314,15 +241,16 @@ class JointDirectionalSearch(Search):
             first = min(self.tracks.values(), key=lambda track: math.dist(origin, track.location()[0]))
             x, y = first.location()[0]
             rotation = math.atan2(y, x)
-        anchors = survey_anchors(4, rotation)
-        extras = ring(12, 1200., rotation) + ring(16, 1730., rotation + math.pi / 16)
-        confirmation = None
+        # A concentric 12+8 mesh saves four full unknown-channel sweeps.
+        # Certify the actual rotated binary coordinates before relying on it.
+        if len(self.tracks) < MAX_FLATBREADS:
+            self.pending = ring(12, 1865., rotation) + ring(8, 995., rotation)
+            if not self.network.verifies(self.scouted | set(self.pending)):
+                self.pending = survey_anchors(4, rotation)
+                if not self.network.verifies(self.scouted | set(self.pending)):
+                    raise ArithmeticError("directional cover could not be certified")
         while len(self.eaten) < MAX_FLATBREADS:
-            if self.tracks:
-                confirmation = None
-            elif confirmation is None:
-                confirmation = self._confirmation_route(anchors)
-            plan = self._plan(anchors, extras) if confirmation is None else confirmation
+            plan = self._plan()
             if not plan:
                 return
             if self.trace is not None:
@@ -332,7 +260,11 @@ class JointDirectionalSearch(Search):
                     "found": sorted(self.eaten | self.tracks.keys()),
                     "eaten": sorted(self.eaten),
                     "finite_route_optimum_proved": self.route_proved,
-                    "proved_full_confirmation": confirmation is not None,
+                    "proved_full_confirmation": not self.tracks and self.route_proved,
+                    "termination_basis": ("count_limit" if len(self.eaten) + len(self.tracks) == MAX_FLATBREADS
+                                          else "certified_network"),
+                    "coverage_witnesses": len(self.network.witnesses),
+                    "predicted_remaining_s": self.planned_seconds,
                     "plan": [{"position": stop.point, "sweep": stop.sweep, "pickup": stop.pickup,
                               "bearings": [trial.channel for trial in stop.trials],
                               "continuations": [{"channel": trial.channel, "alternate": trial.alternate,
@@ -344,10 +276,6 @@ class JointDirectionalSearch(Search):
                              for stop in plan],
                 })
             self._perform(plan[0])
-            if confirmation is not None:
-                # While all reads stay negative the remaining suffix is
-                # still shortest through the same stationary candidates.
-                confirmation = confirmation[1:]
 
 
 def solve_q4(robot: Robot, *, trace: Callable[[dict], None] | None = None) -> None:
