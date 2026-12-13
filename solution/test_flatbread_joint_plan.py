@@ -8,6 +8,7 @@ from flatbread_q4_coverage import CertifiedNetwork
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
 from flatbread_search import ring
+from flatbread_q4_route import ring_backbone
 from flatbread_simulator import SPEED
 
 
@@ -50,6 +51,16 @@ class OpenPlanTests(unittest.TestCase):
             witness = network.witnesses[-1]
             self.assertTrue(witness.receives_at(stations[-1]))
             self.assertFalse(any(witness.receives_at(s) for s in stations[:-1]))
+
+    def test_compact_phases_and_bridge(self):
+        origin = (0., 0.)
+        outer = ring(12, 1865., .33)
+        for phase in (0., math.pi / 12):
+            inner = ring(8, 998., .33 + phase)
+            path = ring_backbone(origin, inner, outer, [(160., -350.)])
+            self.assertEqual(set(path), set(inner + outer))
+            self.assertEqual(len(path), 20)
+            self.assertTrue(CertifiedNetwork().verifies((origin, *path)))
 
     def test_inconclusive_witness_search_does_not_clear_the_field(self):
         with patch('flatbread_q4_coverage.uncovered_heading', return_value=None):

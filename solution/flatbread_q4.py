@@ -9,7 +9,7 @@ from flatbread_q4_belief import LOCALIZED_RADIUS, BearingBelief, BearingSite
 from flatbread_q4_coverage import CertifiedNetwork
 from flatbread_q4_forecast import SweepForecast, UnknownCount
 from flatbread_q4_local import BearingFinish, plan_bearing_finish
-from flatbread_q4_route import JointRoute, Pickup, Stop, Trial
+from flatbread_q4_route import JointRoute, Pickup, Stop, Trial, ring_backbone
 from flatbread_search import DirectionalCover, Search, Track, dot, offset, ring, survey_anchors
 from flatbread_simulator import MAX_FLATBREADS, SPEED, Point, Robot
 from question2_certify import clip
@@ -26,6 +26,7 @@ class JointDirectionalSearch(Search):
         self.bearing_cuts: dict[int, BearingFinish] = {}
         self.network = CertifiedNetwork()
         self.pending: tuple[Point, ...] = ()
+        self.opening_mesh: dict | None = None
         self.planned_seconds = 0.
         self.route_proved = False
 
@@ -156,7 +157,30 @@ class JointDirectionalSearch(Search):
                 track.polygon = polygon
                 track._expected_position = None
 
-    def _plan(self) -> list[Stop]:
+    def _opening(self, rotation: float, centers: list[Point], evaluate) -> tuple[Point, ...]:
+        # Outer-ring phase is periodic in 30 degrees. For an 8-site
+        # inner ring, try both certified alignments per sampled phase.
+        origin = self.robot.position()
+        candidates = []
+        for step in range(4):
+            angle = rotation + step * math.pi / 24
+            outer = ring(12, 1865., angle)
+            for radius in (998., 995.):
+                for phase in (0., math.pi / 12):
+                    inner = ring(8, radius, angle + phase)
+                    order = ring_backbone(origin, inner, outer, centers)
+                    cost, _, _ = evaluate(order, True)
+                    candidates.append((cost, radius, angle, phase, order))
+        for cost, radius, angle, phase, order in sorted(candidates, key=lambda row: row[0]):
+            if self.network.verifies(self.scouted | set(order)):
+                self.opening_mesh = dict(inner_m=radius, angle_rad=angle, phase_rad=phase, predicted_s=cost)
+                return order
+        fallback = survey_anchors(4, rotation)
+        if not self.network.verifies(self.scouted | set(fallback)):
+            raise ArithmeticError("directional cover could not be certified")
+        return fallback
+
+    def _plan(self, rotation: float | None = None) -> list[Stop]:
         position = self.robot.position()
         found = len(self.eaten) + len(self.tracks)
         required = tuple(p for p in self.pending if p not in self.scouted) if found < MAX_FLATBREADS else ()
@@ -182,22 +206,31 @@ class JointDirectionalSearch(Search):
             if belief is not None and not options:
                 distance_reserve = min(180., radius / 3.)
             pickups[channel] = Pickup(point, 6. + distance_reserve)
-        def evaluate(network: tuple[Point, ...]):
+
+        def evaluate(network: tuple[Point, ...], keep_order: bool = False):
             planner = JointRoute(position, pickups, trials, network, (), self.forecast, unknown,
                                  len(self.unknown))
-            candidate = planner.plan()
+            candidate = planner.plan(keep_order=keep_order)
             return planner.score(candidate), candidate, planner.proved
 
         # Keep the previous certified network until a complete replacement
         # route improves the predicted time through the final confirmation.
+        if rotation is not None and found < MAX_FLATBREADS:
+            # Opening trial sites are common across all meshes. Recompute
+            # shared bearing options for the chosen certified receivers.
+            self.pending = self._opening(rotation, centers, evaluate)
+            return self._plan()
         best, route, proved = evaluate(required)
-        self.pending = required
+        if required and not proved:
+            continuation = evaluate(required, True)
+            if continuation[0] < best:
+                best, route, proved = continuation
         contacts = (position, *centers, *(stop.point for stop in route if stop.trials))
         for alternative in self.network.substitutions(self.scouted, required, contacts):
             seconds, candidate, optimal = evaluate(alternative)
             if seconds < best:
                 best, route, proved = seconds, candidate, optimal
-                self.pending = alternative
+        self.pending = tuple(stop.point for stop in route if stop.sweep)
         actual_plan = self.scouted | {stop.point for stop in route if stop.sweep}
         if not math.isfinite(best) or (found < MAX_FLATBREADS and not self.network.verifies(actual_plan)):
             raise ArithmeticError("no certified route to active stop")
@@ -241,16 +274,9 @@ class JointDirectionalSearch(Search):
             first = min(self.tracks.values(), key=lambda track: math.dist(origin, track.location()[0]))
             x, y = first.location()[0]
             rotation = math.atan2(y, x)
-        # A concentric 12+8 mesh saves four full unknown-channel sweeps.
-        # Certify the actual rotated binary coordinates before relying on it.
-        if len(self.tracks) < MAX_FLATBREADS:
-            self.pending = ring(12, 1865., rotation) + ring(8, 995., rotation)
-            if not self.network.verifies(self.scouted | set(self.pending)):
-                self.pending = survey_anchors(4, rotation)
-                if not self.network.verifies(self.scouted | set(self.pending)):
-                    raise ArithmeticError("directional cover could not be certified")
         while len(self.eaten) < MAX_FLATBREADS:
-            plan = self._plan()
+            plan = self._plan(rotation)
+            rotation = None
             if not plan:
                 return
             if self.trace is not None:
@@ -263,6 +289,7 @@ class JointDirectionalSearch(Search):
                     "proved_full_confirmation": not self.tracks and self.route_proved,
                     "termination_basis": ("count_limit" if len(self.eaten) + len(self.tracks) == MAX_FLATBREADS
                                           else "certified_network"),
+                    "opening_mesh": self.opening_mesh,
                     "coverage_witnesses": len(self.network.witnesses),
                     "predicted_remaining_s": self.planned_seconds,
                     "plan": [{"position": stop.point, "sweep": stop.sweep, "pickup": stop.pickup,

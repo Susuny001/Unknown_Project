@@ -80,7 +80,7 @@ class JointRoute:
                 seconds += self.pickups[stop.pickup].seconds
         return math.inf if pending or awaiting else seconds
 
-    def plan(self) -> list[Stop]:
+    def plan(self, *, keep_order: bool = False) -> list[Stop]:
         tasks = [[StopSite(point, self.sweep_seconds)] for point in self.required]
         options = [[Stop(point, sweep=True)] for point in self.required]
         prerequisites = [0] * len(tasks)
@@ -103,7 +103,8 @@ class JointRoute:
             _, order = planned
             self.proved = True
         else:
-            backbone = tuple(route_order(self.position, list(self.required)))
+            backbone = (tuple(range(len(self.required))) if keep_order
+                        else tuple(route_order(self.position, list(self.required))))
             order = plan_open_sites(self.position, tasks, prerequisites, backbone)
         stops = [options[task][site] for task, site in order]
         # Merge coincident listens. Keep pickups separate: actual optical
@@ -127,3 +128,28 @@ class JointRoute:
     def _combine(point: Point, stops: list[Stop]) -> Stop:
         return Stop(point, any(stop.sweep for stop in stops),
                     tuple(trial for stop in stops for trial in stop.trials))
+
+
+def ring_backbone(start: Point, inner: tuple[Point, ...], outer: tuple[Point, ...],
+                  contacts: list[Point]) -> tuple[Point, ...]:
+    """Screen both ring orders, both directions and every possible bridge.
+
+    Independent cheapest insertions are a screening estimate only. Rebuild
+    the actual mixed route with all service costs before accepting a mesh.
+    """
+    import numpy as np
+
+    def paths(sites):
+        return [sites[i:] + sites[:i] for i in range(len(sites))] + [
+            (sites[i:] + sites[:i])[::-1] for i in range(len(sites))]
+
+    rings = paths(inner), paths(outer)
+    orders = [a + b for first, second in (rings, rings[::-1]) for a in first for b in second]
+    points = np.asarray([(start, *order) for order in orders])
+    legs = np.linalg.norm(np.diff(points, axis=1), axis=2)
+    lengths = legs.sum(axis=1)
+    for point in contacts:
+        distances = np.linalg.norm(points - point, axis=2)
+        extra = distances[:, :-1] + distances[:, 1:] - legs
+        lengths += np.minimum(extra.min(axis=1), distances[:, -1])
+    return orders[int(lengths.argmin())]
