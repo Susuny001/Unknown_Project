@@ -218,12 +218,16 @@ class Contact:
 
     def trim_directional(self):
         """Only cut an end slice when every possible heading is excluded."""
-        if self.question != 4 or not self.absent:
+        # A single positive and a single miss always leave at least one
+        # common heading in these closed, outward-rounded semicircles.
+        if self.question != 4 or not self.absent or len(self.absent) + self.measurements < 3:
             return
         for u in (self.axis, -self.axis):
             limits = [dot(z - self.origin, u) for z in self.poly]
             lo, hi = min(limits), max(limits)
-            if hi - lo < 28:
+            # Every tested prefix contains this extremal vertex. If one
+            # heading survives there, no prefix can fail the envelope test.
+            if hi - lo < 28 or self.possible_heading([self.poly[limits.index(lo)]]):
                 continue
             step = (hi - lo) / 2
             for _ in range(8):
@@ -271,6 +275,32 @@ class Contact:
         self.error = max(abs(z - self.aim) for z in self.poly)
 
 
+def early_identification(at, goal, poly):
+    """First point on the approach leg that can identify the whole polygon.
+
+    For each vertex v, intersect the segment with the 20 m disk centered
+    at v. A common point covers the whole polygon by convexity. Even if
+    the previous aim would have succeeded, stopping earlier on that same
+    segment cannot lengthen the trip to the actual food position.
+    """
+    distance = abs(at - goal)
+    if distance < 1e-7:
+        return goal
+    u = (at - goal) / distance
+    lo, hi = 0.0, distance
+    radius2 = (IDENTIFY_RADIUS - 1e-5)**2
+    for z in poly:
+        v = (z - goal) / u
+        if v.imag**2 > radius2:
+            return goal
+        side = sqrt(radius2 - v.imag**2)
+        lo = max(lo, v.real - side)
+        hi = min(hi, v.real + side)
+        if lo > hi:
+            return goal
+    return at if hi == distance else goal + u * hi
+
+
 def strip_centers(points, limit):
     """Hit every admissible center interval on the local real axis.
 
@@ -314,6 +344,7 @@ def strip_centers(points, limit):
     return centers
 
 
+@lru_cache(maxsize=256)
 def span(p, radius=RANGE):
     """Half-angle over which a station sees *both* annulus endpoints."""
     r = abs(p)
@@ -334,6 +365,7 @@ def covers_ring(ring):
                for (a, left), (b, right) in zip(stations, stations[1:]))
 
 
+@lru_cache(maxsize=128)
 def best_stop(lo, hi, a, b, p):
     """Shorten the route inside a four-disk feasible lens."""
     corners = tuple(rect(r, t) for t in (lo, hi)
@@ -374,17 +406,19 @@ def best_stop(lo, hi, a, b, p):
     return min([p] + feasible, key=cost)
 
 
+@lru_cache(maxsize=512)
+def dimensions(start, half, direct):
+    # Feasible radial segment on a sector's bisector.
+    x = ARENA_RADIUS * cos(half)
+    y = sqrt(max(0, RANGE**2 - (ARENA_RADIUS * sin(half))**2))
+    w = MIN_RECEPTION
+    upper = w * cos(half) + sqrt(max(0, RANGE**2 - (w * sin(half))**2))
+    return rect(1, start + direct * half), x - y, min(x + y, upper)
+
+
 def pair_relax(ring, direct, first, nodes, ids):
     """Move a shared sector boundary as well as its two future stations."""
     limit = 2 * acos(sqrt(1 - (RANGE / ARENA_RADIUS)**2)) - 1e-7
-
-    def dimensions(start, half):
-        # Feasible radial segment on a sector's bisector.
-        x = ARENA_RADIUS * cos(half)
-        y = sqrt(max(0, RANGE**2 - (ARENA_RADIUS * sin(half))**2))
-        w = MIN_RECEPTION
-        upper = w * cos(half) + sqrt(max(0, RANGE**2 - (w * sin(half))**2))
-        return rect(1, start + direct * half), x - y, min(x + y, upper)
 
     def optimum(segment, a, b):
         # Unfold a same-side detour by reflecting one endpoint across the
@@ -422,8 +456,8 @@ def pair_relax(ring, direct, first, nodes, ids):
             start, end = max(width - limit, 0.25), min(width - 0.25, limit)
             for step in range(7):
                 angle = start + (end - start) * step / 6
-                d = dimensions(lo, angle * 0.5)
-                e = dimensions(lo + direct * angle, (width - angle) * 0.5)
+                d = dimensions(lo, angle * 0.5, direct)
+                e = dimensions(lo + direct * angle, (width - angle) * 0.5, direct)
                 x = optimum(d, before, nodes[t + 1])
                 y = optimum(e, x if adjacent else nodes[k - 1], after)
                 if adjacent:
@@ -490,44 +524,68 @@ def interleave(at, stations, contacts):
     if len(candidates) > WINDOW:
         candidates.sort(key=lambda c: abs(c.aim - at))
         candidates = candidates[:WINDOW]
-    nodes = [c.aim for c in candidates] + [at] + stations
-    dist = [[abs(x - y) for y in nodes] for x in nodes]
     n = len(candidates)
-    end = len(nodes) - 1
-
-    @lru_cache(None)
-    def best(i, mask, last):
-        cost = float("inf")
-        first = None
-        if i < end:
-            cost = dist[last][i + 1] + best(i + 1, mask, i + 1)[0]
-        elif not mask:
-            return 0, None
-        m = mask
-        while m:
-            bit = m & -m
-            k = bit.bit_length() - 1
-            d = dist[last][k] + best(i, mask ^ bit, k)[0]
-            if d < cost:
-                cost, first = d, k
-            m -= bit
-        return cost, first
-
-    i = last = n
-    mask = (1 << n) - 1
-    tour = []
-    while mask or i < end:
-        _, h = best(i, mask, last)
-        if h is None:
-            i += 1
-            last = i
-            tour.append(nodes[i])
+    if not n:
+        return stations[:]
+    nodes = [c.aim for c in candidates] + [at] + stations
+    table = transitions(n)
+    # Distances along the station chain are only needed for adjacent pairs.
+    dist = [[abs(z - y) for y in nodes[:n]] for z in nodes]
+    size = 1 << n
+    # At layer i, column n denotes station i (or the initial position).
+    # A transition either advances a layer with the same mask, or takes
+    # one contact and reuses a smaller mask in this layer. Keep only one
+    # future layer's costs, but retain the choices for reconstruction.
+    traces = []
+    tail = None
+    for i in range(len(nodes) - 1, n - 1, -1):
+        rows = dist[:n] + [dist[i]]
+        if tail is None:
+            onward = None
         else:
-            mask ^= 1 << h
-            last = h
-            tour.append(candidates[h])
-    best.cache_clear()
+            onward = dist[i + 1] + [abs(nodes[i + 1] - nodes[i])]
+        choice = [[n] * (n + 1) for _ in range(size)]
+        cost = [[0.0] * (n + 1) for _ in range(size)]
+        for mask, (origins, edges) in enumerate(table):
+            if onward is None and mask == 0:
+                continue
+            options = [(k, cost[r][k]) for k, r in edges]
+            after = tail[mask][n] if onward is not None else float("inf")
+            for origin in origins:
+                row = rows[origin]
+                best = onward[origin] + after if onward is not None else after
+                for k, follow in options:
+                    value = row[k] + follow
+                    if value < best:
+                        best = value
+                        choice[mask][origin] = k
+                cost[mask][origin] = best
+        tail = cost
+        traces.append(choice)
+    mask, last = size - 1, n
+    tour = []
+    for i, trace in enumerate(reversed(traces)):
+        while mask:
+            k = trace[mask][last]
+            if k == n:
+                break
+            tour.append(candidates[k])
+            last = k
+            mask ^= 1 << k
+        if i < len(stations):
+            tour.append(stations[i])
+            last = n
     return tour
+
+
+@lru_cache(None)
+def transitions(n):
+    """Available origins and (next contact, residual mask) per state."""
+    return [
+        ([k for k in range(n + 1) if not mask & (1 << k)],
+         [(k, mask ^ (1 << k)) for k in range(n) if mask & (1 << k)])
+        for mask in range(1 << n)
+    ]
 
 
 class Pilot:
@@ -731,8 +789,12 @@ class Pilot:
             u = -u
 
         local = [(z - start) / u for z in c.poly]
-        for t in strip_centers(local, limit):
-            self.move(start + u * t)
+        centers = strip_centers(local, limit)
+        for t in centers:
+            target = start + u * t
+            if len(centers) == 1:
+                target = early_identification(self.at, target, c.poly)
+            self.move(target)
             if self.identify(c.channel):
                 return True
         # An overlong row or numerical mismatch never drops a contact.
@@ -754,7 +816,7 @@ class Pilot:
             if c.measurements >= 2 and c.error > 23 and self.identify_strip(c):
                 return
             if c.error <= 48 or c.measurements >= 4:
-                self.move(c.aim)
+                self.move(early_identification(self.at, c.aim, c.poly))
                 if self.identify(c.channel):
                     return
                 if self.probe(c):

@@ -1,12 +1,17 @@
 """Independent certificates for coverage and the public game contract."""
 import math
+from itertools import permutations
+from types import SimpleNamespace
 import unittest
 from cmath import phase, rect
 from unittest.mock import patch
 
 from flatbread_benchmark import evaluate
 from flatbread_game import play_scenario
-from flatbread_search import Contact, Pilot, covers_ring, pattern, solve, strip_centers
+from flatbread_search import (
+    Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
+    strip_centers,
+)
 from flatbread_simulator import (
     ARENA_RADIUS, MAX_FLATBREADS, MIN_RECEPTION, Flatbread, Scenario, Simulator,
 )
@@ -94,6 +99,51 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertFalse(formal["passes"])
         self.assertEqual(comparison["seconds_per_flatbread"], 5.)
         self.assertTrue(comparison["passes"])
+
+    def test_interleave_matches_exhaustive_chain_insertion(self):
+        start = 30 + 50j
+        aims = [100j, 70 + 8j, -40j, -32 + 80j]
+        stations = [-75j, 180j, -160 + 80j]
+
+        def length(path):
+            p = [start] + [getattr(x, "aim", x) for x in path]
+            return sum(abs(a - b) for a, b in zip(p, p[1:]))
+
+        for m in range(len(stations) + 1):
+            for n in range(len(aims) + 1):
+                stops = stations[:m]
+                visits = [SimpleNamespace(aim=z) for z in aims[:n]]
+                tour = interleave(start, stops, visits)
+                self.assertEqual([x for x in tour if isinstance(x, complex)], stops)
+                self.assertCountEqual([x for x in tour if not isinstance(x, complex)], visits)
+                optimum = min(
+                    length(path) for path in permutations(stops + visits)
+                    if [x for x in path if isinstance(x, complex)] == stops
+                )
+                self.assertAlmostEqual(length(tour), optimum, places=8)
+
+    def test_interleave_coincident_and_overflow_contacts(self):
+        visits = [SimpleNamespace(aim=0j, key=i) for i in range(5)]
+        self.assertEqual(interleave(0j, [0j], visits), [0j] + visits[:4])
+        self.assertEqual(interleave(0j, [], visits[4:]), visits[4:])
+
+    def test_earliest_identification_covers_polygon_and_shortens_detour(self):
+        for angle in (0.0, 0.35, 2.98):
+            u = rect(1, angle)
+            start, goal = 2j, 2j + 130 * u
+            poly = [goal + v * u for v in (-10 - 4j, 5 - 6j, 7 + 3j, 4 + 7j)]
+            stop = early_identification(start, goal, poly)
+            self.assertLess(abs(stop - start), 129)
+            for v in poly:
+                self.assertLess(abs(v - stop), 20)
+                self.assertLessEqual(abs(stop - start) + abs(v - stop),
+                                     abs(goal - start) + abs(v - goal) + 1e-8)
+            self.assertGreater(max(abs(v - (stop - 0.01 * u)) for v in poly), 20)
+
+    def test_no_shortcut_if_identification_cannot_be_certified(self):
+        for poly in ([70 + 0j, 111 + 0j], [90 + 20.1j], [128 + 0j]):
+            self.assertEqual(early_identification(0j, 100 + 0j, poly), 100 + 0j)
+        self.assertEqual(early_identification(0j, 2 + 0j, [2 + 2j]), 0j)
 
     def test_directional_cover_and_missing_station(self):
         sites = [0j] + pattern(4)
