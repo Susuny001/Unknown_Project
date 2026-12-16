@@ -139,11 +139,37 @@ class FlatbreadSearchTests(unittest.TestCase):
 
     def test_outer_replanning_preserves_the_directional_certificate(self):
         sites = pattern(4)
-        for shift in range(-2, 3):
-            for sense in (-1, 1):
-                outer = [sites[8] * rect(1, (shift + 2*i*sense) * math.tau / 24)
-                         for i in range(12)]
-                self.assertTrue(covers_directions([0j] + sites[:8] + outer))
+        for angle in (0.0, 0.37, -1.9):
+            for reflect in (False, True):
+                rotated = [z * rect(1, angle) for z in sites]
+                if reflect:
+                    rotated = [z.conjugate() for z in rotated]
+                inner, outer = rotated[:7], rotated[7:]
+                case = Scenario(4, 0, (Flatbread(1, (0., 0.), 1000.),))
+                pilot = Pilot(Simulator(case).robot, 4)
+                pilot.at = inner[-1]
+                pilot.orient_outer(outer)
+                self.assertCountEqual(outer, rotated[7:])
+                self.assertTrue(covers_directions([0j] + inner + outer))
+
+    def test_omni_miss_can_trim_but_directional_miss_cannot(self):
+        # A previous miss at the origin excludes x < 1000 only in Q3.
+        before = [0j]
+        omni = Contact(1, 950 + 0j, 1 + 0j, before, 3)
+        half = Contact(1, 950 + 0j, 1 + 0j, before, 4)
+        self.assertGreater(min(z.real for z in omni.poly), 999.0)
+        self.assertLess(min(z.real for z in half.poly), 951.0)
+
+    def test_omni_misses_retain_edge_of_feasible_wedge(self):
+        for angle in (-1, 1):
+            for r in (20.01, 500, 999.99, 1499.99):
+                p = rect(r, math.radians(angle))
+                report = Contact(1, 0j, 1 + 0j, [p + v * (max(r, 1000) + 0.01)
+                                               for v in (1, -1, 1j, -1j)], 3)
+                for j in range(36):
+                    u = rect(1, j * math.tau / 36)
+                    support = max((u.conjugate() * w).real for w in report.poly)
+                    self.assertGreaterEqual(support + 1e-5, (u.conjugate() * p).real)
 
     def test_two_misses_shrink_depth_instead_of_discarding_the_channel(self):
         case = Scenario(4, 0, (Flatbread(1, (35., 0.), 1000., 180.),))

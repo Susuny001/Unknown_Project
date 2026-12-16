@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from cmath import phase, rect
 from functools import lru_cache
-from math import acos, ceil, pi, radians, sqrt, tan, tau
+from math import acos, ceil, cos, pi, radians, sin, sqrt, tan, tau
 
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
@@ -113,10 +113,43 @@ class Contact:
         self.center()
         self.absent = list(absent)
         self.question = question
+        self.positive = [p]
         self.revise()
+
+    def exclude_omni(self, absent):
+        """Only omni misses exclude the source's entire minimum-range disk."""
+        for h in absent:
+            for p in self.positive:
+                # The source is closer to every positive station than to h.
+                clipped = clip(self.poly, (h + p) / 2, h - p, 1e-5)
+                if clipped:
+                    self.poly = clipped
+            # An axial interval can be removed if even its greatest possible
+            # transverse offset stays inside the disk. Never cut a hole through
+            # the middle of a polygon: trim one end or keep the whole set.
+            local = (h - self.origin) / self.axis
+            vertices = [(z - self.origin) / self.axis for z in self.poly]
+            side = max(abs(v.imag - local.imag) for v in vertices) + 1e-5
+            if side >= MIN_RECEPTION:
+                continue
+            gap = sqrt(MIN_RECEPTION**2 - side**2)
+            lo, hi = local.real - gap, local.real + gap
+            if min(v.real for v in vertices) > lo:
+                clipped = clip(self.poly, self.origin, -self.axis, -hi + 1e-6)
+            elif max(v.real for v in vertices) < hi:
+                clipped = clip(self.poly, self.origin, self.axis, lo + 1e-6)
+            else:
+                continue
+            if clipped:
+                self.poly = clipped
 
     def revise(self):
         p, u, question, absent = self.origin, self.axis, self.question, self.absent
+        if question == 3:
+            self.exclude_omni(absent)
+            self.center()
+            if self.error < 72:
+                return
         d = likely_distance(p, u, absent, question)
         if d is not None:
             self.aim = p + d * u
@@ -126,6 +159,9 @@ class Contact:
         poly = rays(self.poly, p, rect(1, radians(angle)))
         if poly:
             self.poly = poly
+            self.positive.append(p)
+            if self.question == 3:
+                self.exclude_omni(self.absent)
             self.measurements += 1
             self.center()
 
@@ -194,6 +230,67 @@ def best_stop(lo, hi, a, b, p):
     return min([p] + feasible, key=cost)
 
 
+def pair_relax(ring, direct, first, nodes, ids):
+    """Move a shared sector boundary as well as its two future stations."""
+    limit = 2 * acos(sqrt(1 - (RANGE / ARENA_RADIUS)**2)) - 1e-7
+
+    def dimensions(start, half):
+        # Feasible radial segment on a sector's bisector.
+        x = ARENA_RADIUS * cos(half)
+        y = sqrt(max(0, RANGE**2 - (ARENA_RADIUS * sin(half))**2))
+        w = MIN_RECEPTION
+        upper = w * cos(half) + sqrt(max(0, RANGE**2 - (w * sin(half))**2))
+        return rect(1, start + direct * half), x - y, min(x + y, upper)
+
+    def optimum(segment, a, b):
+        # Unfold a same-side detour by reflecting one endpoint across the
+        # bisector; then clamp the intersection to the feasible segment.
+        u, lo, hi = segment
+        a /= u
+        if b is None:
+            t = a.real
+        else:
+            b /= u
+            t = ((abs(b.imag) * a.real + abs(a.imag) * b.real)
+                 / (abs(a.imag) + abs(b.imag) + 1e-12))
+        return u * max(lo, min(hi, t))
+
+    pairs = range(len(ids) - 1)
+    for seq in (reversed(pairs), pairs):
+        for j in seq:
+            t, k = ids[j], ids[j + 1]
+            i = j + first
+            a, b = ring[i - 1], ring[(i + 2) % len(ring)]
+            lo = phase(a) + direct * span(a)
+            hi = phase(b) - direct * span(b)
+            width = (direct * (hi - lo)) % tau
+            if not 0.50 <= width <= 2 * limit:
+                continue
+            before = nodes[t - 1]
+            after = nodes[k + 1] if k + 1 < len(nodes) else None
+            adjacent = t + 1 == k
+
+            def cost(x, y):
+                middle = abs(x - y) if adjacent else abs(x - nodes[t + 1]) + abs(y - nodes[k - 1])
+                return abs(before - x) + middle + (abs(y - after) if after is not None else 0)
+
+            best = cost(nodes[t], nodes[k])
+            start, end = max(width - limit, 0.25), min(width - 0.25, limit)
+            for step in range(7):
+                angle = start + (end - start) * step / 6
+                d = dimensions(lo, angle * 0.5)
+                e = dimensions(lo + direct * angle, (width - angle) * 0.5)
+                x = optimum(d, before, nodes[t + 1])
+                y = optimum(e, x if adjacent else nodes[k - 1], after)
+                if adjacent:
+                    x = optimum(d, before, y)
+                trial = cost(x, y)
+                if trial < best:
+                    nodes[t] = ring[i] = x
+                    nodes[k] = ring[i + 1] = y
+                    best = trial
+
+
 def flex(stations, scans, tour, at):
     """Relax future Q3 stations only. The origin and all past reads are fixed."""
     ring = scans[1:] + stations
@@ -213,6 +310,7 @@ def flex(stations, scans, tour, at):
                 continue
             dest = nodes[t + 1] if t + 1 < len(nodes) else None
             ring[i] = nodes[t] = best_stop(lo, hi, nodes[t - 1], dest, ring[i])
+    pair_relax(ring, direct, first, nodes, ids)
     if covers_ring(ring):
         stations[:] = ring[first:]
 
@@ -223,8 +321,18 @@ def pattern(question):
     if question == 4:
         # The origin plus these two rings is certified for every direction.
         # Only rigid rotations/reflections of the entire set are allowed.
-        return ([rect(996, i * tau / 8) for i in range(8)]
-                + [rect(1865, -tau / 8 + i * tau / 12) for i in range(12)])
+        return [
+            complex(583.4, 794.3), complex(-242.5, 963.6),
+            complex(-822.0, 504.1), complex(-941.6, -332.2),
+            complex(-268.2, -933.8), complex(643.1, -744.2),
+            complex(1033.3, 25.3), complex(1848.2, 228.3),
+            complex(1512.4, 1064.6), complex(871.6, 1633.4),
+            complex(44.6, 1848.5), complex(-806.6, 1670.5),
+            complex(-1492.6, 1100.2), complex(-1840.0, 262.6),
+            complex(-1739.1, -653.8), complex(-1233.9, -1377.2),
+            complex(-464.0, -1797.8), complex(354.8, -1802.1),
+            complex(1074.8, -1502.7), complex(1709.8, -783.2),
+        ]
     raise ValueError("expected question 3 or 4")
 
 
@@ -403,6 +511,7 @@ class Pilot:
         Two misses therefore prove x < t; they are never used to drop a target.
         """
         axis = c.axis
+        retry = False
         while c.measurements == 1 and c.channel in self.contacts:
             far = max(dot(z - c.origin, axis) for z in c.poly)
             if far <= 36:
@@ -413,6 +522,9 @@ class Pilot:
             desired = max(base * 0.32, z.real * 0.65 + base * 0.25)
             step = max(far * 0.16, min(far * 0.80, desired))
             offset = min(0.30 * step, max(0.025 * step, min(52, 0.11 * base)))
+            if retry:
+                step = 0.67 * far
+                offset = max(0.025 * step, min(0.30 * step, 18))
             if z.imag < 0:
                 offset = -offset
             for side in (offset, -offset):
@@ -427,6 +539,7 @@ class Pilot:
                 return
             c.poly = reduced
             c.center()
+            retry = True
 
     def collect(self, c):
         """Try informative parallax views, then switch to the finite cover."""
@@ -444,7 +557,8 @@ class Pilot:
                 if self.probe(c):
                     continue
                 break
-            if self.at not in c.seen and d < 1250 and self.probe(c):
+            off_axis = abs(((self.at - c.origin) / axis).imag)
+            if self.at not in c.seen and d < 1250 and off_axis > 0.05 * d and self.probe(c):
                 continue
             if c.measurements == 1:
                 self.paired_view(c)
@@ -504,18 +618,16 @@ class Pilot:
         self.opportunistic()
 
     def orient_outer(self, stations):
-        # The inner octagon is invariant under multiples of 45 degrees.
-        # Rotating the outer dodecagon by 15 degrees is therefore equivalent
-        # to a rigid rotation of the complete configuration by 45 degrees.
+        # An asymmetric pattern may be reordered but not rotated in part.
         def cost(route):
             tour = interleave(self.at, route, self.contacts.values())
             points = [self.at] + [x.aim if isinstance(x, Contact) else x for x in tour]
             return sum(abs(a - b) for a, b in zip(points, points[1:]))
 
-        options = [stations[:]]
-        for j in range(-2, 3):
+        options = []
+        for j in range(-1, 2):
             for sense in (-1, 1):
-                path = [stations[0] * rect(1, (j + 2*i*sense) * tau / 24) for i in range(12)]
+                path = [stations[(j + i * sense) % len(stations)] for i in range(len(stations))]
                 options.append(path)
         stations[:] = min(options, key=cost)
 
@@ -529,7 +641,7 @@ class Pilot:
                 # All 16 channels are accounted for. Pending contacts still
                 # have to be identified and eaten, regardless of their bearings.
                 stations.clear()
-            if self.q == 4 and len(stations) == 12 and not outer_planned:
+            if self.q == 4 and len(stations) == 13 and not outer_planned:
                 self.orient_outer(stations)
                 outer_planned = True
             if not self.contacts:
