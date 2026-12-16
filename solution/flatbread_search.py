@@ -541,6 +541,42 @@ class Pilot:
             c.center()
             retry = True
 
+    def identify_strip(self, c):
+        """Search a narrow feasible polygon from the nearer end.
+
+        The endpoints of a diameter bound every projection onto its axis.
+        Cover the resulting rectangle with one row of identification disks.
+        From beyond the far end, walking back to a parallax site could cross
+        the entire strip, so allow a longer row in that direction.
+        """
+        a, b = max(((x, y) for x in c.poly for y in c.poly),
+                   key=lambda pair: abs(pair[0] - pair[1]))
+        length = abs(b - a)
+        limit = 9 if dot(self.at - c.aim, c.axis) >= 0 else 4
+        if length < 25 or length > limit * (2 * IDENTIFY_RADIUS - 1):
+            return False
+        u = (b - a) / length
+        transverse = [((z - a) / u).imag for z in c.poly]
+        lo, hi = min(transverse), max(transverse)
+        radius = (hi - lo) / 2
+        if radius > IDENTIFY_RADIUS - 1:
+            return False
+        step = 2 * sqrt(IDENTIFY_RADIUS**2 - radius**2) - 1e-5
+        cells = ceil(length / step)
+        if cells > limit:
+            return False
+
+        start = a + u * complex(0, (hi + lo) / 2)
+        if dot(self.at - start, u) > length / 2:
+            start += u * length
+            u = -u
+        for i in range(cells):
+            self.move(start + u * ((i + 0.5) * length / cells))
+            if self.identify(c.channel):
+                return True
+        # Keep the contact even on a numerical mismatch.
+        return False
+
     def collect(self, c):
         """Try informative parallax views, then switch to the finite cover."""
         axis = c.axis
@@ -549,6 +585,8 @@ class Pilot:
                 return
             d = abs(c.aim - self.at)
             if d < 17 and self.identify(c.channel):
+                return
+            if c.measurements >= 2 and c.error > 23 and self.identify_strip(c):
                 return
             if c.error <= 48 or c.measurements >= 4:
                 self.move(c.aim)

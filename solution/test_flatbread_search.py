@@ -211,6 +211,37 @@ class FlatbreadSearchTests(unittest.TestCase):
             self.assertGreater(result["time_until_strategy_stops_s"], result["collection_time_s"])
             self.assertEqual(result["seconds_per_flatbread"], result["actions"][-1]["elapsed_s"] / 4)
 
+    def test_identification_strip_reaches_both_extremes(self):
+        for far_side in (False, True):
+            for sign in (-1, 1):
+                z = complex(340 if far_side else 200, sign * 4)
+                sim = Simulator(Scenario(4, 0, (Flatbread(1, (z.real, z.imag), 1000., 0.),)),
+                                log=True)
+                pilot = Pilot(sim.robot, 4)
+                c = pilot.contacts[1] = Contact(1, 0j, 1+0j, [], 4)
+                c.poly = [200-4j, 340-4j, 340+4j, 200+4j]
+                c.center()
+                if not far_side:
+                    pilot.move(400 + 0j)
+                self.assertTrue(pilot.identify_strip(c))
+                self.assertNotIn(1, pilot.contacts)
+                result = sim.result()
+                self.assertTrue(result["complete"])
+                actions = [x["action"] for x in result["actions"]]
+                self.assertEqual(actions.count("identify"), 4)
+                self.assertNotIn("listen", actions)
+
+    def test_wide_region_keeps_contact_for_fallback(self):
+        sim = Simulator(Scenario(4, 0, (Flatbread(1, (200., 0.), 1000., 0.),)))
+        pilot = Pilot(sim.robot, 4)
+        c = pilot.contacts[1] = Contact(1, 0j, 1+0j, [], 4)
+        c.poly = [170-26j, 230-26j, 230+26j, 170+26j]
+        c.center()
+        self.assertFalse(pilot.identify_strip(c))
+        self.assertIn(1, pilot.contacts)
+        pilot.guarantee(c)
+        self.assertTrue(sim.result()["complete"])
+
     def test_maximum_count_still_requires_collection(self):
         breads = tuple(Flatbread(i + 1, (30. * (i + 1), 0.), 1000.)
                        for i in range(MAX_FLATBREADS))
