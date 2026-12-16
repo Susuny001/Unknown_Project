@@ -143,34 +143,41 @@ class Contact:
             if clipped:
                 self.poly = clipped
 
-    def visibility(self, site):
-        """Estimate the fraction of consistent headings at the tentative aim.
-
-        This only schedules optional side views of a known contact. It never
-        clips its feasible polygon, skips coverage or declares a channel empty.
-        """
-        u = self.origin - self.aim
-        if abs(u) < 1 or abs(site - self.aim) < 1:
-            return 1.0
-        radius = max(MIN_RECEPTION, *(abs(s - self.aim) for s in self.positive))
-        inside = [s for s in self.absent if abs(s - self.aim) < radius - 5]
+    def heading_window(self, at):
+        """Plausible heading interval for route estimates at one candidate point."""
+        u = self.origin - at
+        if abs(u) < 1:
+            return None
+        radius = max(MIN_RECEPTION, *(abs(s - at) for s in self.positive))
+        inside = [s for s in self.absent if abs(s - at) < radius - 5]
         if not inside:
-            return 1.0  # an omnidirectional source is still plausible
+            return None  # an omnidirectional source is still plausible
         lo, hi = -pi / 2, pi / 2
         for s in self.positive:
-            angle = phase((s - self.aim) / u)
+            angle = phase((s - at) / u)
             lo, hi = max(lo, angle - pi / 2), min(hi, angle + pi / 2)
         for s in inside:
-            angle = phase((s - self.aim) / u)
+            angle = phase((s - at) / u)
             if angle >= 0:
                 hi = min(hi, angle - pi / 2)
             else:
                 lo = max(lo, angle + pi / 2)
         if hi <= lo:
-            return 1.0  # the estimate, not the observations, may be wrong
-        angle = phase((site - self.aim) / u)
+            return None  # the estimate, not the observations, may be wrong
+        return u, lo, hi
+
+    @staticmethod
+    def overlap(at, site, window):
+        if window is None or abs(site - at) < 1:
+            return 1.0
+        u, lo, hi = window
+        angle = phase((site - at) / u)
         overlap = min(hi, angle + pi / 2) - max(lo, angle - pi / 2)
         return max(0.0, overlap) / (hi - lo)
+
+    def visibility(self, site):
+        """Schedule side views only. Never discard a region with this estimate."""
+        return self.overlap(self.aim, site, self.heading_window(self.aim))
 
     def possible_heading(self, part):
         """Conservative heading test on a whole convex slice, not its center.
@@ -618,9 +625,15 @@ class Pilot:
         c.seen.add(self.at)
         r = self.bot.listen(c.channel)
         if r.kind == "strong":
-            self.identify(c.channel)
+            if not self.identify(c.channel):
+                raise ArithmeticError("strong hit outside identification range")
         elif r.kind == "bearing":
+            before = c.measurements
             c.update(self.at, r.bearing_deg)
+            if c.measurements == before:
+                # A positive reading that failed to clip numerically must
+                # never be reconsidered as an absent endpoint of a bracket.
+                self.guarantee(c)
         else:
             c.absent.append(self.at)
             if c.measurements == 1:
@@ -721,6 +734,62 @@ class Pilot:
                 return
         raise ArithmeticError("identification cover exhausted")
 
+    def choose_offset(self, c, depth, offset):
+        """Break ties by approach side, but anticipate a missed measurement."""
+        def cost(b):
+            site = c.origin + c.axis * complex(depth, b)
+            # A miss can force both a crossing and a return, plus a repeat.
+            detour = 2 * (2 * abs(b) + 25)
+            return abs(site - self.at) + (1 - c.visibility(site)) * detour
+
+        return -offset if cost(-offset) + 0.5 < cost(offset) else offset
+
+    def descending_view(self, c):
+        """From beyond the aim, alternate sides while advancing down the cone.
+
+        Two consecutive misses on opposite sides at depths h >= t with
+        .024 <= lateral/depth <= .22 exclude x >= h. The segment between
+        the sites crosses every feasible ray before depth h and both sites
+        are closer to a point beyond h than the original positive station.
+        """
+        axis = c.axis
+        z = (self.at - c.origin) / axis
+        if self.q != 4 or z.real < abs(c.aim - c.origin):
+            return False
+        sign = 1 if z.imag >= 0 else -1
+        last = None
+        for _ in range(10):
+            far = max(dot(q - c.origin, axis) for q in c.poly)
+            if far <= 36:
+                self.guarantee(c)
+                return True
+            if far <= 360 and self.identify_strip(c):
+                return True
+            if last is None:
+                mean = abs(c.aim - c.origin)
+                target = mean + 0.40 * (far - mean)
+                depth = min(far * 0.96, max(far * 0.35, min(z.real * 0.99, target)))
+            else:
+                depth = min(far * 0.97, last * 0.88)
+            offset = sign * max(0.024 * depth, min(0.22 * depth, 20))
+            if last is None:
+                offset = self.choose_offset(c, depth, offset)
+            q = c.origin + axis * complex(depth, offset)
+            if q in c.seen:
+                break
+            self.move(q)
+            if self.probe(c):
+                self.opportunistic()
+                return True
+            if last is not None:
+                trimmed = clip(c.poly, c.origin, axis, last + 1e-5)
+                if trimmed:
+                    c.poly = trimmed
+                    c.center()
+            sign = -1 if offset > 0 else 1
+            last = depth
+        return False  # fall back to equal-depth bracketing
+
     def paired_view(self, c, after=None):
         """Get a second sightline or reduce the depth bound geometrically.
 
@@ -730,6 +799,8 @@ class Pilot:
         Both probes are closer to the point than the origin for b/t <= .30.
         Two misses therefore prove x < t; they are never used to drop a target.
         """
+        if self.descending_view(c):
+            return
         axis = c.axis
         retry = False
         while c.measurements == 1 and c.channel in self.contacts:
@@ -744,6 +815,12 @@ class Pilot:
             desired = max(base * 0.32, z.real * 0.65 + base * 0.25)
             step = max(far * 0.16, min(far * 0.80, desired))
             offset = min(0.30 * step, max(0.025 * step, min(52, 0.11 * base)))
+            if self.q == 3 and not retry:
+                near = min(dot(x - c.origin, axis) for x in c.poly)
+                desired = max(base * 0.40, near + (base - near) * 0.35,
+                              z.real + (base - z.real) * 0.20)
+                step = max(far * 0.10, min(far * 0.90, 975, desired))
+                offset = min(0.30 * step, max(0.026 * step, min(33, 0.10 * base)))
             if retry:
                 step = 0.67 * far
                 offset = max(0.025 * step, min(0.30 * step, 18))
@@ -752,6 +829,8 @@ class Pilot:
                 sign = ((after - c.origin) / axis).imag
             if sign < 0:
                 offset = -offset
+            if self.q == 4:
+                offset = self.choose_offset(c, step, offset)
             for side in (offset, -offset):
                 if step > max(dot(z - c.origin, axis) for z in c.poly):
                     break  # the first miss plus earlier data already suffices
@@ -800,6 +879,42 @@ class Pilot:
         # An overlong row or numerical mismatch never drops a contact.
         return False
 
+    def correction(self, c, goal, retreat, offset):
+        """Compare optional remeasurement sites across a narrow depth profile.
+
+        Costs use metres of equivalent travel. Neither this five-point estimate
+        nor any of its heading windows is used to trim the contact polygon.
+        """
+        axis = c.axis
+        d = abs(c.origin - c.aim)
+        projection = [dot(z - c.aim, axis) for z in c.poly]
+        a, b = min(projection), max(projection)
+        samples = [c.aim + axis * x for x in (0.72 * a, 0.35 * a, 0.0, 0.35 * b, 0.72 * b)]
+        windows = [c.heading_window(x) if self.q == 4 else None for x in samples]
+
+        def cost(p):
+            side = abs(((p - c.aim) / axis).imag)
+            total = 0.0
+            for x, window in zip(samples, windows):
+                reach = abs(p - x)
+                visible = c.overlap(x, p, window)
+                # Linearized longitudinal ambiguity after a crossing view.
+                spread = ANGLE * (reach**2 + abs(((p - x) / axis).real) * d) / max(1, side)
+                extra = min(60, 0.75 * max(0.0, spread - 18))
+                total += reach + (1 - visible) * (125 + side) + visible * extra
+            return abs(p - self.at) + total / len(samples)
+
+        beyond = dot(self.at - c.aim, axis) > 0
+        depths = (-1.0, -0.45, 0.0, 0.35) if beyond else (-1.35, -1.0, -0.75, -0.45)
+        choices = [goal]
+        for scale in depths:
+            for side in (-1, 1):
+                for lateral in (0.65 * offset, offset, 1.45 * offset):
+                    q = c.aim + axis * complex(retreat * scale, side * lateral)
+                    if q not in c.seen:
+                        choices.append(q)
+        return min(choices, key=cost)
+
     def collect(self, c, after=None, replan=False):
         """A new bearing may move the provisional goal to another leg.
 
@@ -846,6 +961,7 @@ class Pilot:
                 offset = 28
                 side = 1 if prior.imag > 0 else -1
             target = c.aim + axis * complex(-retreat, side * offset)
+            target = self.correction(c, target, retreat, offset)
             if target in c.seen:
                 target = c.aim + axis * complex(-retreat, -side * offset)
             if target in c.seen:

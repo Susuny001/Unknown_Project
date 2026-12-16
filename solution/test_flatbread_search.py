@@ -202,6 +202,58 @@ class FlatbreadSearchTests(unittest.TestCase):
                 self.assertCountEqual(outer, rotated[7:])
                 self.assertTrue(covers_directions([0j] + inner + outer))
 
+    def test_descending_bracket_keeps_tangent_bearings(self):
+        for error in (-1, 1):
+            for tangent in (-90, 0, 90):
+                for distance in (55., 210., 790., 1450.):
+                    z = rect(distance, math.radians(error))
+                    heading = (error + 180 + tangent) % 360
+                    food = Flatbread(1, (z.real, z.imag), max(distance + 1, 1000), heading)
+                    sim = Simulator(Scenario(4, 0, (food,)))
+                    pilot = Pilot(sim.robot, 4)
+                    c = pilot.contacts[1] = Contact(1, 0j, 1 + 0j, [], 4)
+                    pilot.move(1670 + 30j)
+                    pilot.paired_view(c)
+                    if pilot.contacts:
+                        pilot.collect(c)
+                    self.assertTrue(sim.result()["complete"])
+
+    def test_descending_misses_change_sides_and_reduce_depth(self):
+        food = Flatbread(1, (190., 0.), 1000., 180.)
+        pilot = Pilot(Simulator(Scenario(4, 0, (food,))).robot, 4)
+        c = pilot.contacts[1] = Contact(1, 0j, 1 + 0j, [], 4)
+        pilot.move(1650 + 0j)
+        pilot.descending_view(c)
+        first, second = c.absent[:2]
+        self.assertGreater(first.real, second.real)
+        self.assertLess(first.imag * second.imag, 0)
+        self.assertLessEqual(max(z.real for z in c.poly), first.real + 1e-4)
+        self.assertLessEqual(min(z.real for z in c.poly), 190.0001)
+        self.assertGreaterEqual(max(z.real for z in c.poly), 189.9999)
+
+    def test_correction_preserves_polygon_and_observations(self):
+        sim = Simulator(Scenario(4, 0, (Flatbread(1, (600., 0.), 1000., 240.),)))
+        pilot = Pilot(sim.robot, 4)
+        c = pilot.contacts[1] = Contact(1, 0j, 1 + 0j, [], 4)
+        c.aim = 600 + 0j
+        c.absent.append(c.aim + 200j)
+        before = list(c.poly), list(c.positive), list(c.absent), set(c.seen)
+        self.assertEqual(pilot.choose_offset(c, 500, 30), -30)
+        point = pilot.correction(c, 500 + 35j, 100, 35)
+        self.assertTrue(math.isfinite(abs(point)))
+        self.assertEqual((c.poly, c.positive, c.absent, c.seen), before)
+        self.assertIn(1, pilot.contacts)
+
+    def test_positive_with_numerical_mismatch_uses_identification(self):
+        sim = Simulator(Scenario(4, 0, (Flatbread(1, (330., 0.), 1000., 180.),)))
+        pilot = Pilot(sim.robot, 4)
+        c = pilot.contacts[1] = Contact(1, 0j, 1 + 0j, [], 4)
+        pilot.move(80 + 15j)
+        with patch.object(c, "update", return_value=None):
+            self.assertTrue(pilot.probe(c))
+        self.assertNotIn(1, pilot.contacts)
+        self.assertTrue(sim.result()["complete"])
+
     def test_two_bracketing_misses_exclude_only_the_far_end(self):
         misses = [320 - 65j, 320 + 65j]
         for angle in (0., 0.23, math.pi - 1e-8, -math.pi + 1e-8):
