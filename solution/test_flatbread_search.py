@@ -1,10 +1,78 @@
+"""Independent certificates for coverage and the public game contract."""
+import math
 import unittest
+from cmath import phase, rect
 from unittest.mock import patch
 
 from flatbread_benchmark import evaluate
-from flatbread_route import plan_confirmation_route
-from flatbread_search import DirectionalCover, Search, Track, covered_omni, solve, survey_anchors
-from flatbread_simulator import Flatbread, Scenario, Simulator, generate
+from flatbread_game import play_scenario
+from flatbread_search import Contact, Pilot, covers_ring, pattern, solve
+from flatbread_simulator import (
+    ARENA_RADIUS, MAX_FLATBREADS, MIN_RECEPTION, Flatbread, Scenario, Simulator,
+)
+
+
+def hull(points):
+    points = sorted(points, key=lambda z: (z.real, z.imag))
+
+    def half(seq):
+        line = []
+        for p in seq:
+            while len(line) > 1:
+                cross = ((line[-1] - line[-2]).conjugate() * (p - line[-1])).imag
+                if cross > 1e-9:
+                    break
+                line.pop()
+            line.append(p)
+        return line[:-1]
+
+    return half(points) + half(reversed(points))
+
+
+def covers_directions(stations):
+    """Check the entire continuous arena, not a mesh of chosen bearings.
+
+    In an open cell of the disk arrangement, the reachable stations are
+    constant. The cell is covered in every direction iff it lies in their
+    hull. Check all boundary arcs; their convex hull contains the cell.
+    Tangencies/endpoints inherit an adjacent closed cover. Roundoff margin:
+    expand the arena and shrink the reception disks before constructing them.
+    """
+    arena = ARENA_RADIUS + 0.1
+    reach = MIN_RECEPTION - 0.5
+    rings = [(z, reach) for z in stations] + [(0j, arena)]
+    for i, (p, r) in enumerate(rings):
+        events = [0.0, math.tau]
+        for j, (z, s) in enumerate(rings):
+            d = abs(p - z)
+            if i == j or d >= r + s or d <= abs(r - s):
+                continue
+            half = math.acos((r*r + d*d - s*s) / (2*r*d))
+            angle = phase(z - p)
+            events.extend(((angle - half) % math.tau, (angle + half) % math.tau))
+        events.sort()
+        for a, b in zip(events, events[1:]):
+            if b <= a:
+                continue
+            mid = p + rect(r, (a + b) / 2)
+            if i < len(stations) and abs(mid) > arena:
+                continue
+            # Omit the current station. This tests the sparser of the two
+            # incident cells; the inside cell also has the current station.
+            visible = [z for j, z in enumerate(stations) if j != i and abs(z - mid) < reach]
+            boundary = hull(visible)
+            if len(boundary) < 3:
+                return False
+            for u, v in zip(boundary, boundary[1:] + boundary[:1]):
+                normal = -1j * (v - u) / abs(v - u)
+                angle = phase(normal) % math.tau
+                # The maximum support on a circular arc occurs at an endpoint
+                # or where the arc's radial direction equals the outer normal.
+                support = (1.0 if a <= angle <= b else
+                           max(math.cos(a - angle), math.cos(b - angle)))
+                if ((p - u) * normal.conjugate()).real + r * support > -0.01:
+                    return False
+    return True
 
 
 class FlatbreadSearchTests(unittest.TestCase):
@@ -27,99 +95,84 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertEqual(comparison["seconds_per_flatbread"], 5.)
         self.assertTrue(comparison["passes"])
 
-    def test_omnidirectional_anchors_cover_all_sectors(self):
-        for rotation in (0., 0.25, 1.4):
-            self.assertTrue(covered_omni({(0., 0.), *survey_anchors(3, rotation)}))
+    def test_directional_cover_and_missing_station(self):
+        sites = [0j] + pattern(4)
+        self.assertTrue(covers_directions(sites))
+        self.assertFalse(covers_directions(sites[:-1]))
+        self.assertFalse(covers_directions(sites[1:]))
 
-    def test_directional_prior_intersects_unobserved_half_circles(self):
-        cover = DirectionalCover(size=1)
-        cover.x[0] = cover.y[0] = 0.
-        cover.add((100., 0.))
-        self.assertAlmostEqual(float(cover.remaining[0]), 0.25)
-        self.assertAlmostEqual(cover.gain((0., 100.)), 0.125)
-        cover.add((0., 100.))
-        self.assertAlmostEqual(float(cover.remaining[0]), 0.125)
-        cover.add((-100., 0.))
-        self.assertAlmostEqual(float(cover.remaining[0]), 0.)
+    def test_annulus_seam_is_closed(self):
+        sites = pattern(3)
+        self.assertTrue(covers_ring(sites))
+        self.assertFalse(covers_ring(sites[:-1]))
+        self.assertFalse(covers_ring([sites[0]] * 6))
 
-    def test_late_survey_ranks_multiple_complete_receivers_by_travel(self):
-        cover = DirectionalCover(size=1)
-        cover.x[0] = cover.y[0] = 0.
-        cover.add((-100., 300.))
-        cover.add((-100., -300.))
-        near, far = (100., 0.), (600., 0.)
-        self.assertAlmostEqual(cover.gain(near), float(cover.remaining[0]))
-        self.assertAlmostEqual(cover.gain(far), float(cover.remaining[0]))
-        for stations in ((near, far), (far, near)):
-            self.assertEqual(cover.choose_late_survey((0., 100.), stations, 60.), near)
+    def test_boundary_contacts_with_minimum_range(self):
+        for q in (3, 4):
+            for shift in (0.0, 0.07, math.pi / 12):
+                breads = []
+                for i in range(12):
+                    angle = shift + i * math.tau / 12
+                    z = rect(ARENA_RADIUS - 1e-6, angle)
+                    facing = math.degrees(angle) % 360 if q == 4 else None
+                    breads.append(Flatbread(i + 1, (z.real, z.imag), MIN_RECEPTION, facing))
+                sim = Simulator(Scenario(q, 0, tuple(breads)))
+                pilot = Pilot(sim.robot, q)
+                pilot.run()
+                self.assertTrue(sim.result()["complete"])
+                if q == 3:
+                    self.assertTrue(covers_ring(pilot.scans[1:]))
+                else:
+                    self.assertTrue(covers_directions(pilot.scans))
 
-    def test_outward_beacon_on_the_arena_boundary_is_collected(self):
-        scenario = Scenario(4, 5, (Flatbread(1, (1800., 0.), 1000., 0.),
-                                    Flatbread(9, (-500., 100.), 1000.)))
-        simulation = Simulator(scenario)
-        solve(simulation.robot, 4)
-        self.assertTrue(simulation.result()["complete"])
+    def test_fallback_covers_both_sides_of_a_wide_wedge(self):
+        for angle in (-1, 0, 1):
+            for d in (6, 889, 1499.99):
+                z = rect(d, math.radians(angle))
+                case = Scenario(4, 0, (Flatbread(1, (z.real, z.imag), 1500, 180),))
+                sim = Simulator(case)
+                pilot = Pilot(sim.robot, 4)
+                contact = Contact(1, 0j, 1 + 0j, [], 4)
+                pilot.contacts[1] = contact
+                pilot.guarantee(contact)
+                self.assertTrue(sim.result()["complete"])
 
-    def test_all_directional_cases_still_have_full_coverage(self):
-        simulation = Simulator(generate(4, 3444))
-        solve(simulation.robot, 4)
-        self.assertTrue(simulation.result()["complete"])
+    def test_strong_signals_at_one_station(self):
+        breads = tuple(Flatbread(ch, ((-1)**ch * 4., 0.), 1000.) for ch in range(1, 5))
+        for q in (3, 4):
+            game = play_scenario(Scenario(q, 0, breads))
+            result = game["result"]
+            self.assertTrue(result["complete"])
+            self.assertGreater(result["time_until_strategy_stops_s"], result["collection_time_s"])
+            self.assertEqual(result["seconds_per_flatbread"], result["actions"][-1]["elapsed_s"] / 4)
 
-    def test_weak_directional_bearings_do_not_trigger_a_long_optical_sweep(self):
-        simulation = Simulator(generate(4, 49657297535207), log=True)
-        solve(simulation.robot, 4)
-        result = simulation.result()
-        attempts = [action for action in result["actions"]
-                    if action["action"] == "identify" and action["channel"] == 6]
-        self.assertTrue(result["complete"])
-        self.assertLessEqual(len(attempts), 3)
+    def test_maximum_count_still_requires_collection(self):
+        breads = tuple(Flatbread(i + 1, (30. * (i + 1), 0.), 1000.)
+                       for i in range(MAX_FLATBREADS))
+        for q in (3, 4):
+            sim = Simulator(Scenario(q, 0, breads))
+            solve(sim.robot, q)
+            self.assertEqual(sim.result()["eaten"], MAX_FLATBREADS)
 
-    def test_extra_localization_preserves_the_historical_times_on_regression_cases(self):
-        for seed in (24367, 24477):
-            with self.subTest(seed=seed):
-                simulation = Simulator(generate(4, seed))
-                solve(simulation.robot, 4)
-                result = simulation.result()
-                self.assertTrue(result["complete"])
-                self.assertLessEqual(result["seconds_per_flatbread_to_last_bite"], 300)
+    def test_maximum_is_not_part_of_the_reported_average(self):
+        one = Scenario(3, 0, (Flatbread(1, (0., 0.), 1000.),))
+        full = Scenario(3, 0, tuple(Flatbread(i + 1, (0., 0.), 1000.)
+                                    for i in range(MAX_FLATBREADS)))
+        with patch("flatbread_benchmark.generate", side_effect=[one, full]):
+            result = evaluate(3, 0, 2)
+        self.assertTrue(result["all_complete"])
+        self.assertEqual((result["max_rounds"], result["non_max_rounds"]), (1, 1))
+        self.assertEqual(result["mean_stop_seconds_per_flatbread_non_max"],
+                         result["cases"][0]["time_until_strategy_stops_s"])
+        with patch("flatbread_benchmark.generate", return_value=full):
+            self.assertIsNone(evaluate(3, 0, 1)["mean_stop_seconds_per_flatbread_non_max"])
 
-    def test_directional_pair_needs_two_negative_observations_to_exclude_far_points(self):
-        origin, positive, negative = (0., 0.), (800., -150.0001), (800., 150.0001)
-        polygon = [(700., -10.), (900., -10.), (900., 10.), (700., 10.)]
-        track = Track(polygon=polygon.copy(), axis=(1., 0.), first_station=origin,
-                      positive=[origin, positive], negative=[negative], observed={origin, positive, negative})
-        simulation = Simulator(Scenario(4, 0, (Flatbread(1, (850., 0.), 1000., 180.),)))
-        Search(simulation.robot, 4).directional_pair(1, track)
-        self.assertEqual(track.polygon, polygon)
-
-    def test_confirmation_route_uses_the_best_open_first_stop(self):
-        stations = [(2., 0.), (-3., 0.), (6., 0.)]
-        route, proved = plan_confirmation_route((0., 0.), stations)
-        self.assertTrue(proved)
-        self.assertEqual(route, [(-3., 0.), (2., 0.), (6., 0.)])
-
-    def test_long_directional_confirmation_does_not_change_collection_time(self):
-        simulation = Simulator(generate(4, 259434475436419), log=True)
-        solve(simulation.robot, 4)
-        result = simulation.result()
-        self.assertEqual(result["eaten"], result["total"])
-        self.assertEqual(result["total"], 10)
-        last_bite = max(action["elapsed_s"] for action in result["actions"]
-                        if action["action"] == "eat" and action["result"])
-        self.assertEqual(result["collection_time_s"], last_bite)
-        self.assertLessEqual(last_bite, 2642.649025809641)
-        confirmation_time = result["time_until_strategy_stops_s"] - result["collection_time_s"]
-        self.assertLess(confirmation_time, 7500.)
-
-    def test_blind_strategies_collect_all_flatbreads_in_sample_cases(self):
-        for question in (3, 4):
-            for seed in (1, 3, 12):
-                with self.subTest(question=question, seed=seed):
-                    simulation = Simulator(generate(question, seed))
-                    solve(simulation.robot, question)
-                    result = simulation.result()
-                    self.assertTrue(result["complete"])
-                    self.assertAlmostEqual(sum(result["action_seconds"].values()), result["collection_time_s"])
+    def test_incomplete_game_cannot_earn_a_mean(self):
+        one = Scenario(3, 0, (Flatbread(1, (0., 0.), 1000.),))
+        with patch("flatbread_benchmark.generate", return_value=one), patch("flatbread_benchmark.solve"):
+            result = evaluate(3, 0, 1)
+        self.assertFalse(result["all_complete"])
+        self.assertIsNone(result["mean_stop_seconds_per_flatbread_non_max"])
 
 
 if __name__ == "__main__":

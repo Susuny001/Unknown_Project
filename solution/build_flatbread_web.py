@@ -10,27 +10,7 @@ ROOT = Path(__file__).resolve().parent
 MODULES = (
     "flatbread_game.py",
     "flatbread_simulator.py",
-    "flatbread_route.py",
     "flatbread_search.py",
-    "flatbread_q3.py",
-    "flatbread_q3_global.py",
-    "flatbread_q4_belief.py",
-    "flatbread_q4_contact.py",
-    "flatbread_q4_local.py",
-    "flatbread_q4_beacon_policy.py",
-    "flatbread_q4.py",
-    "flatbread_q4_bands.py",
-    "flatbread_q4_coverage.py",
-    "flatbread_q4_exact.py",
-    "flatbread_q4_exact_model.py",
-    "flatbread_q4_forecast.py",
-    "flatbread_q4_path.py",
-    "flatbread_q4_route.py",
-    "flatbread_q4_segment.py",
-    "flatbread_q4_single.py",
-    "flatbread_q4_continuous.py",
-    "minimum_disk.py",
-    "question2_certify.py",
 )
 
 
