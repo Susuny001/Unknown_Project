@@ -137,6 +137,45 @@ class FlatbreadSearchTests(unittest.TestCase):
                 pilot.guarantee(contact)
                 self.assertTrue(sim.result()["complete"])
 
+    def test_outer_replanning_preserves_the_directional_certificate(self):
+        sites = pattern(4)
+        for shift in range(-2, 3):
+            for sense in (-1, 1):
+                outer = [sites[8] * rect(1, (shift + 2*i*sense) * math.tau / 24)
+                         for i in range(12)]
+                self.assertTrue(covers_directions([0j] + sites[:8] + outer))
+
+    def test_two_misses_shrink_depth_instead_of_discarding_the_channel(self):
+        case = Scenario(4, 0, (Flatbread(1, (35., 0.), 1000., 180.),))
+        sim = Simulator(case, log=True)
+        pilot = Pilot(sim.robot, 4)
+        contact = Contact(1, 0j, 1 + 0j, [], 4)
+        pilot.contacts[1] = contact
+        pilot.paired_view(contact)
+        if pilot.contacts:
+            pilot.collect(contact)
+        result = sim.result()
+        reads = [a["result"] for a in result["actions"] if a["action"] == "listen"]
+        self.assertEqual(reads[:2], ["absent", "absent"])
+        self.assertTrue(result["complete"])
+
+    def test_paired_view_at_both_angular_error_limits(self):
+        for angle in (-1, 1):
+            for tangent in (-90, 90):
+                for distance in (320., 999., 1499.):
+                    z = rect(distance, math.radians(angle))
+                    facing = (angle + 180 + tangent) % 360
+                    food = Flatbread(1, (z.real, z.imag), max(1000., distance + 1), facing)
+                    sim = Simulator(Scenario(4, 0, (food,)))
+                    pilot = Pilot(sim.robot, 4)
+                    contact = Contact(1, 0j, 1 + 0j, [], 4)
+                    pilot.contacts[1] = contact
+                    pilot.paired_view(contact)
+                    if pilot.contacts:
+                        self.assertGreater(contact.measurements, 1)
+                        pilot.collect(contact)
+                    self.assertTrue(sim.result()["complete"])
+
     def test_strong_signals_at_one_station(self):
         breads = tuple(Flatbread(ch, ((-1)**ch * 4., 0.), 1000.) for ch in range(1, 5))
         for q in (3, 4):

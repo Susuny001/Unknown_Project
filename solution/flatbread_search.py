@@ -18,7 +18,7 @@ from flatbread_simulator import (
 
 ANGLE = tan(radians(1))
 RANGE = MIN_RECEPTION - 0.005  # leave 5 mm slack on the flexible ring
-WINDOW = 5
+WINDOW = 4
 
 
 def dot(x, y):
@@ -61,36 +61,43 @@ def starting_region(p, u):
 
 
 def likely_distance(p, u, absent, question):
-    """First guess for scheduling only. Never use estimates to exclude a region.
-
-    For an omnidirectional signal the radius must be larger than d and
-    smaller than every previous miss distance. For a directional signal,
-    also estimate the angular interval consistent with the nearby misses.
-    Integrate along the measured ray with the polar area Jacobian.
-    """
-    total = moment = 0
+    """Conditional mean for routing. This is not a coverage or stopping test."""
+    mass = first_moment = 0.0
     for k in range(50):
         d = 15 + 30 * k
         z = p + d * u
         if abs(z) > ARENA_RADIUS:
             continue
-        upper = min((abs(z - h) for h in absent), default=MAX_RECEPTION)
         lower = max(d, MIN_RECEPTION)
-        width = max(0, min(MAX_RECEPTION, upper) - lower)
+        upper = MAX_RECEPTION
+        events = []
+        for h in absent:
+            distance = abs(z - h)
+            if distance < upper:
+                upper = distance
+            if question == 4 and distance < MAX_RECEPTION:
+                events.append((distance, phase((z - h) / u)))
+        # With uniform reception radius, absences truncate the range directly.
+        width = max(0.0, upper - lower)
         if question == 4:
+            # Integrate the remaining half-circle of orientations separately
+            # between every pair of radius breakpoints.
             left, right = -pi / 2, pi / 2
-            for h in absent:
-                if abs(z - h) > lower:
-                    continue
-                angle = phase((z - h) / u)
+            for dist, angle in sorted(events):
+                if dist > lower:
+                    width += (dist - lower) * (right - left) / tau
+                    lower = dist
                 if angle > 0:
                     right = min(right, angle - pi / 2)
                 else:
                     left = max(left, angle + pi / 2)
-            width += (MAX_RECEPTION - lower) * max(0, right - left) / tau
-        total += d * width
-        moment += d * d * width
-    return moment / total if total else None
+                if right <= left:
+                    break
+            else:
+                width += (MAX_RECEPTION - lower) * (right - left) / tau
+        mass += d * width
+        first_moment += d * d * width
+    return first_moment / mass if mass else None
 
 
 class Contact:
@@ -104,6 +111,12 @@ class Contact:
         self.seen = {p}
         self.measurements = 1
         self.center()
+        self.absent = list(absent)
+        self.question = question
+        self.revise()
+
+    def revise(self):
+        p, u, question, absent = self.origin, self.axis, self.question, self.absent
         d = likely_distance(p, u, absent, question)
         if d is not None:
             self.aim = p + d * u
@@ -298,15 +311,23 @@ class Pilot:
             self.identify(c.channel)
         elif r.kind == "bearing":
             c.update(self.at, r.bearing_deg)
+        elif c.measurements == 1:
+            c.absent.append(self.at)
+            c.revise()
         return r.kind != "absent"
 
     def opportunistic(self):
         """Use side views along existing legs rather than making a new trip."""
         for c in list(self.contacts.values()):
-            if c.measurements > 1 or len(c.seen) > 3 or self.at in c.seen:
+            if len(c.seen) > 3 or self.at in c.seen:
                 continue
             across = (self.at - c.origin) / c.axis
-            if abs(across.imag) < min(110, abs(c.aim - self.at) * 0.22):
+            if c.measurements > 1:
+                d = abs(c.aim - self.at)
+                if c.error > 100 and abs(across.imag) > d * 0.48 and d <= 900:
+                    self.probe(c)
+                continue
+            if abs(across.imag) < min(60, abs(c.aim - self.at) * 0.19):
                 continue
             if abs(self.at - c.aim) > 1110 and abs(across) > 370:
                 continue
@@ -372,10 +393,45 @@ class Pilot:
                 return
         raise ArithmeticError("identification cover exhausted")
 
+    def paired_view(self, c):
+        """Get a second sightline or reduce the depth bound geometrically.
+
+        In the first-bearing frame the hidden point is (x,y), |y| <= x*tan(1°).
+        If x >= t, its segment to the origin crosses between (t,+b) and (t,-b)
+        when b/t >= .025. One probe must be in the emitting half-plane.
+        Both probes are closer to the point than the origin for b/t <= .30.
+        Two misses therefore prove x < t; they are never used to drop a target.
+        """
+        axis = c.axis
+        while c.measurements == 1 and c.channel in self.contacts:
+            far = max(dot(z - c.origin, axis) for z in c.poly)
+            if far <= 36:
+                self.guarantee(c)
+                return
+            base = min(far, max(0.0, dot(c.aim - c.origin, axis)))
+            z = (self.at - c.origin) / axis
+            desired = max(base * 0.32, z.real * 0.65 + base * 0.25)
+            step = max(far * 0.16, min(far * 0.80, desired))
+            offset = min(0.30 * step, max(0.025 * step, min(52, 0.11 * base)))
+            if z.imag < 0:
+                offset = -offset
+            for side in (offset, -offset):
+                self.move(c.origin + axis * complex(step, side))
+                if self.probe(c):
+                    self.opportunistic()
+                    return
+            reduced = clip(c.poly, c.origin, axis, step + 1e-5)
+            if not reduced:
+                # Preserve the last certified polygon on a numerical mismatch.
+                self.guarantee(c)
+                return
+            c.poly = reduced
+            c.center()
+
     def collect(self, c):
         """Try informative parallax views, then switch to the finite cover."""
         axis = c.axis
-        for j in range(7):
+        for _ in range(7):
             if c.channel not in self.contacts:
                 return
             d = abs(c.aim - self.at)
@@ -390,30 +446,19 @@ class Pilot:
                 break
             if self.at not in c.seen and d < 1250 and self.probe(c):
                 continue
+            if c.measurements == 1:
+                self.paired_view(c)
+                continue
             along = (self.at - c.origin) / axis
             base = abs(c.aim - c.origin)
             side = 1 if along.imag >= 0 else -1
-            if c.measurements == 1:
-                if j == 0:
-                    s = max(0.49 * base, min(0.90 * base, 0.6 * along.real + 0.36 * base))
-                    off = side * min(65, 0.1 * base)
-                elif j == 1:
-                    s = 0.32 * base
-                    off = -side * min(50, 0.09 * base)
-                elif j == 2:
-                    s = 0.12 * base
-                    off = side * 14
-                else:
-                    break
-                target = c.origin + axis * complex(s, off)
-            else:
-                offset = min(60, max(22, c.error * 0.28))
-                retreat = min(base * 0.32, c.error * 0.6)
-                target = c.aim + axis * complex(-retreat, side * offset)
-                if target in c.seen:
-                    target = c.aim + axis * complex(-retreat, -side * offset)
-                if target in c.seen:
-                    break
+            offset = min(35, max(18, c.error * 0.18))
+            retreat = min(base * 0.32, c.error * 0.6)
+            target = c.aim + axis * complex(-retreat, side * offset)
+            if target in c.seen:
+                target = c.aim + axis * complex(-retreat, -side * offset)
+            if target in c.seen:
+                break
             self.move(target)
             self.probe(c)
             self.opportunistic()
@@ -455,18 +500,38 @@ class Pilot:
             return sum(abs(v.imag) / abs(1 - 0.25*v) for v in views)
 
         heading = max((rect(1, i * tau / 24) for i in range(24)), key=information)
-        self.move(heading * 215)
+        self.move(heading * 133)
         self.opportunistic()
+
+    def orient_outer(self, stations):
+        # The inner octagon is invariant under multiples of 45 degrees.
+        # Rotating the outer dodecagon by 15 degrees is therefore equivalent
+        # to a rigid rotation of the complete configuration by 45 degrees.
+        def cost(route):
+            tour = interleave(self.at, route, self.contacts.values())
+            points = [self.at] + [x.aim if isinstance(x, Contact) else x for x in tour]
+            return sum(abs(a - b) for a, b in zip(points, points[1:]))
+
+        options = [stations[:]]
+        for j in range(-2, 3):
+            for sense in (-1, 1):
+                path = [stations[0] * rect(1, (j + 2*i*sense) * tau / 24) for i in range(12)]
+                options.append(path)
+        stations[:] = min(options, key=cost)
 
     def run(self):
         self.initial()
         stations = self.route()
+        outer_planned = False
         while self.contacts or stations:
             self.opportunistic()
             if len(self.unknown) == len(CHANNELS) - MAX_FLATBREADS:
                 # All 16 channels are accounted for. Pending contacts still
                 # have to be identified and eaten, regardless of their bearings.
                 stations.clear()
+            if self.q == 4 and len(stations) == 12 and not outer_planned:
+                self.orient_outer(stations)
+                outer_planned = True
             if not self.contacts:
                 if not stations:
                     break
