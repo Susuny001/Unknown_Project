@@ -152,6 +152,29 @@ class FlatbreadSearchTests(unittest.TestCase):
                 self.assertCountEqual(outer, rotated[7:])
                 self.assertTrue(covers_directions([0j] + inner + outer))
 
+    def test_heading_estimate_never_discards_a_possible_position(self):
+        c = Contact(1, 0j, 1 + 0j, [], 4)
+        c.aim = 600 + 0j
+        c.absent.append(c.aim + 200j)
+        before = list(c.poly)
+        self.assertAlmostEqual(c.visibility(c.aim + 300j), 0)
+        self.assertAlmostEqual(c.visibility(c.aim - 300j), 1)
+        self.assertEqual(c.poly, before)
+
+    def test_replanning_keeps_the_same_contact_until_eaten(self):
+        case = Scenario(4, 0, (Flatbread(1, (800., 0.), 1000., 180.),))
+        sim = Simulator(case)
+        pilot = Pilot(sim.robot, 4)
+        c = pilot.contacts[1] = Contact(1, 0j, 1 + 0j, [], 4)
+        pilot.move(200j)
+        pilot.collect(c, after=1000j, replan=True)
+        self.assertIs(pilot.contacts[1], c)
+        self.assertGreater(c.measurements, 1)
+        self.assertFalse(sim.result()["complete"])
+        pilot.collect(c)
+        self.assertNotIn(1, pilot.contacts)
+        self.assertTrue(sim.result()["complete"])
+
     def test_omni_miss_can_trim_but_directional_miss_cannot(self):
         # A previous miss at the origin excludes x < 1000 only in Q3.
         before = [0j]

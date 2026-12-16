@@ -143,6 +143,35 @@ class Contact:
             if clipped:
                 self.poly = clipped
 
+    def visibility(self, site):
+        """Estimate the fraction of consistent headings at the tentative aim.
+
+        This only schedules optional side views of a known contact. It never
+        clips its feasible polygon, skips coverage or declares a channel empty.
+        """
+        u = self.origin - self.aim
+        if abs(u) < 1 or abs(site - self.aim) < 1:
+            return 1.0
+        radius = max(MIN_RECEPTION, *(abs(s - self.aim) for s in self.positive))
+        inside = [s for s in self.absent if abs(s - self.aim) < radius - 5]
+        if not inside:
+            return 1.0  # an omnidirectional source is still plausible
+        lo, hi = -pi / 2, pi / 2
+        for s in self.positive:
+            angle = phase((s - self.aim) / u)
+            lo, hi = max(lo, angle - pi / 2), min(hi, angle + pi / 2)
+        for s in inside:
+            angle = phase((s - self.aim) / u)
+            if angle >= 0:
+                hi = min(hi, angle - pi / 2)
+            else:
+                lo = max(lo, angle + pi / 2)
+        if hi <= lo:
+            return 1.0  # the estimate, not the observations, may be wrong
+        angle = phase((site - self.aim) / u)
+        overlap = min(hi, angle + pi / 2) - max(lo, angle - pi / 2)
+        return max(0.0, overlap) / (hi - lo)
+
     def revise(self):
         p, u, question, absent = self.origin, self.axis, self.question, self.absent
         if question == 3:
@@ -322,16 +351,16 @@ def pattern(question):
         # The origin plus these two rings is certified for every direction.
         # Only rigid rotations/reflections of the entire set are allowed.
         return [
-            complex(583.4, 794.3), complex(-242.5, 963.6),
-            complex(-822.0, 504.1), complex(-941.6, -332.2),
-            complex(-268.2, -933.8), complex(643.1, -744.2),
-            complex(1033.3, 25.3), complex(1848.2, 228.3),
-            complex(1512.4, 1064.6), complex(871.6, 1633.4),
-            complex(44.6, 1848.5), complex(-806.6, 1670.5),
-            complex(-1492.6, 1100.2), complex(-1840.0, 262.6),
-            complex(-1739.1, -653.8), complex(-1233.9, -1377.2),
-            complex(-464.0, -1797.8), complex(354.8, -1802.1),
-            complex(1074.8, -1502.7), complex(1709.8, -783.2),
+            complex(577.3, 723.9), complex(-233.3, 983.4),
+            complex(-846.4, 456.8), complex(-972.6, -189.7),
+            complex(-393.9, -911.3), complex(520.5, -807.9),
+            complex(1047.6, -101.0), complex(1877.3, -22.9),
+            complex(1651.0, 777.4), complex(1239.2, 1373.3),
+            complex(531.7, 1761.7), complex(-332.7, 1834.7),
+            complex(-1219.1, 1414.2), complex(-1769.2, 594.1),
+            complex(-1824.4, -371.2), complex(-1430.7, -1168.6),
+            complex(-702.7, -1733.1), complex(159.2, -1829.0),
+            complex(901.5, -1612.0), complex(1573.9, -1003.7),
         ]
     raise ValueError("expected question 3 or 4")
 
@@ -419,15 +448,19 @@ class Pilot:
             self.identify(c.channel)
         elif r.kind == "bearing":
             c.update(self.at, r.bearing_deg)
-        elif c.measurements == 1:
+        else:
             c.absent.append(self.at)
-            c.revise()
+            if c.measurements == 1:
+                c.revise()
         return r.kind != "absent"
 
     def opportunistic(self):
         """Use side views along existing legs rather than making a new trip."""
-        for c in list(self.contacts.values()):
+        active = self.bot.channel()
+        for c in sorted(self.contacts.values(), key=lambda x: x.channel != active):
             if len(c.seen) > 3 or self.at in c.seen:
+                continue
+            if self.q == 4 and c.visibility(self.at) < 0.20:
                 continue
             across = (self.at - c.origin) / c.axis
             if c.measurements > 1:
@@ -501,7 +534,7 @@ class Pilot:
                 return
         raise ArithmeticError("identification cover exhausted")
 
-    def paired_view(self, c):
+    def paired_view(self, c, after=None):
         """Get a second sightline or reduce the depth bound geometrically.
 
         In the first-bearing frame the hidden point is (x,y), |y| <= x*tan(1°).
@@ -514,6 +547,8 @@ class Pilot:
         retry = False
         while c.measurements == 1 and c.channel in self.contacts:
             far = max(dot(z - c.origin, axis) for z in c.poly)
+            if retry and far > 36 and self.identify_strip(c):
+                return
             if far <= 36:
                 self.guarantee(c)
                 return
@@ -525,7 +560,10 @@ class Pilot:
             if retry:
                 step = 0.67 * far
                 offset = max(0.025 * step, min(0.30 * step, 18))
-            if z.imag < 0:
+            sign = z.imag
+            if abs(sign) < 3 and after is not None:
+                sign = ((after - c.origin) / axis).imag
+            if sign < 0:
                 offset = -offset
             for side in (offset, -offset):
                 self.move(c.origin + axis * complex(step, side))
@@ -577,8 +615,12 @@ class Pilot:
         # Keep the contact even on a numerical mismatch.
         return False
 
-    def collect(self, c):
-        """Try informative parallax views, then switch to the finite cover."""
+    def collect(self, c, after=None, replan=False):
+        """A new bearing may move the provisional goal to another leg.
+
+        Replanning can only interrupt collection after progress. In standalone
+        mode the same method always continues to identification and collection.
+        """
         axis = c.axis
         for _ in range(7):
             if c.channel not in self.contacts:
@@ -596,24 +638,38 @@ class Pilot:
                     continue
                 break
             off_axis = abs(((self.at - c.origin) / axis).imag)
-            if self.at not in c.seen and d < 1250 and off_axis > 0.05 * d and self.probe(c):
+            if (self.at not in c.seen and d < 1250 and off_axis > 0.05 * d
+                    and (self.q == 3 or c.visibility(self.at) > 0.05) and self.probe(c)):
+                if replan:
+                    return
                 continue
             if c.measurements == 1:
-                self.paired_view(c)
+                self.paired_view(c, after)
+                if replan and c.channel in self.contacts and c.measurements > 1:
+                    return
                 continue
             along = (self.at - c.origin) / axis
             base = abs(c.aim - c.origin)
             side = 1 if along.imag >= 0 else -1
             offset = min(35, max(18, c.error * 0.18))
             retreat = min(base * 0.32, c.error * 0.6)
+            if self.q == 4 and along.real > base:
+                # Approaching from beyond the projected target: use a smaller
+                # retreat, on the side of the most recent positive reading.
+                prior = (c.positive[-1] - c.aim) / axis
+                retreat = min(base, c.error) * 0.25
+                offset = 28
+                side = 1 if prior.imag > 0 else -1
             target = c.aim + axis * complex(-retreat, side * offset)
             if target in c.seen:
                 target = c.aim + axis * complex(-retreat, -side * offset)
             if target in c.seen:
                 break
             self.move(target)
-            self.probe(c)
+            hit = self.probe(c)
             self.opportunistic()
+            if replan and hit:
+                return
         if c.channel in self.contacts:
             self.guarantee(c)
 
@@ -695,7 +751,10 @@ class Pilot:
             if self.leave(c.aim if c else stations[0]):
                 continue
             if c is not None:
-                self.collect(c)
+                after = tour[1] if len(tour) > 1 else None
+                if isinstance(after, Contact):
+                    after = after.aim
+                self.collect(c, after, replan=True)
             else:
                 self.move(stations.pop(0))
                 self.station()
