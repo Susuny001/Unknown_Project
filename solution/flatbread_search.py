@@ -172,6 +172,71 @@ class Contact:
         overlap = min(hi, angle + pi / 2) - max(lo, angle - pi / 2)
         return max(0.0, overlap) / (hi - lo)
 
+    def possible_heading(self, part):
+        """Conservative heading test on a whole convex slice, not its center.
+
+        A miss only constrains orientation if its station must be in range
+        throughout the slice. The first positive defines the angular frame.
+        Each later observation can only remove headings that fail everywhere.
+        """
+        required = []
+        for h in self.absent:
+            inside = all(abs(z - h) < MIN_RECEPTION - 1e-5 for z in part)
+            if not inside:
+                # Squared-distance differences are affine: testing the
+                # vertices suffices for the entire slice.
+                inside = any(all(abs(z - h) < abs(z - p) - 1e-5 for z in part)
+                             for p in self.positive)
+            if inside:
+                required.append(h)
+        if not required:
+            return True  # an omni source may simply be out of range
+
+        # Relative to the negative bearing axis, positive readings constrain
+        # (z - station) / axis. Reverse that vector for an in-range miss.
+        intervals = [(-pi / 2 - 0.018, pi / 2 + 0.018)]
+        readings = [(s, 1) for s in self.positive[1:]] + [(s, -1) for s in required]
+        for s, sign in readings:
+            vectors = [sign * (z - s) / self.axis for z in part]
+            ref = sum(vectors) / len(vectors)
+            if abs(ref) < 1e-7 or min(abs(v) for v in vectors) < 1e-7:
+                continue
+            angles = [phase(v / ref) for v in vectors]
+            lo, hi = min(angles), max(angles)
+            if hi - lo >= pi - 1e-9:
+                continue  # no safe single cone; keep the larger set
+            a = phase(ref) + lo - pi / 2 - 1e-8
+            b = phase(ref) + hi + pi / 2 + 1e-8
+            intervals = [
+                (max(x, a + d), min(y, b + d))
+                for x, y in intervals for d in (-tau, 0, tau)
+                if x <= b + d and a + d <= y
+            ]
+            if not intervals:
+                return False
+        return True
+
+    def trim_directional(self):
+        """Only cut an end slice when every possible heading is excluded."""
+        if self.question != 4 or not self.absent:
+            return
+        for u in (self.axis, -self.axis):
+            limits = [dot(z - self.origin, u) for z in self.poly]
+            lo, hi = min(limits), max(limits)
+            if hi - lo < 28:
+                continue
+            step = (hi - lo) / 2
+            for _ in range(8):
+                trial = lo + step
+                part = clip(self.poly, self.origin, u, trial + 1e-6)
+                if part and not self.possible_heading(part):
+                    lo = trial
+                step *= 0.5
+            if lo > min(limits):
+                clipped = clip(self.poly, self.origin, -u, -lo + 1e-5)
+                if clipped:
+                    self.poly = clipped
+
     def revise(self):
         p, u, question, absent = self.origin, self.axis, self.question, self.absent
         if question == 3:
@@ -179,8 +244,14 @@ class Contact:
             self.center()
             if self.error < 72:
                 return
+        else:
+            self.trim_directional()
+            self.center()
         d = likely_distance(p, u, absent, question)
         if d is not None:
+            if question == 4:
+                values = [dot(z - p, u) for z in self.poly]
+                d = max(min(d, max(values)), min(values))
             self.aim = p + d * u
             self.error = max(abs(z - self.aim) for z in self.poly)
 
@@ -192,11 +263,55 @@ class Contact:
             if self.question == 3:
                 self.exclude_omni(self.absent)
             self.measurements += 1
+            self.trim_directional()
             self.center()
 
     def center(self):
         self.aim = sum(self.poly) / len(self.poly)
         self.error = max(abs(z - self.aim) for z in self.poly)
+
+
+def strip_centers(points, limit):
+    """Hit every admissible center interval on the local real axis.
+
+    At fixed x it suffices to cover the greatest |y|. On a polygon edge the
+    upper interval endpoint is concave, so minima occur at vertices or at
+    right-hand intersections with the preceding identification circle.
+    """
+    rr = (IDENTIFY_RADIUS - 1e-5)**2
+    bounds = []
+    for p in points:
+        dx = sqrt(rr - p.imag**2)
+        bounds.append((p.real - dx, p.real + dx))
+    end = max(left for left, right in bounds)
+    head = min(right for left, right in bounds)
+    centers = []
+    while head < end - 1e-8:
+        if len(centers) + 1 >= limit:
+            return []
+        centers.append(head)
+        next_head = min(right for left, right in bounds if left > head)
+        for i, q in enumerate(points):
+            if max(bounds[i-1][0], bounds[i][0]) <= head + 1e-8:
+                continue
+            a = points[i-1]
+            edge = q - a
+            length = abs(edge)
+            if length < 1e-10:
+                continue
+            u = edge / length
+            h = (head - a) / u
+            if h.imag**2 > rr:
+                continue
+            side = sqrt(rr - h.imag**2)
+            for t in (h.real - side, h.real + side):
+                if 0 <= t <= length:
+                    x = (a + u * t).real
+                    if x > head:
+                        next_head = min(next_head, 2 * x - head)
+        head = next_head
+    centers.append(end if centers else (end + head) / 2)
+    return centers
 
 
 def span(p, radius=RANGE):
@@ -452,6 +567,9 @@ class Pilot:
             c.absent.append(self.at)
             if c.measurements == 1:
                 c.revise()
+            elif self.q == 4:
+                c.trim_directional()
+                c.center()
         return r.kind != "absent"
 
     def opportunistic(self):
@@ -478,12 +596,23 @@ class Pilot:
         if self.departed == len(self.scans) or abs(z - self.at) <= 380:
             return False
         direction = (z - self.at) / abs(z - self.at)
-        if not any(c.measurements == 1 and abs(c.origin - self.at) < 150
-                   and abs((direction / c.axis).imag) > 0.45
-                   for c in self.contacts.values()):
+        fresh = [c for c in self.contacts.values()
+                 if c.measurements == 1 and abs(c.origin - self.at) < 150]
+        # A straight leg aimed along an unresolved bearing gives almost no
+        # parallax. If it could take us past the target, compare two small
+        # side steps as well. Direct pursuit already has its own paired view.
+        aligned = any(dot(direction, c.axis) > 0.86 and abs(c.aim - z) > 1
+                      and abs(c.aim - self.at) < abs(z - self.at) + 250 for c in fresh)
+        if not aligned and not any(abs((direction / c.axis).imag) > 0.45 for c in fresh):
             return False
         self.departed = len(self.scans)
-        self.move(self.at + direction * 190)
+        step = self.at + direction * 190
+        if aligned:
+            def parallax(p):
+                return sum(min(70, abs(((p - c.origin) / c.axis).imag)) for c in fresh)
+
+            step = max((step, step + 72j * direction, step - 72j * direction), key=parallax)
+        self.move(step)
         self.opportunistic()
         return True
 
@@ -566,6 +695,8 @@ class Pilot:
             if sign < 0:
                 offset = -offset
             for side in (offset, -offset):
+                if step > max(dot(z - c.origin, axis) for z in c.poly):
+                    break  # the first miss plus earlier data already suffices
                 self.move(c.origin + axis * complex(step, side))
                 if self.probe(c):
                     self.opportunistic()
@@ -580,39 +711,31 @@ class Pilot:
             retry = True
 
     def identify_strip(self, c):
-        """Search a narrow feasible polygon from the nearer end.
-
-        The endpoints of a diameter bound every projection onto its axis.
-        Cover the resulting rectangle with one row of identification disks.
-        From beyond the far end, walking back to a parallax site could cross
-        the entire strip, so allow a longer row in that direction.
-        """
+        """Cover the feasible polygon along a diameter, starting nearby."""
         a, b = max(((x, y) for x in c.poly for y in c.poly),
                    key=lambda pair: abs(pair[0] - pair[1]))
         length = abs(b - a)
+        # From beyond the far end, returning for parallax may require crossing
+        # the whole strip. In that direction a longer row is worthwhile.
         limit = 9 if dot(self.at - c.aim, c.axis) >= 0 else 4
-        if length < 25 or length > limit * (2 * IDENTIFY_RADIUS - 1):
+        if length < 25 or length > limit * 2 * IDENTIFY_RADIUS:
             return False
         u = (b - a) / length
         transverse = [((z - a) / u).imag for z in c.poly]
         lo, hi = min(transverse), max(transverse)
-        radius = (hi - lo) / 2
-        if radius > IDENTIFY_RADIUS - 1:
+        if (hi - lo) / 2 > IDENTIFY_RADIUS - 1:
             return False
-        step = 2 * sqrt(IDENTIFY_RADIUS**2 - radius**2) - 1e-5
-        cells = ceil(length / step)
-        if cells > limit:
-            return False
-
         start = a + u * complex(0, (hi + lo) / 2)
         if dot(self.at - start, u) > length / 2:
             start += u * length
             u = -u
-        for i in range(cells):
-            self.move(start + u * ((i + 0.5) * length / cells))
+
+        local = [(z - start) / u for z in c.poly]
+        for t in strip_centers(local, limit):
+            self.move(start + u * t)
             if self.identify(c.channel):
                 return True
-        # Keep the contact even on a numerical mismatch.
+        # An overlong row or numerical mismatch never drops a contact.
         return False
 
     def collect(self, c, after=None, replan=False):

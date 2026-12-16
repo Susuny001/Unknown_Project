@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from flatbread_benchmark import evaluate
 from flatbread_game import play_scenario
-from flatbread_search import Contact, Pilot, covers_ring, pattern, solve
+from flatbread_search import Contact, Pilot, covers_ring, pattern, solve, strip_centers
 from flatbread_simulator import (
     ARENA_RADIUS, MAX_FLATBREADS, MIN_RECEPTION, Flatbread, Scenario, Simulator,
 )
@@ -152,6 +152,26 @@ class FlatbreadSearchTests(unittest.TestCase):
                 self.assertCountEqual(outer, rotated[7:])
                 self.assertTrue(covers_directions([0j] + inner + outer))
 
+    def test_two_bracketing_misses_exclude_only_the_far_end(self):
+        misses = [320 - 65j, 320 + 65j]
+        for angle in (0., 0.23, math.pi - 1e-8, -math.pi + 1e-8):
+            axis = rect(1, angle)
+            c = Contact(1, 0j, axis, [z * axis for z in misses], 4)
+            positions = [(z / axis).real for z in c.poly]
+            self.assertLess(min(positions), 1.)
+            self.assertLess(max(positions), 330.)
+            self.assertGreater(max(positions), 319.)
+            # A single miss can result from a direction just outside one
+            # side of the emitting half-plane; do not eliminate the far end.
+            single = Contact(1, 0j, axis, [misses[0] * axis], 4)
+            self.assertGreater(max((z / axis).real for z in single.poly), 1000.)
+
+    def test_far_miss_does_not_exclude_a_valid_omni_source(self):
+        contact = Contact(1, 0j, 1 + 0j, [1600 + 0j, -1600 + 0j], 4)
+        self.assertTrue(contact.possible_heading([100 + 0j, 120 + 2j, 120 - 2j]))
+        self.assertLess(min(z.real for z in contact.poly), 100.)
+        self.assertGreater(max(z.real for z in contact.poly), 120.)
+
     def test_heading_estimate_never_discards_a_possible_position(self):
         c = Contact(1, 0j, 1 + 0j, [], 4)
         c.aim = 600 + 0j
@@ -160,6 +180,18 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertAlmostEqual(c.visibility(c.aim + 300j), 0)
         self.assertAlmostEqual(c.visibility(c.aim - 300j), 1)
         self.assertEqual(c.poly, before)
+
+    def test_side_step_resolves_an_aligned_bearing(self):
+        sim = Simulator(Scenario(4, 0, (Flatbread(1, (800., 0.), 1000., 180.),)))
+        pilot = Pilot(sim.robot, 4)
+        pilot.scans.append(0j)
+        c = pilot.contacts[1] = Contact(1, 0j, 1 + 0j, [], 4)
+        self.assertFalse(pilot.leave(c.aim))
+        self.assertTrue(pilot.leave(950 + 0j))
+        self.assertGreater(abs(pilot.at.imag), 60)
+        self.assertGreater(c.measurements, 1)
+        pilot.collect(c)
+        self.assertTrue(sim.result()["complete"])
 
     def test_replanning_keeps_the_same_contact_until_eaten(self):
         case = Scenario(4, 0, (Flatbread(1, (800., 0.), 1000., 180.),))
@@ -253,6 +285,28 @@ class FlatbreadSearchTests(unittest.TestCase):
                 actions = [x["action"] for x in result["actions"]]
                 self.assertEqual(actions.count("identify"), 4)
                 self.assertNotIn("listen", actions)
+
+    def test_polygon_strip_covers_edges_not_just_vertices(self):
+        # The bounding rectangle would require three disks. The diamond fits
+        # in two. Distances to the nearest center attain their maxima at the
+        # vertices and the cuts between consecutive nearest-center cells.
+        diamond = [0j, 36 + 10j, 72 + 0j, 36 - 10j]
+        self.assertEqual(strip_centers(diamond, 1), [])
+        self.assertEqual(len(strip_centers(diamond, 2)), 2)
+        for poly in (diamond, [0j, 44 + 17j, 89 + 3j, 98 - 2j, 37 - 12j],
+                     [0j, 80 + 0j], [-0.1j, 0j, 0.1j]):
+            centers = strip_centers(poly, 9)
+            self.assertNotEqual(centers, [])
+            self.assertEqual(centers, sorted(centers))
+            points = list(poly)
+            for a, b in zip(centers, centers[1:]):
+                cut = (a + b) / 2
+                for i, z in enumerate(poly):
+                    w = poly[i-1]
+                    if (z.real - cut) * (w.real - cut) < 0:
+                        points.append(z + (w-z) * ((cut-z.real)/(w.real-z.real)))
+            for z in points:
+                self.assertLess(min(abs(z - x) for x in centers), 20)
 
     def test_wide_region_keeps_contact_for_fallback(self):
         sim = Simulator(Scenario(4, 0, (Flatbread(1, (200., 0.), 1000., 0.),)))
