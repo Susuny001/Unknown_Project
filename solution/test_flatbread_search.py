@@ -11,7 +11,7 @@ from flatbread_game import play_scenario
 from flatbread_search import (
     Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
     DIRECTION_STEPS, annulus_samples, forecast_stop, pending_sectors,
-    route_choices, shorten_tail, strip_centers, plan_strip, row_covered,
+    route_choices, shorten_tail, strip_centers, plan_strip, row_covered, branch_strip,
 )
 from flatbread_simulator import (
     ARENA_RADIUS, MAX_FLATBREADS, MIN_RECEPTION, Flatbread, Scenario, Simulator,
@@ -751,6 +751,28 @@ class FlatbreadSearchTests(unittest.TestCase):
         route = interleave(0j, stations, contacts, limit=5)
         self.assertEqual([p for p in route if isinstance(p, complex)], stations)
         self.assertCountEqual([p for p in route if not isinstance(p, complex)], contacts)
+
+
+    def test_branch_strip_preserves_full_fallback_after_interior_start(self):
+        poly = [-3j, 79-3j, 79+3j, 3j]
+        at = 39.5 + 600j
+        row = plan_strip(poly, strip_centers(poly, 5), at, 79)
+        chosen = branch_strip(poly, row, at, 39.5)
+        self.assertNotIn(chosen[0], row)
+        self.assertTrue(all(p in chosen for p in row))
+        self.assertTrue(row_covered(poly, chosen))
+        # Both tails must be recoverable if the middle attempt failed.
+        self.assertGreater(abs(poly[0] - chosen[0]), 20)
+        self.assertGreater(abs(poly[1] - chosen[0]), 20)
+
+    def test_branch_strip_keeps_nearby_sites_and_flat_fallback(self):
+        row = [18., 18.5, 51., 78.]
+        self.assertEqual(branch_strip([0j, 90+0j], row, 35j, 44.), row)
+        for sign in (-1, 1):
+            poly = [-4j, 90-4j, 90+4j, 4j]
+            trial = branch_strip(poly, row, 32 + sign * 400j, 40 + 2j)
+            self.assertTrue(all(p in trial for p in row))
+            self.assertTrue(row_covered(poly, trial))
 
     def test_broadside_central_attempt_does_not_abandon_strip_ends(self):
         for end in (200., 280.):
