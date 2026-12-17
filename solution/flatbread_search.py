@@ -19,6 +19,7 @@ from flatbread_simulator import (
 ANGLE = tan(radians(1))
 RANGE = MIN_RECEPTION - 0.005  # leave 5 mm slack on the flexible ring
 WINDOW = 4
+DIRECTION_STEPS = 20
 
 
 def dot(x, y):
@@ -576,16 +577,16 @@ def pattern(question):
         # The origin plus these two rings is certified for every direction.
         # Only rigid rotations/reflections of the entire set are allowed.
         return [
-            complex(577.3, 723.9), complex(-233.3, 983.4),
-            complex(-846.4, 456.8), complex(-972.6, -189.7),
-            complex(-393.9, -911.3), complex(520.5, -807.9),
-            complex(1047.6, -101.0), complex(1877.3, -22.9),
-            complex(1651.0, 777.4), complex(1239.2, 1373.3),
-            complex(531.7, 1761.7), complex(-332.7, 1834.7),
-            complex(-1219.1, 1414.2), complex(-1769.2, 594.1),
-            complex(-1824.4, -371.2), complex(-1430.7, -1168.6),
-            complex(-702.7, -1733.1), complex(159.2, -1829.0),
-            complex(901.5, -1612.0), complex(1573.9, -1003.7),
+            complex(-247.8942, 909.524), complex(631.4188, 770.115),
+            complex(976.6564, -90.2481), complex(508.571, -847.4302),
+            complex(-417.813, -879.7042), complex(-823.3153, -373.2566),
+            complex(-1024.7432, 423.4008), complex(-1769.6476, 614.0614),
+            complex(-1822.5543, -362.7139), complex(-1440.8385, -1158.9184),
+            complex(-738.7327, -1707.3383), complex(79.2233, -1833.9621),
+            complex(912.6001, -1630.1059), complex(1565.3062, -983.3056),
+            complex(1856.326, -138.7497), complex(1699.628, 709.6538),
+            complex(1178.3379, 1458.0752), complex(361.6461, 1800.4282),
+            complex(-374.1664, 1800.0713), complex(-1180.3357, 1450.2531),
         ]
     raise ValueError("expected question 3 or 4")
 
@@ -667,7 +668,7 @@ def transitions(n):
 @lru_cache(None)
 def route_choices(question):
     """Cache only immutable rigid transforms; each round gets a fresh list."""
-    count = 36 if question == 3 else 20
+    count = 36 if question == 3 else DIRECTION_STEPS
     base = pattern(question)
     options = []
     for i in range(count):
@@ -1023,7 +1024,15 @@ class Pilot:
             if c.measurements >= 2 and c.error > 23 and self.identify_strip(c):
                 return
             if c.error <= 48 or c.measurements >= 4:
-                self.move(early_identification(self.at, c.aim, c.poly))
+                point = early_identification(self.at, c.aim, c.poly)
+                # The mean location need not be the nearest identification
+                # point. Test 8 m short on this same leg if the fix is good;
+                # on a miss keep the entire polygon and the original stop.
+                if d > 8 and c.error <= 44 and abs(point - c.aim) < 8 and c.measurements > 1:
+                    self.move(c.aim + (self.at - c.aim) * (8 / d))
+                    if self.identify(c.channel):
+                        return
+                self.move(point)
                 if self.identify(c.channel):
                     return
                 if self.probe(c):
@@ -1076,16 +1085,26 @@ class Pilot:
         targets = [c.aim for c in self.contacts.values()]
         if not targets:
             return pattern(self.q)
-        choices = []
-        for walk in route_choices(self.q):
+
+        def price(walk):
             direct = (self.at,) + walk
             legs = [(a, b, abs(a - b)) for a, b in zip(direct, direct[1:])]
             cost = sum(d for a, b, d in legs)
             for p in targets:
                 cost += min(abs(walk[-1] - p),
                             min(abs(p - a) + abs(p - b) - d for a, b, d in legs))
-            choices.append((cost, walk))
+            return cost
+
+        choices = [(price(walk), walk) for walk in route_choices(self.q)]
         choices.sort(key=lambda pair: pair[0])
+        if self.q == 4:
+            # Sample the adjacent half steps only near promising headings.
+            step = rect(1, pi / DIRECTION_STEPS)
+            for _, walk in choices[:4]:
+                for turn in (step, step.conjugate()):
+                    other = tuple(z * turn for z in walk)
+                    choices.append((price(other), other))
+            choices.sort(key=lambda pair: pair[0])
 
         def refine(walk):
             nodes = [self.at, *walk]
@@ -1116,19 +1135,28 @@ class Pilot:
         self.move(heading * 133)
         self.opportunistic()
 
+    def survey_cost(self, stations):
+        tour = interleave(self.at, stations, self.contacts.values())
+        points = [self.at] + [x.aim if isinstance(x, Contact) else x for x in tour]
+        return sum(abs(a - b) for a, b in zip(points, points[1:]))
+
+    def orient_second(self, stations):
+        # The origin and the first off-centre site lie on the mirror axis.
+        # Reflecting every future site across it preserves the full cover.
+        first = self.scans[-1]
+        factor = first / first.conjugate()
+        mirror = [factor * p.conjugate() for p in stations]
+        if self.survey_cost(mirror) < self.survey_cost(stations):
+            stations[:] = mirror
+
     def orient_outer(self, stations):
         # An asymmetric pattern may be reordered but not rotated in part.
-        def cost(route):
-            tour = interleave(self.at, route, self.contacts.values())
-            points = [self.at] + [x.aim if isinstance(x, Contact) else x for x in tour]
-            return sum(abs(a - b) for a, b in zip(points, points[1:]))
-
         options = []
         for j in range(-1, 2):
             for sense in (-1, 1):
                 path = [stations[(j + i * sense) % len(stations)] for i in range(len(stations))]
                 options.append(path)
-        stations[:] = min(options, key=cost)
+        stations[:] = min(options, key=self.survey_cost)
 
     def run(self):
         self.initial()
@@ -1146,6 +1174,8 @@ class Pilot:
                 # All 16 channels are accounted for. Pending contacts still
                 # have to be identified and eaten, regardless of their bearings.
                 stations.clear()
+            if self.q == 4 and len(self.scans) == 2 and stations and self.contacts:
+                self.orient_second(stations)
             if self.q == 4 and len(stations) == 13 and not outer_planned:
                 self.orient_outer(stations)
                 outer_planned = True

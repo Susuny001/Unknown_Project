@@ -10,7 +10,7 @@ from flatbread_benchmark import evaluate
 from flatbread_game import play_scenario
 from flatbread_search import (
     Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
-    strip_centers,
+    DIRECTION_STEPS, route_choices, strip_centers,
 )
 from flatbread_simulator import (
     ARENA_RADIUS, MAX_FLATBREADS, MIN_RECEPTION, Flatbread, Scenario, Simulator,
@@ -186,6 +186,43 @@ class FlatbreadSearchTests(unittest.TestCase):
                 pilot.contacts[1] = contact
                 pilot.guarantee(contact)
                 self.assertTrue(sim.result()["complete"])
+
+    def test_half_step_and_second_station_mirror_keep_entire_cover(self):
+        sim = Simulator(Scenario(4, 0, (Flatbread(1, (200., 0.), 1000.),)))
+        pilot = Pilot(sim.robot, 4)
+        half = rect(1, math.pi / DIRECTION_STEPS)
+        for route in route_choices(4):
+            for turn in (1, half):
+                first = route[0] * turn
+                future = [z * turn for z in route[1:]]
+                pilot.scans = [0j, first]
+                self.assertTrue(covers_directions(pilot.scans + future))
+                saved = future[:]
+                with patch.object(pilot, "survey_cost", side_effect=[0., 1.] * 2):
+                    pilot.orient_second(future)
+                    self.assertNotEqual(saved, future)
+                    self.assertTrue(covers_directions(pilot.scans + future))
+                    pilot.orient_second(future)
+                self.assertEqual(pilot.scans, [0j, first])
+                self.assertLess(max(abs(a - b) for a, b in zip(saved, future)), 1e-8)
+
+    def test_short_identification_restores_certified_stop_on_miss(self):
+        for q in (3, 4):
+            for x, expected in ((185., 1), (215., 2)):
+                food = Flatbread(1, (x, 0.), 1000.)
+                sim = Simulator(Scenario(q, 0, (food,)), log=True)
+                pilot = Pilot(sim.robot, q)
+                c = pilot.contacts[1] = Contact(1, 0j, 1 + 0j, [], q)
+                c.measurements = 2
+                c.poly = [185 + 0j, 215 + 0j]
+                c.center()
+                pilot.collect(c)
+                result = sim.result()
+                reads = [a for a in result["actions"] if a["action"] == "identify"]
+                self.assertEqual(len(reads), expected)
+                self.assertEqual(reads[0]["position_m"], (192., 0.))
+                self.assertTrue(result["complete"])
+                self.assertNotIn(1, pilot.contacts)
 
     def test_outer_replanning_preserves_the_directional_certificate(self):
         sites = pattern(4)
