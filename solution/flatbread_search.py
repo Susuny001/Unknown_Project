@@ -1012,6 +1012,16 @@ class Pilot:
                 continue
             if abs(self.at - c.aim) > 1110 and abs(across) > 370:
                 continue
+            if self.q == 3 and len(self.scans) > 1:
+                # Before a side read, ask how much a sightline through the
+                # provisional aim would tighten the range. A poor forecast
+                # only defers this optional view. It never clips the real
+                # polygon, cancels a station or marks a contact as resolved.
+                direction = c.aim - self.at
+                if abs(direction) > 1:
+                    trial = rays(c.poly, self.at, direction / abs(direction))
+                    if trial and max(abs(z - c.aim) for z in trial) > 0.78 * c.error:
+                        continue
             self.probe(c, station_queue)
 
     def leave(self, z):
@@ -1330,17 +1340,24 @@ class Pilot:
         a, b = min(projection), max(projection)
         samples = [c.aim + axis * x for x in (0.72 * a, 0.35 * a, 0.0, 0.35 * b, 0.72 * b)]
         windows = [c.heading_window(x) for x in samples]
+        # A point consistent with all the bearings can still be unlikely
+        # given the previous silences. Blend its integrated likelihood with
+        # the uniform price so an unlikely tail never gets zero routing cost.
+        masses = [c.location_mass(x) for x in samples]
+        total_mass = sum(masses)
+        weights = ([0.5 + 0.5 * len(masses) * m / total_mass for m in masses]
+                   if total_mass > 1e-8 else [1.] * len(samples))
 
         def cost(p):
             side = abs(((p - c.aim) / axis).imag)
             total = 0.0
-            for x, window in zip(samples, windows):
+            for x, window, weight in zip(samples, windows, weights):
                 reach = abs(p - x)
                 visible = c.overlap(x, p, window)
                 # Linearized longitudinal ambiguity after a crossing view.
                 spread = ANGLE * (reach**2 + abs(((p - x) / axis).real) * d) / max(1, side)
                 extra = min(60, 0.75 * max(0.0, spread - 18))
-                total += reach + (1 - visible) * (125 + side) + visible * extra
+                total += weight * (reach + (1 - visible) * (125 + side) + visible * extra)
             return abs(p - self.at) + total / len(samples)
 
         beyond = dot(self.at - c.aim, axis) > 0

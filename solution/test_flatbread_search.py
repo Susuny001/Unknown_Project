@@ -347,6 +347,45 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertLessEqual(min(z.real for z in c.poly), 190.0001)
         self.assertGreaterEqual(max(z.real for z in c.poly), 189.9999)
 
+    def test_deferred_view_does_not_cut_the_true_contact_region(self):
+        sim = Simulator(Scenario(3, 0, (Flatbread(1, (900., 0.), 1000.),)), log=True)
+        pilot = Pilot(sim.robot, 3)
+        pilot.scans = [-1500j, 0j]
+        c = pilot.contacts[1] = Contact(1, 0j, 1+0j, [-1500j], 3)
+        c.poly = [810-13j, 990-16j, 990+16j, 810+13j]
+        c.center()
+        before = (c.poly[:], c.seen.copy(), c.positive[:], c.absent[:])
+        pilot.move(65j)
+        pilot.opportunistic()
+        self.assertEqual(c.measurements, 1)
+        self.assertEqual(before, (c.poly, c.seen, c.positive, c.absent))
+        self.assertNotIn("listen", [x["action"] for x in sim.result()["actions"]])
+        # A later crossing is still eligible and must use the real reading.
+        pilot.move(900+300j)
+        pilot.opportunistic()
+        self.assertEqual(c.measurements, 2)
+        self.assertIn(900+300j, c.positive)
+        pilot.collect(c)
+        self.assertTrue(sim.result()["complete"])
+
+    def test_directional_site_pricing_uses_likelihood_without_pruning(self):
+        sim = Simulator(Scenario(4, 0, (Flatbread(1, (930., 0.), 1000., 180.),)))
+        pilot = Pilot(sim.robot, 4)
+        c = Contact(1, 0j, 1+0j, [], 4)
+        c.poly = [720-12j, 1140-12j, 1140+12j, 720+12j]
+        c.center()
+        saved = c.poly[:], c.positive[:], c.absent[:], c.seen.copy()
+        pilot.move(0+300j)
+        with patch.object(c, "location_mass", return_value=0.) as likelihood:
+            p = pilot.correction(c, 840+30j, 90., 30.)
+            self.assertEqual(likelihood.call_count, 5)
+            self.assertTrue(math.isfinite(abs(p)))
+        self.assertEqual(saved, (c.poly, c.positive, c.absent, c.seen))
+        with patch.object(c, "location_mass", side_effect=lambda x: 1. if x.real > 930 else 0.):
+            p = pilot.correction(c, 840+30j, 90., 30.)
+            self.assertTrue(math.isfinite(abs(p)))
+        self.assertEqual(saved, (c.poly, c.positive, c.absent, c.seen))
+
     def test_correction_preserves_polygon_and_observations(self):
         sim = Simulator(Scenario(4, 0, (Flatbread(1, (600., 0.), 1000., 240.),)))
         pilot = Pilot(sim.robot, 4)
