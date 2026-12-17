@@ -10,7 +10,7 @@ from flatbread_benchmark import evaluate
 from flatbread_game import play_scenario
 from flatbread_search import (
     Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
-    DIRECTION_STEPS, route_choices, strip_centers,
+    DIRECTION_STEPS, route_choices, shorten_tail, strip_centers,
 )
 from flatbread_simulator import (
     ARENA_RADIUS, MAX_FLATBREADS, MIN_RECEPTION, Flatbread, Scenario, Simulator,
@@ -186,6 +186,49 @@ class FlatbreadSearchTests(unittest.TestCase):
                 pilot.contacts[1] = contact
                 pilot.guarantee(contact)
                 self.assertTrue(sim.result()["complete"])
+
+    def test_reverse_after_one_annulus_station_keeps_coverage(self):
+        sim = Simulator(Scenario(3, 17, (Flatbread(1, (1400., 0.), 1000.),)))
+        pilot = Pilot(sim.robot, 3)
+        seen = []
+
+        def force_first_reverse(stations):
+            seen.append(stations[:])
+            return 0. if len(seen) == 1 else 1.
+
+        with patch.object(pilot, "survey_cost", side_effect=force_first_reverse):
+            pilot.run()
+        self.assertEqual(seen[0], seen[1][::-1])
+        self.assertEqual(len(seen[0]), 5)
+        self.assertTrue(sim.result()["complete"])
+        self.assertTrue(covers_ring(pilot.scans[1:]))
+
+    def test_tail_uncrosses_open_end_and_keeps_colocated_contacts(self):
+        self.assertEqual(shorten_tail(0j, [10+0j, 1+0j], []), [1+0j, 10+0j])
+        stations = pattern(4)
+        contacts = [Contact(i, 0j, 1+0j, [], 4) for i in range(1, 8)]
+        for item, point in zip(contacts, stations[7:]):
+            item.aim = point
+        source = interleave(stations[6], stations[7:], contacts)
+        original = source[:]
+        self.assertEqual(len(source), 13 + 4)
+        tour = shorten_tail(stations[6], source, contacts)
+        self.assertEqual(original, source)
+        self.assertCountEqual([p for p in tour if isinstance(p, Contact)], contacts)
+        tail = [p for p in tour if not isinstance(p, Contact)]
+        self.assertCountEqual(tail, stations[7:])
+        self.assertTrue(covers_directions([0j] + stations[:7] + tail))
+
+    def test_shortening_never_lengthens_an_already_complete_tour(self):
+        points = [0j, 100j, 300 + 1j, -90j, -250 + 44j]
+
+        def length(route):
+            return sum(abs(a-b) for a, b in zip([0j] + list(route), route))
+
+        for route in permutations(points):
+            shortened = shorten_tail(0j, route, [])
+            self.assertCountEqual(route, shortened)
+            self.assertLessEqual(length(shortened), length(route) + 1e-8)
 
     def test_half_step_and_second_station_mirror_keep_entire_cover(self):
         sim = Simulator(Scenario(4, 0, (Flatbread(1, (200., 0.), 1000.),)))

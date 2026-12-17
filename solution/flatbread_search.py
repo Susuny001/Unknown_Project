@@ -678,6 +678,47 @@ def route_choices(question):
     return tuple(options)
 
 
+def shorten_tail(at, tour, contacts):
+    """Insert any excluded targets, then uncross the remaining open path.
+
+    Only used near the outer sweep. Reversing a subpath preserves every
+    station and pending target. An open end has only one incident edge.
+    """
+    path = list(tour)
+    points = [at] + [p.aim if isinstance(p, Contact) else p for p in path]
+    for item in contacts:
+        if item in path:
+            continue
+        p = item.aim
+        extra = [abs(p - a) + abs(p - b) - abs(a - b)
+                 for a, b in zip(points, points[1:])]
+        extra.append(abs(p - points[-1]))
+        k = extra.index(min(extra))
+        path.insert(k, item)
+        points.insert(k + 1, p)
+
+    for _ in range(5):
+        best = 1e-5
+        swap = None
+        for i in range(1, len(points) - 1):
+            a, b = points[i-1], points[i]
+            old = abs(a - b)
+            for j in range(i + 1, len(points)):
+                c = points[j]
+                saved = old - abs(a - c)
+                if j + 1 < len(points):
+                    d = points[j+1]
+                    saved += abs(c - d) - abs(b - d)
+                if saved > best:
+                    best, swap = saved, (i, j)
+        if swap is None:
+            break
+        i, j = swap
+        points[i:j+1] = reversed(points[i:j+1])
+        path[i-1:j] = reversed(path[i-1:j])
+    return path
+
+
 class Pilot:
     def __init__(self, robot, question):
         self.bot = robot
@@ -1119,7 +1160,6 @@ class Pilot:
 
         return list(min((walk for _, walk in choices[:15]), key=refine))
 
-
     def initial(self):
         self.station()
         if not self.contacts:
@@ -1136,7 +1176,8 @@ class Pilot:
         self.opportunistic()
 
     def survey_cost(self, stations):
-        tour = interleave(self.at, stations, self.contacts.values())
+        tour = interleave(self.at, stations, self.contacts.values(),
+                          limit=5 if self.q == 3 else WINDOW)
         points = [self.at] + [x.aim if isinstance(x, Contact) else x for x in tour]
         return sum(abs(a - b) for a, b in zip(points, points[1:]))
 
@@ -1161,7 +1202,6 @@ class Pilot:
     def run(self):
         self.initial()
         stations = self.route()
-        outer_planned = False
         opening = True
         while self.contacts or stations:
             self.opportunistic()
@@ -1174,11 +1214,15 @@ class Pilot:
                 # All 16 channels are accounted for. Pending contacts still
                 # have to be identified and eaten, regardless of their bearings.
                 stations.clear()
-            if self.q == 4 and len(self.scans) == 2 and stations and self.contacts:
-                self.orient_second(stations)
-            if self.q == 4 and len(stations) == 13 and not outer_planned:
+            if len(self.scans) == 2 and stations and self.contacts:
+                if self.q == 4:
+                    self.orient_second(stations)
+                elif self.survey_cost(stations[::-1]) < self.survey_cost(stations):
+                    # Only one off-centre site is fixed. A reversed list of
+                    # the other five still visits the same angular sectors.
+                    stations.reverse()
+            if self.q == 4 and len(stations) == 13 and all(abs(p) > 1600 for p in stations):
                 self.orient_outer(stations)
-                outer_planned = True
             if not self.contacts:
                 if not stations:
                     break
@@ -1187,6 +1231,9 @@ class Pilot:
                 continue
             tour = interleave(self.at, stations, self.contacts.values(),
                               limit=5 if self.q == 3 else WINDOW)
+            if self.q == 4 and 1 < len(stations) <= 14:
+                tour = shorten_tail(self.at, tour, self.contacts.values())
+                stations[:] = [p for p in tour if not isinstance(p, Contact)]
             if self.q == 3 and stations:
                 flex(stations, self.scans, tour, self.at)
             c = tour[0] if isinstance(tour[0], Contact) else None
