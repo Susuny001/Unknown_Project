@@ -10,7 +10,7 @@ from flatbread_benchmark import evaluate
 from flatbread_game import play_scenario
 from flatbread_search import (
     Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
-    DIRECTION_STEPS, annulus_samples, forecast_stop, pending_sectors,
+    DIRECTION_STEPS, annulus_samples, forecast_stop, pending_sectors, final_options,
     route_choices, shorten_tail, strip_centers, plan_strip, row_covered, branch_strip,
 )
 from flatbread_simulator import (
@@ -346,6 +346,44 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertLessEqual(max(z.real for z in c.poly), first.real + 1e-4)
         self.assertLessEqual(min(z.real for z in c.poly), 190.0001)
         self.assertGreaterEqual(max(z.real for z in c.poly), 189.9999)
+
+    def test_last_sector_alternatives_remain_a_full_cover(self):
+        for sign in (1, -1):
+            ring = [rect(1230., sign * i * math.tau / 6) for i in range(6)]
+            scans = [0j] + ring[:-1]
+            proposals = [ring[-1]]
+            final_options(ring[-1], scans, proposals)
+            self.assertGreater(len(proposals), 4)
+            self.assertTrue(any(abs(p) < 1100 for p in proposals))
+            self.assertTrue(any(abs(p) > 1600 for p in proposals))
+            self.assertTrue(all(covers_ring(scans[1:] + [p]) for p in proposals))
+
+    def test_directional_row_view_returns_or_keeps_the_entire_row(self):
+        for force_miss in (False, True):
+            bread = Flatbread(1, (925., 0.), 1000., 180.)
+            sim = Simulator(Scenario(4, 901, (bread,)), log=True)
+            pilot = Pilot(sim.robot, 4)
+            c = pilot.contacts[1] = Contact(1, 0j, 1+0j, [], 4)
+            c.positive.append(100+12j)
+            c.seen.add(100+12j)
+            c.measurements = 2
+            c.poly = [800-5j, 1050-5j, 1050+5j, 800+5j]
+            c.center()
+            pilot.move(200+125j)
+            local = [z - 800 for z in c.poly]
+            centers = strip_centers(local, 8)
+            before = (c.poly[:], c.seen.copy(), c.positive[:], c.absent[:])
+            view = pilot.row_or_view(c, centers, local, 800+0j, 1+0j, 250)
+            self.assertIsNotNone(view)
+            self.assertEqual(before, (c.poly, c.seen, c.positive, c.absent))
+            if force_miss:
+                with patch.object(pilot, "row_or_view", return_value=1200+0j):
+                    self.assertTrue(pilot.identify_strip(c))
+            else:
+                self.assertTrue(pilot.identify_strip(c))
+            self.assertTrue(sim.result()["complete"])
+            reads = [a["result"] for a in sim.result()["actions"] if a["action"] == "listen"]
+            self.assertEqual(reads, ["absent"] if force_miss else ["bearing"])
 
     def test_extra_positive_is_only_a_forecast(self):
         c = Contact(1, 0j, 1+0j, [], 4)

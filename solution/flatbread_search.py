@@ -805,6 +805,38 @@ def pending_sectors(found, miss, sectors):
     return occupied / sum(w for _, w in weights)
 
 
+def final_options(first, scans, proposals):
+    """Try the full radial interval for the final uncovered sector.
+
+    Order the two neighboring stations in a frame centered on the current
+    proposal. A candidate ray has to span both angular ends of the gap.
+    The complete ring is checked separately before accepting each option.
+    """
+    if len(scans) < 3 or abs(first) < 1:
+        return
+    axis = first / abs(first)
+    left, right = sorted((scans[1], scans[-1]), key=lambda p: phase(p / axis))
+    low = phase(left / axis) + span(left)
+    high = phase(right / axis) - span(right)
+    if high <= low:
+        return
+    limit = acos(sqrt(1 - ((RANGE - .001) / ARENA_RADIUS)**2))
+    width = (low + limit) - (high - limit)
+    if not 0 < width < 1.4:
+        return
+    for k in range(5):
+        theta = high - limit + width * k / 4
+        half = max(theta - low, high - theta)
+        _, near, far = dimensions(0., half, 1)
+        ray = axis * rect(1, theta)
+        for radius in (near, min(far, max(near, abs(first))), (near + far) * .5, far):
+            site = radius * ray
+            if any(abs(site - p) < 6. for p in proposals):
+                continue
+            if covers_ring(scans[1:] + [site]):
+                proposals.append(site)
+
+
 def forecast_stop(stations, scans, tour, at, found):
     """Choose a certified Q3 stop with the cost of future discoveries in mind.
 
@@ -822,6 +854,8 @@ def forecast_stop(stations, scans, tour, at, found):
             site = axis * radius * rect(1, angle)
             if abs(site - first) > 1e-7 and covers_ring(scans[1:] + [site] + stations[1:]):
                 proposals.append(site)
+    if len(stations) == 1:
+        final_options(first, scans, proposals)
     if len(proposals) == 1:
         return first
 
@@ -1383,6 +1417,78 @@ class Pilot:
             c.center()
             retry = True
 
+    def row_or_view(self, c, sites, poly, origin, axis, length):
+        """Compare a long optical sweep with one extra Q4 bearing.
+
+        Estimate the cost for each plausible target along three sections.
+        After a failed view the same complete row is still available.
+        Nothing here changes the recorded observations or the polygon.
+        """
+        if self.q != 4 or c.measurements != 2 or c.error <= 48 or len(sites) < 5:
+            return None
+        at = (self.at - origin) / axis
+        if at.real > length * .5:
+            return None
+        draws = []
+        for lo, hi, y in strip_bands(poly, 3):
+            for i in range(7):
+                z = complex(lo + (hi - lo) * (i + .5) / 7, y)
+                x = origin + axis * z
+                density = c.location_mass(x)
+                if density <= 1e-12:
+                    continue
+                travel = 0.
+                previous = at
+                for p in sites:
+                    travel += abs(previous - p) + 15.  # 3 seconds to identify
+                    if abs(p - z) <= IDENTIFY_RADIUS:
+                        travel += abs(p - z)
+                        break
+                    previous = p
+                else:
+                    return None
+                draws.append((z, x, (hi - lo) * density, density, travel))
+        if not draws:
+            return None
+        mass = sum(item[2] for item in draws)
+        original = sum(w * t for z, x, w, density, t in draws) / mass
+        aim = sum(w * z for z, x, w, density, t in draws) / mass
+        read = 25. if self.bot.channel() == c.channel else 30.
+        if original < abs(aim - at) + 15. + read:
+            return None
+
+        width = (max(z.imag for z in poly) - min(z.imag for z in poly)) * .5
+        first = sites[0]
+        choices = [at] if self.at not in c.seen else []
+        for step in (-.25, -.05, .17, .32):
+            for side in (-1., 1.):
+                for offset in (24., 44., 70.):
+                    choices.append(complex(length * step, side * offset))
+
+        best, pick = original, None
+        for p in choices:
+            site = origin + axis * p if p != at else self.at
+            if site in c.seen:
+                continue
+            start = abs(p - at) + read
+            if start + abs(p - aim) + 15. >= best:
+                continue
+            # A miss still needs the original row, now starting from p.
+            # Include a small margin against risky directional approaches.
+            delta = abs(first - p) - abs(first - at) + 10.
+            cost = 0.
+            for z, x, w, density, old in draws:
+                d = abs(z - p)
+                hit = min(1., c.location_mass(x, site) / density)
+                spread = ((ANGLE * d*d * .8 + width * .7 * abs((p-z).real))
+                          / max(1., abs((p-z).imag)))
+                extra = min(65., max(0., spread - 16.) * .55)
+                cost += w * (hit * (d + 15. + extra) + (1. - hit) * (old + delta))
+            value = start + cost / mass
+            if value < best:
+                best, pick = value, site
+        return pick
+
     def identify_strip(self, c):
         """Cover the feasible polygon along a diameter, starting nearby."""
         a, b = max(((x, y) for x in c.poly for y in c.poly),
@@ -1424,6 +1530,16 @@ class Pilot:
             ray = (self.at - c.aim) / u
             if abs(ray.real) < 0.85 * abs(ray):
                 centers = branch_strip(local, centers, (self.at-start)/u, (c.aim-start)/u)
+        view = self.row_or_view(c, centers, local, start, u, length)
+        if view is not None:
+            self.move(view)
+            if self.probe(c):
+                # A real hit either resolves the contact or increases the
+                # measurement count, so this option cannot recurse again.
+                if c.channel in self.contacts:
+                    self.collect(c)
+                return True
+            # Even a completely silent view leaves every old site below.
         for t in centers:
             target = start + u * t
             if len(centers) == 1:
@@ -1713,6 +1829,10 @@ class Pilot:
             if not self.contacts:
                 if not stations:
                     break
+                # The last pickup may have moved the starting point of an
+                # otherwise empty tail. Refit it from the actual position.
+                if self.q == 3 and len(stations) <= 2:
+                    flex(stations, self.scans, stations, self.at)
                 self.next_station(stations, stations)
                 continue
             tour = interleave(self.at, stations, self.contacts.values(),
