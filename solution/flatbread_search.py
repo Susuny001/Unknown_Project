@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from cmath import phase, rect
 from functools import lru_cache
-from math import acos, ceil, cos, pi, radians, sin, sqrt, tan, tau
+from math import acos, ceil, comb, cos, pi, radians, sin, sqrt, tan, tau
 
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
@@ -568,6 +568,102 @@ def flex(stations, scans, tour, at):
     pair_relax(ring, direct, first, nodes, ids)
     if covers_ring(ring):
         stations[:] = ring[first:]
+
+
+@lru_cache(None)
+def annulus_samples():
+    """Equal-area cells outside the first omni scan; pricing only."""
+    inner, outer = MIN_RECEPTION**2, ARENA_RADIUS**2
+    return tuple(
+        rect(sqrt(inner + (i + 0.5) / 3 * (outer - inner)),
+             tau * (j + i * 0.381966) / 24)
+        for i in range(3) for j in range(24)
+    )
+
+
+def pending_sectors(found, miss, sectors):
+    """Estimate occupied sectors, allowing new targets to share one detour.
+
+    Under uniform total count and unique random channels, the relative
+    probability of n after k discoveries is C(n,k) * miss**(n-k).
+    Cancel the common smallest power to avoid underflow near completion.
+    """
+    lower = max(10, found)
+    weights = [(n - found, comb(n, found) * miss**(n - lower))
+               for n in range(lower, MAX_FLATBREADS + 1)]
+    occupied = sum(w * sectors * (1 - (1 - 1/sectors)**left)
+                   for left, w in weights)
+    return occupied / sum(w for _, w in weights)
+
+
+def forecast_stop(stations, scans, tour, at, found):
+    """Choose a certified Q3 stop with the cost of future discoveries in mind.
+
+    The fixed-contact path alone can pull a station too far inward. Test
+    nearby alternatives against the exact ring certificate first, then
+    integrate the cost of the first future sighting over the unknown range.
+    No numerical prediction certifies an absence or suppresses a scan.
+    """
+    first = stations[0]
+    axis = first / abs(first)
+    proposals = [first]
+    for increase in (0, 100, 200, 330):
+        radius = max(880, min(1580, abs(first) + increase))
+        for angle in (-0.065, 0., 0.065):
+            site = axis * radius * rect(1, angle)
+            if abs(site - first) > 1e-7 and covers_ring(scans[1:] + [site] + stations[1:]):
+                proposals.append(site)
+    if len(proposals) == 1:
+        return first
+
+    # The previous relaxation moved some stations; use their current coordinates.
+    future = iter(stations[1:])
+    path = [x.aim if isinstance(x, Contact) else next(future) for x in tour[1:]]
+    ids = [i for i, x in enumerate(tour[1:]) if not isinstance(x, Contact)]
+    legs = [abs(a - b) for a, b in zip(path, path[1:])]
+    samples = [axis * z for z in annulus_samples()]
+    limits = [min(MAX_RECEPTION, min(abs(p - x) for p in scans)) for x in samples]
+    mass = sum(max(0., upper - MIN_RECEPTION) for upper in limits)
+    if not mass:
+        return first
+    annulus = 1 - MIN_RECEPTION**2 / ARENA_RADIUS**2
+    miss = annulus * mass / ((MAX_RECEPTION - MIN_RECEPTION) * len(samples))
+    scale = pending_sectors(found, miss, len(stations)) / mass
+    costs = [abs(p - at) + (abs(p - path[0]) if path else 0.) for p in proposals]
+    for x, upper in zip(samples, limits):
+        if upper <= MIN_RECEPTION:
+            continue
+        dist = [abs(p - x) for p in path]
+        # Cheapest insertion on a leg reachable after each future station.
+        detour = dist[-1] if path else float("inf")
+        suffix = [detour] * len(path)
+        for i in reversed(range(len(legs))):
+            detour = min(detour, dist[i] + dist[i+1] - legs[i])
+            suffix[i] = detour
+
+        # Each successive record-low distance exposes another interval of
+        # reception radii. Six seconds for a switched read is 30 m of travel.
+        bands = []
+        ceiling = upper
+        for count, i in enumerate(ids, 1):
+            threshold = max(MIN_RECEPTION, dist[i])
+            if threshold < ceiling:
+                bands.append((threshold, suffix[i] + 30 * count))
+                ceiling = threshold
+                if ceiling <= MIN_RECEPTION:
+                    break
+
+        for j, p in enumerate(proposals):
+            d = abs(p - x)
+            now = min(detour, d + dist[0] - abs(p - path[0])) if path else d
+            left = min(upper, max(MIN_RECEPTION, d))
+            extra = (upper - left) * now
+            for threshold, cost in bands:
+                if threshold < left:
+                    extra += (left - threshold) * cost
+                    left = threshold
+            costs[j] += scale * extra
+    return proposals[costs.index(min(costs))]
 
 
 def pattern(question):
@@ -1199,6 +1295,13 @@ class Pilot:
                 options.append(path)
         stations[:] = min(options, key=self.survey_cost)
 
+    def next_station(self, stations, tour):
+        if self.q == 3:
+            stations[0] = forecast_stop(stations, self.scans, tour, self.at,
+                                        len(CHANNELS) - len(self.unknown))
+        self.move(stations.pop(0))
+        self.station()
+
     def run(self):
         self.initial()
         stations = self.route()
@@ -1226,8 +1329,7 @@ class Pilot:
             if not self.contacts:
                 if not stations:
                     break
-                self.move(stations.pop(0))
-                self.station()
+                self.next_station(stations, stations)
                 continue
             tour = interleave(self.at, stations, self.contacts.values(),
                               limit=5 if self.q == 3 else WINDOW)
@@ -1245,8 +1347,7 @@ class Pilot:
                     after = after.aim
                 self.collect(c, after, replan=True)
             else:
-                self.move(stations.pop(0))
-                self.station()
+                self.next_station(stations, tour)
 
 
 def solve(robot: Robot, question: int) -> None:

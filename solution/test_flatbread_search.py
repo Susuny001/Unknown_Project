@@ -10,7 +10,8 @@ from flatbread_benchmark import evaluate
 from flatbread_game import play_scenario
 from flatbread_search import (
     Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
-    DIRECTION_STEPS, route_choices, shorten_tail, strip_centers,
+    DIRECTION_STEPS, annulus_samples, forecast_stop, pending_sectors,
+    route_choices, shorten_tail, strip_centers,
 )
 from flatbread_simulator import (
     ARENA_RADIUS, MAX_FLATBREADS, MIN_RECEPTION, Flatbread, Scenario, Simulator,
@@ -186,6 +187,41 @@ class FlatbreadSearchTests(unittest.TestCase):
                 pilot.contacts[1] = contact
                 pilot.guarantee(contact)
                 self.assertTrue(sim.result()["complete"])
+
+    def test_sector_forecast_conditioning_and_near_completion(self):
+        # With 15 discoveries, the two admissible totals have relative
+        # weights 1 and 16q. The latter always occupies exactly one sector.
+        for remaining in (1, 3, 6):
+            for q in (0., 1e-35, 0.4, 1.):
+                expected = 16*q / (1 + 16*q)
+                self.assertAlmostEqual(pending_sectors(15, q, remaining), expected)
+                self.assertEqual(pending_sectors(16, q, remaining), 0.)
+                self.assertAlmostEqual(pending_sectors(0, q, 1), 1.)
+                self.assertLessEqual(pending_sectors(8, q, remaining), remaining)
+
+    def test_forecast_may_move_a_stop_but_cannot_open_a_seam(self):
+        self.assertTrue(all(MIN_RECEPTION < abs(p) < ARENA_RADIUS
+                            for p in annulus_samples()))
+        for sign in (-1, 1):
+            ring = [rect(1130, sign * i * math.tau / 6) for i in range(6)]
+            for i in range(6):
+                prior = [0j] + ring[:i]
+                rest = ring[i:]
+                before = rest[:]
+                trial = forecast_stop(rest, prior, rest, prior[-1], 7 + i)
+                self.assertEqual(rest, before)
+                self.assertTrue(covers_ring(prior[1:] + [trial] + rest[1:]))
+
+    def test_forecast_charges_only_for_future_station_reads(self):
+        stations = pattern(3)
+        duplicate = Contact(1, 0j, 1+0j, [], 3)
+        duplicate.aim = stations[3]
+        tour = stations[:2] + [duplicate] + stations[2:]
+        trial = forecast_stop(stations, [0j], tour, 200j, 5)
+        self.assertTrue(covers_ring([trial] + stations[1:]))
+        self.assertIs(tour[2], duplicate)
+        self.assertEqual(duplicate.aim, stations[3])
+        self.assertEqual(duplicate.measurements, 1)
 
     def test_reverse_after_one_annulus_station_keeps_coverage(self):
         sim = Simulator(Scenario(3, 17, (Flatbread(1, (1400., 0.), 1000.),)))
