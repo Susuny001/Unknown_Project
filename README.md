@@ -73,7 +73,7 @@ python solution/check_flatbread_web.py http://127.0.0.1:18010/Unknown_Project/ -
 本项目为 CUMCM（中国全国大学生数学建模竞赛）题目的改编版本，目标是**独立设计并持续改进第三、四问的机器狗烧饼搜寻算法，使机器狗在保证全清的前提下尽早主动结束搜寻**。
 
 - 项目仓库：[Susuny001/Unknown_Project](https://github.com/Susuny001/Unknown_Project)
-- 正式优化分支：`main`
+- 正式优化分支：`W`  //W和main是军备竞赛关系
 - 在线测试及回放：[GitHub Pages](https://susuny001.github.io/Unknown_Project/)
 - 本仓库题面：[`B题/B题-烧饼搜寻版.pdf`](B题/B题-烧饼搜寻版.pdf)
 
