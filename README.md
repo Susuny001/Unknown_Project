@@ -42,3 +42,7 @@ python -m http.server 18010 --bind 127.0.0.1 --directory ../site-test
 # 另开终端
 python solution/check_flatbread_web.py http://127.0.0.1:18010/Unknown_Project/ --chromium /usr/bin/chromium
 ```
+
+## 第四问的可行性检查
+
+[下界推导和独立复核程序](solution/w_bounds/README.md) 只用于离线分析。对上表的 2578 个计分局，若策略保证任意合法地图全清且每枚至少测向一次，即使选最有利的访问顺序、免去其余定位费用，平均退出时间也至少为 302.59 秒/枚。若允许完全不听目标频道就靠盲识别命中，保守下界为 296.59。这一限制来自空频道的排除成本和边界上的定向目标。
