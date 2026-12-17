@@ -421,6 +421,69 @@ class FlatbreadSearchTests(unittest.TestCase):
         pilot.guarantee(c)
         self.assertTrue(sim.result()["complete"])
 
+    def test_location_mass_integrates_range_and_heading(self):
+        for q in (3, 4):
+            c = Contact(1, 0j, 1 + 0j, [], q)
+            point = 600 + 0j
+            # Two perpendicular positives leave a quarter-turn of headings.
+            c.positive.append(point + 800j)
+            c.absent.append(point + 1100)
+            self.assertAlmostEqual(c.location_mass(point), 225 if q == 4 else 100)
+            c.absent.append(point - 1200)
+            self.assertAlmostEqual(c.location_mass(point), 150 if q == 4 else 100)
+            # Equal-distance misses must never try to order complex points.
+            c.absent.append(point - 1100)
+            self.assertAlmostEqual(c.location_mass(point), 125 if q == 4 else 100)
+            self.assertEqual(c.location_mass(1900 + 0j), 0)
+
+    def test_likelihood_moves_aim_not_certificate(self):
+        c = Contact(1, 0j, 1 + 0j, [], 3)
+        c.positive.append(10j)
+        c.measurements = 2
+        c.poly = [820 - 4j, 1280 - 4j, 1280 + 4j, 820 + 4j]
+        before = c.poly[:]
+        c.center()
+        self.assertLess(c.aim.real, 1050)
+        self.assertEqual(c.poly, before)
+        self.assertEqual(c.error, max(abs(p - c.aim) for p in before))
+        c.absent.append(1000 + 0j)  # no feasible samples: retain the full box
+        c.center()
+        self.assertEqual(c.poly, before)
+        self.assertAlmostEqual(c.aim.real, 1050)
+
+    def test_route_replanning_cannot_mutate_shared_templates(self):
+        for q in (3, 4):
+            sim = Simulator(Scenario(q, 0, (Flatbread(1, (600., 0.), 1000.),)))
+            pilot = Pilot(sim.robot, q)
+            pilot.station()
+            original = pilot.route()
+            walk = pilot.route()
+            walk.clear()
+            self.assertEqual(pilot.route(), original)
+            if q == 3:
+                self.assertTrue(covers_ring(original))
+            else:
+                self.assertTrue(covers_directions([0j] + original))
+
+    def test_fifth_candidate_is_explicit_and_keeps_station_order(self):
+        contacts = [SimpleNamespace(aim=p) for p in (80j, 200j, -30j, 30j, 20j)]
+        stations = [90 + 0j, 110 + 0j]
+        route = interleave(0j, stations, contacts, limit=5)
+        self.assertEqual([p for p in route if isinstance(p, complex)], stations)
+        self.assertCountEqual([p for p in route if not isinstance(p, complex)], contacts)
+
+    def test_broadside_central_attempt_does_not_abandon_strip_ends(self):
+        for end in (200., 280.):
+            sim = Simulator(Scenario(4, 0, (Flatbread(1, (end, 0.), 1000., 90.),)))
+            pilot = Pilot(sim.robot, 4)
+            c = pilot.contacts[1] = Contact(1, 0j, 1 + 0j, [], 4)
+            c.poly = [200 - 2j, 280 - 2j, 280 + 2j, 200 + 2j]
+            c.center()
+            pilot.move(240 + 600j)
+            self.assertTrue(pilot.identify_strip(c))
+            self.assertTrue(sim.result()["complete"])
+            self.assertNotIn(1, pilot.contacts)
+
     def test_maximum_count_still_requires_collection(self):
         breads = tuple(Flatbread(i + 1, (30. * (i + 1), 0.), 1000.)
                        for i in range(MAX_FLATBREADS))

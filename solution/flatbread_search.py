@@ -277,9 +277,78 @@ class Contact:
             self.trim_directional()
             self.center()
 
+    def location_mass(self, x):
+        """Relative likelihood at a point in the bearing polygon, for routing only.
+
+        Marginalize the unknown radius over [1000, 1500]. For Q4 the two
+        beacon types have equal prior probability. The common normalization
+        factor cancels between points, so add their unnormalized masses.
+        """
+        if abs(x) > ARENA_RADIUS:
+            return 0.0
+        low = max(MIN_RECEPTION, max(abs(p - x) for p in self.positive))
+        if low >= MAX_RECEPTION:
+            return 0.0
+        upper = MAX_RECEPTION
+        misses = []
+        for h in self.absent:
+            d = abs(h - x)
+            if d < MAX_RECEPTION:
+                upper = min(upper, d)
+                misses.append((d, h))
+        mass = max(0.0, upper - low)
+        if self.question == 3:
+            return mass
+
+        # Relative to the initial positive, the allowed heading is initially
+        # one semicircle. Each additional positive intersects it. A negative
+        # only matters once its station falls *inside* the unknown range.
+        axis = self.origin - x
+        if abs(axis) < 1e-8:
+            return mass
+        left, right = -pi / 2, pi / 2
+        for p in self.positive[1:]:
+            theta = phase((p - x) / axis)
+            left = max(left, theta - pi / 2)
+            right = min(right, theta + pi / 2)
+        if left >= right:
+            return mass
+        for d, h in sorted(misses, key=lambda item: item[0]):
+            if d > low:
+                mass += (d - low) * (right - left) / tau
+                low = d
+            theta = phase((h - x) / axis)
+            if theta > 0:
+                right = min(right, theta - pi / 2)
+            else:
+                left = max(left, theta + pi / 2)
+            if left >= right:
+                return mass
+        return mass + (MAX_RECEPTION - low) * (right - left) / tau
+
     def center(self):
-        self.aim = sum(self.poly) / len(self.poly)
-        self.error = max(abs(z - self.aim) for z in self.poly)
+        """Use triangle quadrature to steer to the likely part of a broad fix.
+
+        Never shrink the certificate on a low or zero mass estimate. The
+        identification and fallback routines still cover the full polygon.
+        """
+        a = sum(self.poly) / len(self.poly)
+        self.aim = a
+        self.error = max(abs(z - a) for z in self.poly)
+        if self.measurements < 2 or self.error < 35:
+            return
+        total = 0.0
+        moment = 0j
+        for i, b in enumerate(self.poly):
+            c = self.poly[i - 1]
+            twice_area = abs(((b - a).conjugate() * (c - a)).imag)
+            centroid = (a + b + c) / 3
+            mass = twice_area * self.location_mass(centroid)
+            moment += mass * centroid
+            total += mass
+        if total > 1e-7:
+            self.aim = moment / total
+            self.error = max(abs(z - self.aim) for z in self.poly)
 
 
 def early_identification(at, goal, poly):
@@ -502,7 +571,7 @@ def flex(stations, scans, tour, at):
 
 def pattern(question):
     if question == 3:
-        return [rect(1124, i * tau / 6) for i in range(6)]
+        return [rect(1230, i * tau / 6) for i in range(6)]
     if question == 4:
         # The origin plus these two rings is certified for every direction.
         # Only rigid rotations/reflections of the entire set are allowed.
@@ -521,16 +590,16 @@ def pattern(question):
     raise ValueError("expected question 3 or 4")
 
 
-def interleave(at, stations, contacts):
+def interleave(at, stations, contacts, limit=WINDOW):
     """Shortest interleaving of a station chain and a bounded contact set.
 
     State: next required station, bitmask of unvisited contacts, current node.
     Unselected contacts stay pending and are reconsidered after the next event.
     """
     candidates = list(contacts)
-    if len(candidates) > WINDOW:
+    if len(candidates) > limit:
         candidates.sort(key=lambda c: abs(c.aim - at))
-        candidates = candidates[:WINDOW]
+        candidates = candidates[:limit]
     n = len(candidates)
     if not n:
         return stations[:]
@@ -595,6 +664,19 @@ def transitions(n):
     ]
 
 
+@lru_cache(None)
+def route_choices(question):
+    """Cache only immutable rigid transforms; each round gets a fresh list."""
+    count = 36 if question == 3 else 20
+    base = pattern(question)
+    options = []
+    for i in range(count):
+        rotation = rect(1, i * tau / count)
+        walk = tuple(rotation * p for p in base)
+        options.extend((walk, tuple(p.conjugate() for p in walk)))
+    return tuple(options)
+
+
 class Pilot:
     def __init__(self, robot, question):
         self.bot = robot
@@ -649,12 +731,12 @@ class Pilot:
         for c in sorted(self.contacts.values(), key=lambda x: x.channel != active):
             if len(c.seen) > 3 or self.at in c.seen:
                 continue
-            if self.q == 4 and c.visibility(self.at) < 0.20:
+            if self.q == 4 and c.visibility(self.at) < 0.38:
                 continue
             across = (self.at - c.origin) / c.axis
             if c.measurements > 1:
                 d = abs(c.aim - self.at)
-                if c.error > 100 and abs(across.imag) > d * 0.48 and d <= 900:
+                if c.error > 83 and abs(across.imag) > d * 0.48 and d <= 900:
                     self.probe(c)
                 continue
             if abs(across.imag) < min(60, abs(c.aim - self.at) * 0.19):
@@ -677,12 +759,12 @@ class Pilot:
         if not aligned and not any(abs((direction / c.axis).imag) > 0.45 for c in fresh):
             return False
         self.departed = len(self.scans)
-        step = self.at + direction * 190
+        step = self.at + direction * min(350, 0.32 * abs(z - self.at))
         if aligned:
             def parallax(p):
                 return sum(min(70, abs(((p - c.origin) / c.axis).imag)) for c in fresh)
 
-            step = max((step, step + 72j * direction, step - 72j * direction), key=parallax)
+            step = max((step, step + 105j * direction, step - 105j * direction), key=parallax)
         self.move(step)
         self.opportunistic()
         return True
@@ -869,6 +951,16 @@ class Pilot:
 
         local = [(z - start) / u for z in c.poly]
         centers = strip_centers(local, limit)
+        # A broadside approach to a short strip need not touch an end
+        # first. Try the central mass, keeping the original full strip if
+        # it misses. Do not overshoot if already beside the intended point.
+        if 1 < len(centers) <= 4 and length < 95:
+            ray = (self.at - c.aim) / u
+            if abs(ray.real) < 0.65 * abs(ray):
+                delta = self.at - c.aim
+                self.move(c.aim + delta * min(1, 6 / abs(delta)))
+                if self.identify(c.channel):
+                    return True
         for t in centers:
             target = start + u * t
             if len(centers) == 1:
@@ -939,7 +1031,7 @@ class Pilot:
                 break
             off_axis = abs(((self.at - c.origin) / axis).imag)
             if (self.at not in c.seen and d < 1250 and off_axis > 0.05 * d
-                    and (self.q == 3 or c.visibility(self.at) > 0.05) and self.probe(c)):
+                    and (self.q == 3 or c.visibility(self.at) > 0.25) and self.probe(c)):
                 if replan:
                     return
                 continue
@@ -975,27 +1067,39 @@ class Pilot:
             self.guarantee(c)
 
     def route(self):
-        """Choose a rigid phase and sense using observed positions only."""
-        base = pattern(self.q)
-        steps = 24 if self.q == 3 else 16
+        """Rank rigid surveys cheaply, then price interactions between visits.
+
+        When contacts compete for the same leg, independent insertion costs
+        can misprice a route. On the shortlist, insert the most isolated
+        contact first and recompute the available legs for each new visit.
+        """
         targets = [c.aim for c in self.contacts.values()]
         if not targets:
-            return base
-        best = float("inf")
-        route = base
-        for i in range(steps):
-            twist = rect(1, i * tau / steps)
-            path = [p * twist for p in base]
-            for walk in (path, [p.conjugate() for p in path]):
-                direct = [self.at] + walk
-                cost = abs(self.at - walk[0])
-                for p in targets:
-                    cost += min(abs(p - walk[-1]),
-                                min(abs(p - a) + abs(p - b) - abs(a - b)
-                                    for a, b in zip(direct, direct[1:])))
-                if cost < best:
-                    best, route = cost, walk
-        return route
+            return pattern(self.q)
+        choices = []
+        for walk in route_choices(self.q):
+            direct = (self.at,) + walk
+            legs = [(a, b, abs(a - b)) for a, b in zip(direct, direct[1:])]
+            cost = sum(d for a, b, d in legs)
+            for p in targets:
+                cost += min(abs(walk[-1] - p),
+                            min(abs(p - a) + abs(p - b) - d for a, b, d in legs))
+            choices.append((cost, walk))
+        choices.sort(key=lambda pair: pair[0])
+
+        def refine(walk):
+            nodes = [self.at, *walk]
+            order = sorted(targets, key=lambda p: min(abs(p - q) for q in nodes),
+                           reverse=True)
+            for p in order:
+                costs = [abs(p - a) + abs(p - b) - abs(a - b)
+                         for a, b in zip(nodes, nodes[1:])]
+                costs.append(abs(nodes[-1] - p))
+                nodes.insert(costs.index(min(costs)) + 1, p)
+            return sum(abs(a - b) for a, b in zip(nodes, nodes[1:]))
+
+        return list(min((walk for _, walk in choices[:15]), key=refine))
+
 
     def initial(self):
         self.station()
@@ -1030,8 +1134,14 @@ class Pilot:
         self.initial()
         stations = self.route()
         outer_planned = False
+        opening = True
         while self.contacts or stations:
             self.opportunistic()
+            # Before the first off-centre scan the entire survey is still
+            # free to rotate. Reconsider it when an early fix changes.
+            if len(self.scans) == 1 and not opening and self.contacts:
+                stations = self.route()
+            opening = False
             if len(self.unknown) == len(CHANNELS) - MAX_FLATBREADS:
                 # All 16 channels are accounted for. Pending contacts still
                 # have to be identified and eaten, regardless of their bearings.
@@ -1045,7 +1155,8 @@ class Pilot:
                 self.move(stations.pop(0))
                 self.station()
                 continue
-            tour = interleave(self.at, stations, self.contacts.values())
+            tour = interleave(self.at, stations, self.contacts.values(),
+                              limit=5 if self.q == 3 else WINDOW)
             if self.q == 3 and stations:
                 flex(stations, self.scans, tour, self.at)
             c = tour[0] if isinstance(tour[0], Contact) else None
