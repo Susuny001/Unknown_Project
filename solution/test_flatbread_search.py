@@ -11,7 +11,7 @@ from flatbread_game import play_scenario
 from flatbread_search import (
     Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
     DIRECTION_STEPS, annulus_samples, forecast_stop, pending_sectors, final_options,
-    inner_vertices, price_row_order, strip_bands, distance_integral,
+    inner_vertices, price_row_order, refine_look, strip_bands, distance_integral,
     route_choices, shorten_tail, strip_centers, plan_strip, row_covered, branch_strip,
 )
 from flatbread_simulator import (
@@ -1038,6 +1038,65 @@ class FlatbreadSearchTests(unittest.TestCase):
         for n in (1, 2, 4, 6, 9):
             sites = [12. + 24.*j for j in range(n)]
             self.assertEqual(price_row_order([0j, 24*n+0j], sites, -40j, 12.), sites)
+
+    def test_refined_look_keeps_coverage_and_reduces_a_separate_grid_cost(self):
+        poly = [-4j, 96-4j, 96+4j, 4j]
+        row = [14., 48., 82.]
+        at = -50-200j
+
+        def fee(order, density):
+            # Direct midpoint sum; do not reuse the slice/backup integrals.
+            total = 0.
+            for i in range(400):
+                for j in range(11):
+                    z = (i + .5) * .24 + 1j * (-4 + 8 * (j + .5) / 11)
+                    traveled = 0.
+                    previous = at
+                    for p in order:
+                        traveled += abs(p - previous) + 15.
+                        previous = p
+                        if abs(z - p) <= 20.:
+                            total += density(z) * (traveled + abs(z - p))
+                            break
+                    else:
+                        self.fail("uncovered point, even if assigned zero density")
+            return total / 4400
+
+        for density in (lambda z: 1., lambda z: float(z.real > 20)):
+            plan = refine_look(poly, row, at, density)
+            self.assertEqual(row, [14., 48., 82.])
+            self.assertTrue(row_covered(poly, plan))
+            self.assertTrue(all(p in plan for p in row))
+            self.assertLess(fee(plan, density), fee(row, density) - 2.)
+
+    def test_refined_look_preserves_unknown_or_degenerate_rows(self):
+        poly = [-4j, 96-4j, 96+4j, 4j]
+        row = [14., 48., 82.]
+        self.assertEqual(refine_look(poly, row, -100j, lambda z: 0.), row)
+        self.assertEqual(refine_look([0j, 96+0j], row, -100j, lambda z: 1.), row)
+        for n in (0, 1, 8):
+            sites = [12. + 24*i for i in range(n)]
+            self.assertEqual(refine_look(poly, sites, -100j, lambda z: 1.), sites)
+
+    def test_omni_early_identification_can_miss_without_losing_the_old_stop(self):
+        for x, count in ((183., 1), (217., 2)):
+            sim = Simulator(Scenario(3, 1, (Flatbread(1, (x, 0.), 1000.),)), log=True)
+            pilot = Pilot(sim.robot, 3)
+            c = pilot.contacts[1] = Contact(1, 0j, 1+0j, [], 3)
+            c.measurements = 2
+            c.poly = [182-1j, 218-1j, 218+1j, 182+1j]
+            c.center()
+            original = c.poly[:]
+            stop = early_identification(0j, c.aim, c.poly)
+            pilot.collect(c)
+            result = sim.result()
+            looks = [a["position_m"] for a in result["actions"] if a["action"] == "identify"]
+            self.assertEqual(len(looks), count)
+            self.assertAlmostEqual(looks[0][0], 188.)
+            if count == 2:
+                self.assertEqual(looks[1], (stop.real, stop.imag))
+            self.assertEqual(c.poly, original)
+            self.assertTrue(result["complete"])
 
     def test_omni_row_extra_view_is_only_a_price(self):
         sim = Simulator(Scenario(3, 1, (Flatbread(1, (890., 0.), 1300.),)))

@@ -499,10 +499,10 @@ def distance_integral(x, y):
     return 0.5 * (x * sqrt(x*x + y*y) + y*y * asinh(x/y))
 
 
-def advance_identification(at, aim, stop, poly, question):
+def advance_identification(at, aim, stop, poly):
     """Offer a single early look, never removing the planned stop on a miss.
 
-    In Q4 the cheap extra identification competes with a possible return
+    The cheap extra identification competes with a possible return
     trip. Price its hit disk on cross sections along the longest axis of
     the feasible polygon. Section weights estimate travel only, not cover.
     """
@@ -511,8 +511,6 @@ def advance_identification(at, aim, stop, poly, question):
     default = stop
     if distance > 8. and base < 8.:
         default = aim + (at - aim) * (8 / distance)
-    if question == 3:
-        return default
     if distance < 2. or base >= min(distance - 1.e-6, 17.):
         return stop
     axis = max((x - y for x in poly for y in poly), key=abs)
@@ -642,6 +640,99 @@ def price_row_order(poly, sites, at, aim):
     # The bands were for pricing only. A miss on every priced point
     # must still be followed by every untried site in the certified row.
     return [points[j] for j in chosen] + [p for j, p in enumerate(sites) if j not in chosen]
+
+
+def refine_look(poly, sites, at, density):
+    """Move up to 2 early looks, keeping their originals as a fallback.
+
+    On a miss, the rest of the old path followed by the displaced look
+    is still a complete plan. Partition each cross section by the first
+    hit on that backup. Price a trial point by how much of those segments
+    it would collect immediately, including the final walk after success.
+    """
+    if not 2 <= len(sites) <= 7:
+        return sites
+
+    def cut(p, y):
+        dy = abs(y - p.imag)
+        if dy >= IDENTIFY_RADIUS:
+            return 0., 0.
+        dx = sqrt(IDENTIFY_RADIUS**2 - dy**2)
+        return p.real - dx, p.real + dx
+
+    def split(live, p, hits=None):
+        still = []
+        for lo, hi, y in live:
+            a, b = cut(p, y)
+            a, b = max(a, lo), min(b, hi)
+            if a >= b:
+                still.append((lo, hi, y))
+                continue
+            if lo < a:
+                still.append((lo, a, y))
+            if b < hi:
+                still.append((b, hi, y))
+            if hits is not None:
+                hits.append((a, b, y))
+        return still
+
+    live = strip_bands(poly, 9)
+    path = list(sites)
+    for index in range(min(len(sites) - 1, 2)):
+        first = path[index]
+        backup = path[index + 1:] + [first]
+        parts = live
+        weight = extra = 0.
+        previous = backup[0]
+        bins = []
+        for p in backup:
+            extra += abs(p - previous) + 15.
+            previous = p
+            hits = []
+            parts = split(parts, p, hits)
+            for a, b, y in hits:
+                w = density(complex(.5 * (a + b), y))
+                if w > 0.:
+                    bins.append((a, b, y, p.real, abs(y - p.imag), extra, w))
+                    weight += (b - a) * w
+            if not parts:
+                break
+        if parts or weight < 1.e-7:
+            break
+
+        def cost(p):
+            # Drop the common first identification and the cost of the
+            # backup after reaching its start. Refund the entire remaining
+            # backup only where this new disk actually intersects a slice.
+            via = abs(backup[0] - p)
+            value = (abs(p - at) + via) * weight
+            for lo, hi, y, x, h, extra, w in bins:
+                left, right = cut(p, y)
+                a, b = max(lo, left), min(hi, right)
+                if a >= b:
+                    continue
+                dy = abs(y - p.imag)
+                value -= w * ((b-a) * (via + extra)
+                              + distance_integral(b-x, h) - distance_integral(a-x, h)
+                              - distance_integral(b-p.real, dy) + distance_integral(a-p.real, dy))
+            return value
+
+        chosen, best = first, cost(first)
+        for step in (4., 2., 1.):
+            center = chosen
+            for offset in (1., -1., 1j, -1j, 1+1j, 1-1j, -1+1j, -1-1j):
+                p = center + step * offset
+                value = cost(p)
+                if value < best:
+                    chosen, best = p, value
+        if chosen != first:
+            path[index] = chosen
+            path.append(first)
+        live = split(live, chosen)
+        at = chosen
+        if not live:
+            break
+    return path
 
 
 def branch_strip(poly, centers, at, aim):
@@ -1780,6 +1871,8 @@ class Pilot:
                     self.collect(c)
                 return True
             # Even a completely silent view leaves every old site below.
+        centers = refine_look(local, centers, (self.at - start) / u,
+                              lambda z: c.location_mass(start + u * z))
         for t in centers:
             target = start + u * t
             if len(centers) == 1:
@@ -1900,7 +1993,7 @@ class Pilot:
             if c.error <= 48 or c.measurements >= 4:
                 point = early_identification(self.at, c.aim, c.poly)
                 if c.error <= 44 and c.measurements > 1:
-                    site = advance_identification(self.at, c.aim, point, c.poly, self.q)
+                    site = advance_identification(self.at, c.aim, point, c.poly)
                     if site != point:
                         self.move(site)
                         if self.identify(c.channel):
