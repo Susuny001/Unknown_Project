@@ -95,17 +95,11 @@ def after_hit():
     return 3.249
 
 
-def costs(food, rotations):
-    """Edge costs below the true distances by a one-cell chord remainder."""
-    batch, n = food.shape
-    m = len(STATIONS)
+def goal_edges(food, rotations, sites, pad=1e-10):
+    """Lower distances at grid nodes accounting for continuous rotations."""
     step = tau / rotations
     phi = np.arange(rotations) * step
-    edges = np.empty((batch, rotations, m + n, m + n))
-    edges[:, :, :m, :m] = abs(STATIONS[:, None] - STATIONS[None, :])
-    edges[:, :, m:, m:] = abs(food[:, None, :, None] - food[:, None, None, :])
-
-    fixed = STATIONS[None, None, :, None]
+    fixed = sites[None, None, :, None]
     goals = food[:, None, None, :]
     unit = np.exp(1j * phi[None, :, None, None])
     t = abs(np.angle(fixed * unit * goals.conj()))
@@ -121,7 +115,19 @@ def costs(food, rotations):
     linear = np.divide(lips**2 - delta**2, 2 * lips,
                        out=np.zeros_like(delta), where=lips > 0)
     error = np.maximum(0., np.minimum(quad, linear))
-    dist -= np.maximum(error, np.roll(error, 1, axis=1)) + 1e-10
+    dist -= np.maximum(error, np.roll(error, 1, axis=1)) + pad
+    return dist
+
+
+def costs(food, rotations):
+    """Edge costs below the true distances by a one-cell chord remainder."""
+    batch, n = food.shape
+    m = len(STATIONS)
+    edges = np.empty((batch, rotations, m + n, m + n))
+    edges[:, :, :m, :m] = abs(STATIONS[:, None] - STATIONS[None, :])
+    edges[:, :, m:, m:] = abs(food[:, None, :, None] - food[:, None, None, :])
+
+    dist = goal_edges(food, rotations, STATIONS)
     edges[:, :, :m, m:] = dist
     edges[:, :, m:, :m] = dist.transpose(0, 1, 3, 2)
     return edges.reshape(-1, m + n, m + n)

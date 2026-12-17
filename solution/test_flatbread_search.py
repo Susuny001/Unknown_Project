@@ -603,6 +603,31 @@ class FlatbreadSearchTests(unittest.TestCase):
         p.collect(c)
         self.assertTrue(sim.result()["complete"])
 
+    def test_directional_depth_preserves_bracket_and_observations(self):
+        sim = Simulator(Scenario(4, 1, (Flatbread(1, (900., 40.), 1200.),)))
+        pilot = Pilot(sim.robot, 4)
+        for direction in (1+0j, rect(1, .85)):
+            c = Contact(1, 0j, direction, [direction*(600 + 600j)], 4)
+            original = (c.poly[:], c.seen.copy(), c.positive[:], c.absent[:])
+            far = max((z/direction).real for z in c.poly)
+            for here in (0j, 450 - 60j, 380 + 270j):
+                a, b = pilot.directional_depth(c, here, 240., 46., far)
+                self.assertGreater(a, 0.)
+                self.assertLess(a, far)
+                self.assertGreaterEqual(abs(b), .025*a)
+                self.assertLessEqual(abs(b), .30*a)
+            self.assertEqual(original, (c.poly, c.seen, c.positive, c.absent))
+            self.assertEqual(c.measurements, 1)
+            self.assertEqual(sim.robot.elapsed_seconds(), 0.)
+
+    def test_directional_depth_keeps_original_on_zero_mass(self):
+        sim = Simulator(Scenario(4, 1, (Flatbread(2, (200., 30.), 1000.),)))
+        pilot = Pilot(sim.robot, 4)
+        c = Contact(2, 0j, 1+0j, [], 4)
+        with patch.object(c, "location_mass", return_value=0.):
+            self.assertEqual(pilot.directional_depth(c, 0j, 260., -36., 900.),
+                             (260., -36.))
+
     def test_omni_second_view_preserves_wedge_and_bracket(self):
         p = Pilot(Simulator(Scenario(3, 0, (Flatbread(1, (1300., 0.), 1400.),))).robot, 3)
         c = Contact(1, 600+0j, 1+0j, [0j], 3)

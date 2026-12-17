@@ -1377,6 +1377,54 @@ class Pilot:
         best = min(choices, key=price)
         return best.real, best.imag
 
+    def directional_depth(self, c, here, step, offset, far):
+        """Price both sides of the Q4 second view before starting a bracket.
+
+        One-dimensional quadrature is only for choosing a measurement. A
+        silent view does not remove those samples or shrink the polygon.
+        The original opposite-side retry and geometric proof still apply.
+        """
+        near = max(0., min(dot(x - c.origin, c.axis) for x in c.poly))
+        if far - near < 45.:
+            return step, offset
+        samples = []
+        for i in range(9):
+            depth = near + (far - near) * (i + .5) / 9
+            x = c.origin + c.axis * depth
+            mass = c.location_mass(x)
+            if mass > 1.e-8:
+                samples.append((depth, x, mass, depth * mass))
+        if not samples:
+            return step, offset
+        total = sum(w for _, _, _, w in samples)
+        mean = sum(depth*w for depth, _, _, w in samples) / total
+        original = complex(step, offset)
+
+        def price(p):
+            site = c.origin + c.axis * p
+            side = abs(p.imag)
+            amount = 0.
+            for depth, x, mass, weight in samples:
+                reach = abs(depth - p)
+                along = abs(depth - p.real)
+                spread = .25 * ANGLE * (reach*reach + depth*along) / max(1., side)
+                extra = 55. * (1. - exp(-max(0., spread - 15.) / 90.))
+                miss = 1. - min(1., c.location_mass(x, site) / mass)
+                # Cross to the opposite side and retry on the same channel.
+                # Nearer points can be behind both views: allow for a return.
+                penalty = 2*side + 25. + (70. if depth < p.real else 0.)
+                amount += weight * (reach + extra + miss*penalty)
+            return abs(p - here) + amount/total + .12 * abs(p - original)
+
+        choices = [original]
+        for fraction in (.23, .43, .66, .82):
+            a = max(15., min(.9*far, near + (mean-near)*fraction))
+            for lateral in (18., 34., 60., 90.):
+                b = min(.30*a, max(.026*a, lateral))
+                choices.extend((complex(a, b), complex(a, -b)))
+        best = min(choices, key=price)
+        return best.real, best.imag
+
     def paired_view(self, c, after=None):
         """Get a second sightline or reduce the depth bound geometrically.
 
@@ -1418,6 +1466,8 @@ class Pilot:
                 offset = -offset
             if self.q == 4:
                 offset = self.choose_offset(c, step, offset)
+                if not retry:
+                    step, offset = self.directional_depth(c, z, step, offset, far)
             elif not retry:
                 step, offset = self.omni_depth(c, z, step, offset, far)
             for side in (offset, -offset):
