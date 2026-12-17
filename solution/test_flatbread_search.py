@@ -1,6 +1,6 @@
 """Independent certificates for coverage and the public game contract."""
 import math
-from itertools import permutations
+from itertools import permutations, product
 from types import SimpleNamespace
 import unittest
 from cmath import phase, rect
@@ -11,6 +11,7 @@ from flatbread_game import play_scenario
 from flatbread_search import (
     Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
     DIRECTION_STEPS, annulus_samples, forecast_stop, pending_sectors, final_options,
+    inner_vertices,
     route_choices, shorten_tail, strip_centers, plan_strip, row_covered, branch_strip,
 )
 from flatbread_simulator import (
@@ -145,6 +146,54 @@ class FlatbreadSearchTests(unittest.TestCase):
         for poly in ([70 + 0j, 111 + 0j], [90 + 20.1j], [128 + 0j]):
             self.assertEqual(early_identification(0j, 100 + 0j, poly), 100 + 0j)
         self.assertEqual(early_identification(0j, 2 + 0j, [2 + 2j]), 0j)
+
+    def test_q4_inner_cells_cover_all_vertices(self):
+        base = pattern(4)
+        cells = [(base[i], *inner_vertices(i, base)) for i in range(5)]
+        checked = 0
+        for indices in product(range(3), repeat=5):
+            if any(a and b for a, b in zip(indices, indices[1:])):
+                continue
+            first = [cell[k] for cell, k in zip(cells, indices)]
+            self.assertTrue(covers_directions([0j, *first, *base[5:]]), indices)
+            checked += 1
+        self.assertEqual(checked, 43)
+
+    def test_q4_adjusted_first_retains_reflection_and_blocks_neighbor(self):
+        base = pattern(4)
+        for sense in (1, -1):
+            factor = rect(1, .92)
+            def rotate(p):
+                return factor * (p if sense == 1 else p.conjugate())
+
+            sim = Simulator(Scenario(4, 1, (Flatbread(1, (800., 50.), 1000.),)))
+            pilot = Pilot(sim.robot, 4)
+            pilot.scans = [0j]
+            stations = [rotate(p) for p in base]
+            goal = rotate(inner_vertices(0, base)[0])
+            pilot.move(goal)
+            target = Contact(1, 0j, 1+0j, [], 4)
+            target.aim = goal
+            pilot.fit_inner(stations, [stations[0], target, *stations[1:]])
+            self.assertLess(abs(stations[0] - goal), 1e-8)
+            self.assertEqual(pilot.moved_inner, 0)
+            pilot.scans.append(stations.pop(0))
+            with patch.object(pilot, "survey_cost", side_effect=[0., 1.]):
+                pilot.orient_second(stations)
+            saved = stations[:]
+            mirrored = goal / goal.conjugate()
+            second = mirrored * rotate(inner_vertices(1, base)[0]).conjugate()
+            target.aim = second
+            pilot.move(second)
+            pilot.fit_inner(stations, [stations[0], target, *stations[1:]])
+            self.assertEqual(stations, saved)
+            pilot.scans.append(stations.pop(0))
+            third = mirrored * rotate(inner_vertices(2, base)[1]).conjugate()
+            target.aim = third
+            pilot.move(third)
+            pilot.fit_inner(stations, [stations[0], target, *stations[1:]])
+            self.assertLess(abs(stations[0] - third), 1e-8)
+            self.assertTrue(covers_directions(pilot.scans + stations))
 
     def test_directional_cover_and_missing_station(self):
         sites = [0j] + pattern(4)

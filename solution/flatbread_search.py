@@ -914,7 +914,7 @@ def pattern(question):
         return [rect(1230, i * tau / 6) for i in range(6)]
     if question == 4:
         # The origin plus these two rings is certified for every direction.
-        # Only rigid rotations/reflections of the entire set are allowed.
+        # fit_inner may also use the separately certified inner cells.
         return [
             complex(-247.8942, 909.524), complex(631.4188, 770.115),
             complex(976.6564, -90.2481), complex(508.571, -847.4302),
@@ -928,6 +928,24 @@ def pattern(question):
             complex(-374.1664, 1800.0713), complex(-1180.3357, 1450.2531),
         ]
     raise ValueError("expected question 3 or 4")
+
+
+# Endpoint alternatives for the first five Q4 off-centre stations, in
+# pattern(4)'s unrotated frame. Only nonadjacent stations may move.
+# With 95% of the offset, all 43 allowed vertex combinations pass the
+# full continuous coverage check. See test_q4_inner_cells_cover_all_vertices.
+INNER_ALTERNATIVES = (
+    (-270.149+922.246j, -260.867+923.256j),
+    (673.025+774.232j, 645.389+787.154j),
+    (1013.629-65.220j, 1014.318-78.575j),
+    (506.343-893.305j, 530.657-877.175j),
+    (-333.391-993.920j, -430.062-961.371j),
+)
+
+
+def inner_vertices(index, base):
+    p = base[index]
+    return tuple(p + .95 * (q - p) for q in INNER_ALTERNATIVES[index])
 
 
 def interleave(at, stations, contacts, limit=WINDOW):
@@ -1067,6 +1085,7 @@ class Pilot:
         self.contacts = {}
         self.scans = []
         self.departed = -1
+        self.moved_inner = -2
 
     def move(self, z):
         self.bot.move((z.real, z.imag))
@@ -1795,10 +1814,48 @@ class Pilot:
                 options.append(path)
         stations[:] = min(options, key=self.survey_cost)
 
+    def fit_inner(self, stations, tour):
+        """Adjust an early Q4 survey point to the actual pickup route.
+
+        For each fixed target and emission direction its listening region
+        is a convex half-disk. Interpolating one station is therefore safe
+        when both endpoint layouts cover every such region. Apply this
+        argument one coordinate at a time to the tested product of cells.
+        """
+        i = len(self.scans) - 1
+        if len(stations) < 2 or len(tour) < 2:
+            return
+        if not 0 <= i < len(INNER_ALTERNATIVES) or i == self.moved_inner + 1:
+            return
+        base = pattern(4)
+        old = stations[0]
+        # The next station is still in the same rigid frame, even if the
+        # first physical stop caused us to reflect the remaining route.
+        reflected = phase(stations[1] / old) * phase(base[i+1] / base[i]) < 0.
+        after = tour[1].aim if isinstance(tour[1], Contact) else tour[1]
+
+        def price(q):
+            return abs(q - self.at) + abs(q - after)
+
+        candidates = [old]
+        for q in inner_vertices(i, base):
+            ratio = q / base[i]
+            target = old * (ratio.conjugate() if reflected else ratio)
+            for fraction in (.25, .5, .75, 1.):
+                candidates.append(old + fraction * (target - old))
+        best = min(candidates, key=price)
+        # A small gain at an estimated contact can disappear after another
+        # reading. Keep the original station unless the saving exceeds 10 m.
+        if price(best) + 10. < price(old):
+            self.moved_inner = i
+            stations[0] = best
+
     def next_station(self, stations, tour):
         if self.q == 3:
             stations[0] = forecast_stop(stations, self.scans, tour, self.at,
                                         len(CHANNELS) - len(self.unknown))
+        elif self.q == 4:
+            self.fit_inner(stations, tour)
         self.move(stations.pop(0))
         self.station()
 
