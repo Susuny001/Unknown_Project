@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>选择算法分支 · 烧饼搜寻回放</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; color: #142f27; background: #eff4ef; font: 16px/1.6 system-ui, "Microsoft YaHei", sans-serif; }
+    main { max-width: 920px; min-height: 100svh; margin: auto; padding: 32px 5%; display: grid; align-content: center; gap: 24px }
+    header { display: flex; justify-content: space-between; gap: 12px; align-items: center }
+    h1, p { margin: 0 }
+    h1 { font-size: clamp(28px,5vw,44px); letter-spacing: .03em }
+    .caption { font-weight: 650; color: #17604a; font-size: 15px }
+    svg { width: min(31vw,176px); flex-shrink: 0 }
+    nav { display: grid; grid-template-columns: 1fr 1fr; gap: 16px }
+    a { padding: clamp(20px,4vw,30px); text-decoration: none; color: inherit; border-radius: 14px;
+        background: white; border: 1px solid #ceded4; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px }
+    a:hover, a:focus-visible { outline: 3px solid #83b19e; outline-offset: 3px }
+    a:last-child { color: white; background: #165943; border-color: #165943 }
+    strong { font: 650 30px ui-monospace,monospace }
+    span { font-size: 25px }
+    small { font-size: 15px; grid-column: 1/-1 }
+    footer { font-size: 14px; color: #4d665b }
+    @media(max-width:530px){ nav { grid-template-columns: 1fr } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div><p class="caption">第三问 / 第四问</p><h1>烧饼搜寻回放</h1><p>选择算法分支</p></div>
+      <svg aria-hidden="true" viewBox="0 0 180 180" fill="none">
+        <g stroke="#acccbc"><circle cx="90" cy="90" r="82"/><circle cx="90" cy="90" r="54"/><circle cx="90" cy="90" r="26"/>
+          <path d="M90 2v176M2 90h176" stroke-dasharray="3 4"/></g>
+        <path d="M90 90 35 56Q76 -7 145 51Z" fill="#cce6d7"/>
+        <path d="M90 90 53 54 112 31 144 95 88 146 36 114" stroke="#17604a" stroke-width="3" stroke-linejoin="round"/>
+        <g fill="#efb55f" stroke="#845924"><circle cx="53" cy="54" r="5"/><circle cx="112" cy="31" r="5"/><circle cx="144" cy="95" r="5"/><circle cx="88" cy="146" r="5"/><circle cx="36" cy="114" r="5"/></g>
+        <circle cx="90" cy="90" r="6" fill="#17604a"/>
+      </svg>
+    </header>
+    <nav aria-label="算法分支">
+      <a href="play.html?branch=main"><strong>main</strong><span aria-hidden="true">→</span><small>主分支算法</small></a>
+      <a href="play.html?branch=W"><strong>W</strong><span aria-hidden="true">→</span><small>W 优化算法</small></a>
+    </nav>
+    <footer>用相同题号和种子对比两条路线。两个分支共享自定地图，分别保存回放。</footer>
+  </main>
+</body>
+</html>

@@ -20,7 +20,12 @@ def check(url: str, executable: str | None) -> None:
         browser = playwright.chromium.launch(executable_path=executable)
         page = browser.new_page(accept_downloads=True)
         page.goto(url, wait_until="domcontentloaded")
-        expect(page.locator("#build-version")).to_be_visible()
+        local = page.request.get(url.rstrip("/") + "/release.json").json()
+        branch = local["branch"]
+        links = page.locator("nav a")
+        expect(links).to_have_count(2)
+        page.locator(f'a[href="play.html?branch={branch}"]').click()
+        expect(page.locator("#build-version")).to_have_text(f"{branch} · {local['commit'][:8]}")
         expect(page.locator("#quit")).to_be_hidden()
 
         directional_seed = 49657297535207
@@ -29,6 +34,7 @@ def check(url: str, executable: str | None) -> None:
         expect(page.locator("#download")).to_be_visible(timeout=300_000)
         page.locator("#finish").click()
         game = download_replay(page)
+        assert game["algorithm_branch"] == branch and game["algorithm_commit"] == local["commit"]
         assert game["scenario"]["question"] == 4 and game["scenario"]["seed"] == directional_seed
         assert game["result"]["threshold_seconds"] == 250
         assert game["result"]["threshold_inclusive"] is False
@@ -102,6 +108,7 @@ def check(url: str, executable: str | None) -> None:
         expect(page.locator("#series-summary")).to_have_text(
             f"{sum(passes)}/10 局达标 · 最长 {longest} 连 · 10/10 局全吃完"
         )
+        expect(page.locator("#series-average")).to_contain_text("非 16 枚 · 7 局退出均值")
         rows.nth(6).click()
         replay = download_replay(page)
         assert replay["scenario"]["seed"] == 6 and replay["result"]["threshold_seconds"] == 150
@@ -156,6 +163,24 @@ def check(url: str, executable: str | None) -> None:
         assert sum(distance >= 1799.999 for distance in edge_distances) == 3
         expect(page.locator("#history-count")).to_have_text("12 局")
 
+        # Test the remote branch even when running CI without GitHub API access.
+        other = "main" if branch == "W" else "W"
+        repo = "Susuny001/Unknown_Project"
+        page.unroute("**/release.json")
+        ref = {"ref": f"refs/heads/{other}", "object": {"sha": updated_commit}}
+        cors = {"Access-Control-Allow-Origin": "*"}
+        page.route(f"https://api.github.com/repos/{repo}/git/ref/heads/{other}",
+                   lambda route: route.fulfill(headers=cors, json=ref))
+        source = local["modules"]["flatbread_search.py"] + "\n# alternate source\n"
+        page.route(f"https://raw.githubusercontent.com/{repo}/{updated_commit}/solution/flatbread_search.py",
+                   lambda route: route.fulfill(body=source, headers=cors))
+        page.locator("#switch-branch").click()
+        page.locator(f'a[href="play.html?branch={other}"]').click()
+        expect(page.locator("#build-version")).to_have_text(f"{other} · {updated_commit[:8]}")
+        expect(page.locator("#history-count")).to_have_text("0 局")
+        bundle = page.evaluate("() => window.replayOnline.loadRelease()")
+        assert bundle["modules"]["flatbread_search.py"] == source
+        assert bundle["modules"]["flatbread_simulator.py"] == local["modules"]["flatbread_simulator.py"]
         browser.close()
 
 

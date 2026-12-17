@@ -26,7 +26,10 @@
   </svg>
   <header class="topbar">
     <div class="identity"><span class="brand" aria-hidden="true"><svg><use href="#i-scan"/></svg></span><h1>烧饼搜寻回放</h1></div>
-    <a id="build-version" class="version" hidden></a>
+    <div class="build-links">
+      <a id="build-version" class="version" hidden></a>
+      <a id="switch-branch" class="quiet" href="./" hidden>切换分支</a>
+    </div>
     <button id="quit" class="quiet icon-button" type="button" aria-label="退出应用" title="退出应用"><svg aria-hidden="true"><use href="#i-exit"/></svg></button>
   </header>
   <main>
@@ -120,6 +123,7 @@
         <section id="series" class="card series-card" aria-label="连续十局验收" hidden>
           <div class="card-header"><h2>连续十局</h2><span id="series-result" class="verdict"></span></div>
           <p id="series-summary" class="activity"></p>
+          <p id="series-average"></p>
           <div id="series-games" class="history"></div>
         </section>
         <section class="card metrics">

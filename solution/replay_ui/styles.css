@@ -175,3 +175,14 @@ input[type="checkbox"], input[type="range"] { accent-color: var(--green); }
 }
 @media (max-width: 400px) { .sidebar { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
+
+.build-links { display: flex; align-items: center; gap: 10px; }
+#switch-branch { text-decoration: none; }
+#series-average { color: var(--green-dark); font-size: 13px; font-weight: 700; }
+@media (max-width: 520px) {
+  .topbar { padding: 0 10px; }
+  .identity { gap: 6px; }
+  .brand { display: none; }
+  .build-links { gap: 4px; flex-direction: column; }
+  #switch-branch { padding: 2px 8px; }
+}

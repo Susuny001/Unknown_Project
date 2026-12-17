@@ -2,6 +2,13 @@
 
 (() => {
   const pending = new Map();
+  const branch = new URLSearchParams(location.search).get("branch") === "W" ? "W" : "main";
+  const repo = "Susuny001/Unknown_Project";
+  const sha = /^[0-9a-f]{40}$/;
+  let pinned;
+  let loading;
+  document.getElementById("switch-branch").hidden = false;
+  document.title = `${branch} · 烧饼搜寻回放`;
   let worker;
   let workerCommit;
   let nextRequest = 0;
@@ -9,7 +16,7 @@
 
   function openHistory() {
     database ??= new Promise((resolve, reject) => {
-      const open = indexedDB.open("flatbread-replay", 1);
+      const open = indexedDB.open(branch === "main" ? "flatbread-replay" : "flatbread-replay-W", 1);
       open.onupgradeneeded = () => open.result.createObjectStore("games", { keyPath: "id" });
       open.onsuccess = () => resolve(open.result);
       open.onerror = () => reject(open.error);
@@ -56,26 +63,65 @@
     return active;
   }
 
-  async function loadRelease() {
+  // Pages publishes the main simulator. Only the search policy changes.
+  // Pin all requests for one evaluation to the same immutable Git object.
+  async function remotePolicy() {
+    if (pinned && Date.now() < pinned.expires) return pinned;
+    const response = await fetch(`https://api.github.com/repos/${repo}/git/ref/heads/${branch}`, {
+      cache: "no-cache", signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) throw new Error(`无法查询 ${branch} 分支（HTTP ${response.status}），请稍后重试。`);
+    const ref = await response.json();
+    const commit = ref.object?.sha;
+    if (!sha.test(commit) || ref.ref !== `refs/heads/${branch}`) throw new Error("分支版本信息无效。");
+    if (pinned?.commit === commit) {
+      pinned.expires = Date.now() + 60000;
+      return pinned;
+    }
+    for (const prefix of [`https://raw.githubusercontent.com/${repo}/${commit}`,
+                          `https://cdn.jsdelivr.net/gh/${repo}@${commit}`]) {
+      try {
+        const source = await fetch(`${prefix}/solution/flatbread_search.py`, { signal: AbortSignal.timeout(12000) });
+        if (!source.ok) continue;
+        const policy = await source.text();
+        if (!policy.includes("def solve(")) continue;
+        pinned = { commit, policy, expires: Date.now() + 60000 };
+        return pinned;
+      } catch { /* Try the other host with the same commit. */ }
+    }
+    throw new Error(`无法加载 ${branch} 算法，请重试。`);
+  }
+
+  async function resolveRelease() {
     const response = await fetch("./release.json", { cache: "no-cache" });
     if (!response.ok) throw new Error("无法加载当前算法版本。");
     const release = await response.json();
-    if (!/^[0-9a-f]{40}$/.test(release.commit || "") || !release.modules) {
-      throw new Error("算法版本信息无效。");
+    if (!sha.test(release.commit) || !release.modules) throw new Error("算法版本信息无效。");
+    release.simulator = release.commit;
+    if ((release.branch || "main") !== branch) {
+      const { commit, policy } = await remotePolicy();
+      release.modules["flatbread_search.py"] = policy;
+      release.commit = commit;
     }
     const version = document.getElementById("build-version");
-    version.textContent = `算法 ${release.commit.slice(0, 8)}`;
-    version.href = `https://github.com/Susuny001/Unknown_Project/commit/${release.commit}`;
+    version.textContent = `${branch} · ${release.commit.slice(0, 8)}`;
+    version.href = `https://github.com/${repo}/commit/${release.commit}`;
     version.hidden = false;
     return release;
   }
 
+  function loadRelease() {
+    loading ??= resolveRelease().finally(() => { loading = null; });
+    return loading;
+  }
+
   async function createGame(question, seed, release, custom) {
     let modules;
-    if (!worker || workerCommit !== release.commit) {
+    const bundle = release.simulator + release.commit;
+    if (!worker || workerCommit !== bundle) {
       if (worker) worker.terminate();
       worker = startWorker();
-      workerCommit = release.commit;
+      workerCommit = bundle;
       modules = release.modules;
     }
     const game = await new Promise((resolve, reject) => {
@@ -86,6 +132,8 @@
         : { id, question, seed, modules });
     });
     game.algorithm_commit = release.commit;
+    game.algorithm_branch = branch;
+    game.simulator_commit = release.simulator;
     await historyOperation("readwrite", (store) => store.put(game));
     return game;
   }

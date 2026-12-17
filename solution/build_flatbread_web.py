@@ -14,7 +14,12 @@ MODULES = (
 )
 
 
-def build(output: Path) -> None:
+def build(output: Path, branch: str | None = None) -> None:
+    if branch is None:
+        current = subprocess.check_output(
+            ["git", "branch", "--show-current"], cwd=ROOT, text=True
+        ).strip()
+        branch = "W" if current == "W" else "main"
     commit = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()
@@ -31,10 +36,12 @@ def build(output: Path) -> None:
         f'  <script src="app.js?v={commit}" defer></script>',
         1,
     )
-    (output / "index.html").write_text(html, encoding="utf-8")
+    shutil.copyfile(ROOT / "replay_web" / "branches.html", output / "index.html")
+    (output / "play.html").write_text(html, encoding="utf-8")
     (output / ".nojekyll").touch()
     release = {
         "commit": commit,
+        "branch": branch,
         "modules": {name: (ROOT / name).read_text(encoding="utf-8") for name in MODULES},
     }
     (output / "release.json").write_text(json.dumps(release) + "\n", encoding="utf-8")
@@ -43,8 +50,9 @@ def build(output: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--branch", choices=("main", "W"), help="Branch packaged locally")
     args = parser.parse_args()
-    build(args.output)
+    build(args.output, args.branch)
 
 
 if __name__ == "__main__":

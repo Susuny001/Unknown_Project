@@ -808,6 +808,11 @@ function loadSeries(games) {
   verdict.textContent = passes === 10 ? "十局达标" : "未达十连";
   verdict.classList.toggle("pass", passes === 10);
   $("series-summary").textContent = `${passes}/10 局达标 · 最长 ${longest} 连 · ${10 - misses}/10 局全吃完`;
+  const counted = games.filter(({ result }) => result.total !== MAX_BREADS);
+  const mean = counted.reduce((sum, { result }) => sum + meanAtStop(result), 0) / counted.length;
+  $("series-average").textContent = misses ? "有漏吃，本组无效" : counted.length
+    ? `非 16 枚 · ${counted.length} 局退出均值 ${mean.toFixed(2)} 秒/枚`
+    : "均为 16 枚，无计分局";
   const rows = $("series-games");
   rows.replaceChildren();
   for (const game of games) {
@@ -952,7 +957,7 @@ $("quit").addEventListener("click", async () => {
 if (online) {
   $("quit").hidden = true;
   $("new-series").hidden = false;
-  online.loadRelease().catch(() => {});
+  online.loadRelease().catch((error) => tell(error.message));
 }
 new ResizeObserver(render).observe(map);
 render();
