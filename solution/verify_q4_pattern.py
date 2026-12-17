@@ -1,7 +1,7 @@
 """Offline Q4 fixed-pattern lower bounds, not a playable strategy.
 
 Run from solution/: python verify_q4_pattern.py [workers]
-NumPy is required here only. Distances are in km. See optimization.md §9
+NumPy is required here only. Distances are in km. See optimization.md §§9–10
 for the policy class, independence model and derivation of the bounds.
 """
 from __future__ import annotations
@@ -18,22 +18,26 @@ from flatbread_search import pattern
 FIRST_SEED = 317603110828116438897163350505181529811
 MOVE_SEED = 223496323308715033481602253013544414271
 FIRST_COUNT = 8_000_000
+FREE_SEED = 151227793426390364325281393607047186853
+FREE_COUNT = 12_000_000
 LAYOUTS_PER_COUNT = 512
 ROTATIONS = 112
 STEPS = 50
-DELTA = 5e-10  # for each of the two one-sided errors
+DELTA = 5e-10  # two one-sided errors per claim; three across both claims
 FLOOR = 17.3415
 CAP = 25.
 STATIONS = np.array([0j] + pattern(4)) * .001
 
 
-def first_hit():
+def first_hit(any_start=False):
     """Minimize the sum of surviving probabilities, not the empty route."""
-    rng = np.random.default_rng(FIRST_SEED)
-    bits = 1 << np.arange(len(STATIONS) - 1, dtype=np.int64)
+    rng = np.random.default_rng(FREE_SEED if any_start else FIRST_SEED)
+    size = FREE_COUNT if any_start else FIRST_COUNT
+    stations = STATIONS if any_start else STATIONS[1:]
+    bits = 1 << np.arange(len(stations), dtype=np.int64)
     count = np.zeros(1 << len(bits), dtype=np.int64)
-    for start in range(0, FIRST_COUNT, 20_000):
-        x = rng.random((min(FIRST_COUNT - start, 20_000), 5))
+    for start in range(0, size, 20_000):
+        x = rng.random((min(size - start, 20_000), 5))
         target = 1.8 * np.sqrt(x[:, 0]) * np.exp(1j * tau * x[:, 1])
         radius = 1 + .5 * x[:, 2]
         directional = x[:, 3] < .5
@@ -41,11 +45,16 @@ def first_hit():
 
         def heard(station):
             d = station - target
+            if any_start:
+                # Relax both range and the emitting half-plane to include
+                # any displacement of a station by at most 1 cm.
+                return ((abs(d) <= radius + 1.0001e-5)
+                        & (~directional | ((d * axis_conj).real >= -1.0001e-5)))
             return ((abs(d) <= radius)
                     & (~directional | ((d * axis_conj).real >= -1e-12 * abs(d))))
 
-        silent = ~heard(0j)
-        signal = sum(heard(z) * bit for z, bit in zip(STATIONS[1:], bits))
+        silent = np.ones_like(directional, dtype=bool) if any_start else ~heard(0j)
+        signal = sum(heard(z) * bit for z, bit in zip(stations, bits))
         assert np.all(signal[silent])
         count += np.bincount(signal[silent], minlength=len(count))
 
@@ -57,18 +66,21 @@ def first_hit():
         population[bit:2 * bit] = population[:bit] + 1
 
     # Complement the mask to require silence at every selected station.
-    prob = count[::-1].astype(float) / FIRST_COUNT
+    prob = count[::-1].astype(float) / size
     loss = prob.copy()
     assert loss[-1] == 0.
-    for size in reversed(range(len(bits))):
-        masks = np.where(population == size)[0]
+    for length in reversed(range(len(bits))):
+        masks = np.where(population == length)[0]
         best = np.full(len(masks), np.inf)
         for bit in bits:
             best = np.minimum(best, np.where(masks & bit, np.inf, loss[masks | bit]))
         loss[masks] += best
+    error = len(bits) * sqrt(log(len(prob) / DELTA) / (2 * size))
+    if any_start:
+        print("Any start first index, margin:", loss[0], error, flush=True)
+        return loss[0] - error
     first = 1 + loss[0]
     six = 1 + sum(prob[(1 << i) - 1] for i in range(6)) + loss[(1 << 6) - 1]
-    error = len(bits) * sqrt(log(len(prob) / DELTA) / (2 * FIRST_COUNT))
     print("First index, fixed first six, margin:", first, six, error, flush=True)
     return first - error, six - error
 
@@ -192,14 +204,39 @@ def movement(workers):
     return gains.mean() - error
 
 
+def staggered(first, movement_gain):
+    eps, sep = 1.e-5, .648
+    assert min(abs(z - w) for z in STATIONS for w in STATIONS if z != w) > sep + 2*eps
+    fraction = sum(1 if abs(z) <= 1.8 + eps else asin(1.8 / (abs(z) - eps)) / pi
+                   for z in STATIONS)
+    assert 5 - (7 * .08 * .750001 * fraction + 5 * len(STATIONS) * .005**2) / 1.8**2 > 3.249
+    # Sections 5 and 6, respectively, with 5 seconds per marked or
+    # unmarked read, and with 6 seconds per read before first detection.
+    exceptional = 8 * (7 * .08 * .750001 + 5 * .005**2) / 1.8**2
+    assert 46 - 5*5.445 - 46*16/8100 - exceptional > 17.6467
+    assert 53 - 6*5.445 - 53*18/8100 - exceptional > 19.1748
+    assert 3 * 6 / 14 > 131 / 8100 and 5 * 6 / 14 > 1
+    base = (200 - 1/sep) * (FLOOR - 42*eps)
+    calc = []
+    for n in range(10, 16):
+        price = 16.6467 if n == 10 else min(6 * first + 3.249, 18.1748 + 5*(21 - n)/(n - 1))
+        calc.append((base + 126 * (20-n) - 1) / n + 5 + price)
+    lower = sum(calc) / 6 + (1 - 1/(200*sep)) * movement_gain
+    print("Unrestricted timing, independent patterns, 1 cm slack:", lower)
+    assert lower > 400.24
+    return lower
+
+
 def main(workers):
     assert len(STATIONS) == 21
     first, six = first_hit()
+    any_start = first_hit(any_start=True)
     movement_gain = movement(workers)
     fixed = sum((200 * FLOOR + 126 * (20 - n) - 21) / n + 5
                 for n in range(10, 16)) / 6
     base = fixed + movement_gain + after_hit()
     print("Lower bounds: free order, fixed first six:", base + 6 * first, base + 6 * six)
+    staggered(any_start, movement_gain)
 
 
 if __name__ == "__main__":
