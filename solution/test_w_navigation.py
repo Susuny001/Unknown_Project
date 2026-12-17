@@ -3,7 +3,7 @@ import unittest
 from cmath import rect
 
 from flatbread_game import play_game
-from flatbread_search import Contact, Pilot, dot
+from flatbread_search import Contact, Pilot, dot, plan_strip, row_covered, strip_centers
 from flatbread_simulator import Flatbread, Scenario, Simulator
 
 
@@ -63,3 +63,46 @@ class MixedViewTests(unittest.TestCase):
         tries = [a for a in result["actions"] if a["action"] == "identify" and a["channel"] == 18]
         self.assertLessEqual(len(tries), 5)
         self.assertLess(result["time_until_strategy_stops_s"], 5400)
+
+
+class StationAndStripTests(unittest.TestCase):
+    def test_defer_strong_known_signal_until_every_unknown_is_checked(self):
+        # The dog learned channel 2 at a previous station, then came close
+        # enough during a scan to hear a strong signal on that same channel.
+        known = Contact(2, 0j, 1+0j, [], 3)
+        x = known.aim.real
+        foods = (Flatbread(2, (x, 0.), 1100.),
+                 Flatbread(6, (x + 2, 1.), 1000.))
+        sim = Simulator(Scenario(3, 1, foods), log=True)
+        pilot = Pilot(sim.robot, 3)
+        pilot.contacts[2] = known
+        pilot.unknown.remove(2)
+        at = (x, 3.)
+        pilot.move(complex(*at))
+        sim.robot.listen(2)
+        pilot.station()
+        result = sim.result()
+        self.assertTrue(result["complete"])
+        reads = [a for a in result["actions"] if a["action"] == "listen"]
+        self.assertEqual(reads[1]["channel"], 2)
+        self.assertEqual(len(reads), 21)
+        self.assertEqual(set(a["channel"] for a in reads[1:]), set(range(1, 21)))
+        self.assertTrue(all(a["position_m"] == at for a in reads))
+        self.assertEqual(pilot.scans, [complex(*at)])
+
+    def test_shifted_first_disk_leaves_no_hole_in_row(self):
+        for height in (2, 7, 15):
+            poly = [0j, 30 - height * 1j, 92 + 0j, 70 + 1j * height]
+            centers = strip_centers(poly, 9)
+            for at in (-150-300j, -200+100j):
+                path = plan_strip(poly, centers, at, 92.)
+                self.assertTrue(row_covered(poly, path))
+                for a, b in zip(poly, poly[1:] + poly[:1]):
+                    for k in range(101):
+                        target = a + (b - a) * k / 100
+                        self.assertLess(min(abs(p-target) for p in path), 20.)
+
+    def test_row_covered_rejects_an_interior_gap(self):
+        shape = [-20-20j, 20-20j, 20+20j, -20+20j]
+        self.assertFalse(row_covered(shape, shape))
+        self.assertTrue(row_covered(shape, [z/2 for z in shape]))
