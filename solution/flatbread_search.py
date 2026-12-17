@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from cmath import phase, rect
 from functools import lru_cache
-from math import acos, asinh, ceil, comb, cos, pi, radians, sin, sqrt, tan, tau
+from math import acos, asinh, ceil, comb, cos, exp, pi, radians, sin, sqrt, tan, tau
 
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
@@ -1112,7 +1112,26 @@ class Pilot:
         leg = abs(z - self.at)
         along = min(350, 0.32 * leg) if self.q == 3 else min(330, 0.28 * leg)
         step = self.at + direction * along
-        if aligned:
+        if aligned and self.q == 4:
+            # Value only side views we can actually schedule on this leg.
+            # A shorter offset is enough if it already opens the same views.
+            def cost(p):
+                credit = 0.
+                for c in fresh:
+                    view = (p - c.origin) / c.axis
+                    d = abs(c.aim - p)
+                    if d < 1 or abs(view.imag) < min(60, d * 0.19):
+                        continue
+                    if d > 1110 and abs(view) > 370:
+                        continue
+                    visible = c.visibility(p)
+                    if visible >= 0.38:
+                        credit += 70 * visible
+                return abs(p - self.at) - credit + abs(p - z)
+
+            step = min((self.at + direction * complex(along, lateral)
+                        for lateral in (0, 40, -40, 80, -80)), key=cost)
+        elif aligned:
             def parallax(p):
                 return sum(min(70, abs(((p - c.origin) / c.axis).imag)) for c in fresh)
 
@@ -1233,6 +1252,51 @@ class Pilot:
             last = depth
         return False  # fall back to equal-depth bracketing
 
+    def omni_depth(self, c, here, step, offset, far):
+        """Price Q3 second views on the remaining wedge, never cut it.
+
+        Nine radial samples are enough to compare short detours. The radial
+        density includes both the polar area factor and the reception-radius
+        mass consistent with earlier silences. A narrow transverse baseline
+        can save movement but leave enough depth uncertainty to need a third
+        measurement. Keep the original bracketing site as a candidate.
+        """
+        near = max(0., min(dot(x - c.origin, c.axis) for x in c.poly))
+        if far - near < 42:
+            return step, offset
+        samples = []
+        for i in range(9):
+            depth = near + (far - near) * (i + 0.5) / 9
+            weight = depth * c.location_mass(c.origin + c.axis * depth)
+            if weight > 0:
+                samples.append((depth, weight))
+        if not samples:
+            return step, offset
+        total = sum(weight for _, weight in samples)
+        mean = sum(weight * depth for depth, weight in samples) / total
+        original = complex(step, offset)
+
+        def price(p):
+            tail = 0.
+            for depth, weight in samples:
+                reach = abs(depth - p)
+                longitudinal = abs(depth - p.real)
+                spread = (0.25 * ANGLE * (reach*reach + depth*longitudinal)
+                          / max(1., abs(p.imag)))
+                extra = 55 * (1. - exp(-max(0., spread - 15.) / 90.))
+                tail += weight * (reach + extra)
+            return abs(p - here) + tail / total + 0.025 * abs(p - original)
+
+        choices = [original]
+        sign = -1 if offset < 0 else 1
+        for fraction in (0.25, 0.45, 0.65, 0.8):
+            x = max(15., min(975., 0.9*far, near + (mean-near)*fraction))
+            for lateral in (18., 34., 60., 90.):
+                y = sign * min(0.30*x, max(0.026*x, lateral))
+                choices.append(complex(x, y))
+        best = min(choices, key=price)
+        return best.real, best.imag
+
     def paired_view(self, c, after=None):
         """Get a second sightline or reduce the depth bound geometrically.
 
@@ -1274,6 +1338,8 @@ class Pilot:
                 offset = -offset
             if self.q == 4:
                 offset = self.choose_offset(c, step, offset)
+            elif not retry:
+                step, offset = self.omni_depth(c, z, step, offset, far)
             for side in (offset, -offset):
                 if step > max(dot(z - c.origin, axis) for z in c.poly):
                     break  # the first miss plus earlier data already suffices

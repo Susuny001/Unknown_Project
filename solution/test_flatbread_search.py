@@ -452,6 +452,36 @@ class FlatbreadSearchTests(unittest.TestCase):
         pilot.collect(c)
         self.assertTrue(sim.result()["complete"])
 
+    def test_shallow_crossing_needs_only_the_short_side_step(self):
+        aim = rect(800., math.radians(8))
+        case = Scenario(4, 0, (Flatbread(1, (aim.real, aim.imag), 1000., 180.),))
+        sim = Simulator(case)
+        p = Pilot(sim.robot, 4)
+        p.scans.append(0j)
+        c = p.contacts[1] = Contact(1, 0j, aim / abs(aim), [], 4)
+        self.assertTrue(p.leave(950 + 0j))
+        self.assertAlmostEqual(p.at.imag, -40.)
+        self.assertGreater(c.measurements, 1)
+        p.collect(c)
+        self.assertTrue(sim.result()["complete"])
+
+    def test_omni_second_view_preserves_wedge_and_bracket(self):
+        p = Pilot(Simulator(Scenario(3, 0, (Flatbread(1, (1300., 0.), 1400.),))).robot, 3)
+        c = Contact(1, 600+0j, 1+0j, [0j], 3)
+        before = (c.poly[:], c.aim, c.seen.copy(), c.absent[:], c.positive[:])
+        far = max((z-c.origin).real for z in c.poly)
+        for sign in (-1, 1):
+            step, offset = p.omni_depth(c, 0j, 550., sign * 33., far)
+            self.assertTrue(0 < step <= min(far, 975))
+            self.assertTrue(.025 * step <= sign * offset <= .30 * step)
+            for angle in (-1., 1.):
+                for radius in (6., 1000., 1200., 1500.):
+                    goal = rect(radius, math.radians(angle))
+                    self.assertLessEqual(abs(goal-complex(step, offset)), max(1000., radius))
+        self.assertEqual((c.poly, c.aim, c.seen, c.absent, c.positive), before)
+        with patch.object(c, "location_mass", return_value=0.):
+            self.assertEqual(p.omni_depth(c, 0j, 550., 33., far), (550., 33.))
+
     def test_clear_crossing_view_stays_on_the_planned_leg(self):
         for question, heading in ((3, None), (4, 270.)):
             case = Scenario(question, 7, (Flatbread(1, (0., 800.), 1000., heading),))
