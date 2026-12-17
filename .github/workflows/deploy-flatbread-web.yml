@@ -2,7 +2,7 @@ name: Publish public flatbread replay
 
 on:
   push:
-    branches: [codex/bearing-geometry]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'push' && github.sha || 'codex/bearing-geometry' }}
+          ref: ${{ github.ref == 'refs/heads/main' && github.sha || 'main' }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
