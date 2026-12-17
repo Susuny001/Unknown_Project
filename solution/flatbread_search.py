@@ -877,18 +877,67 @@ class Pilot:
                 if c.error > 83 and abs(across.imag) > d * 0.48 and d <= 900:
                     self.probe(c)
                 continue
-            if abs(across.imag) < min(60, abs(c.aim - self.at) * 0.19):
+            if abs(across.imag) < min(40 if self.q == 4 else 60, abs(c.aim - self.at) * 0.19):
                 continue
             if abs(self.at - c.aim) > 1110 and abs(across) > 370:
                 continue
             self.probe(c)
 
-    def leave(self, z):
-        if self.departed == len(self.scans) or abs(z - self.at) <= 380:
+    def beam_step(self, goal, fresh):
+        """Pick a short departure leg with useful parallax for several channels.
+
+        Compare the straight leg against two small offsets on each side.
+        Give priority to contacts we could pass before reaching the next
+        waypoint. Only use the visibility estimate for ranking.
+        """
+        leg = goal - self.at
+        length = abs(leg)
+        if length < 300 or not fresh or (len(fresh) == 1 and abs(goal - fresh[0].aim) < 1):
             return False
-        direction = (z - self.at) / abs(z - self.at)
+        direction = leg / length
+        priorities = []
+        for c in fresh:
+            distance = abs(c.aim - self.at)
+            ahead = dot(direction, c.axis) > .65 and distance < length + 280
+            priority = 3 if ahead and abs(c.aim - goal) >= 1 else 1
+            priorities.append((c, distance, priority))
+
+        best = -1e-4
+        step = None
+        for scale in (.55, 1., 1.42):
+            along = min(150 * scale, .29 * length * scale)
+            width = min(71, along * .42)
+            for offset in (0, width, -width, width * .6, -width * .6):
+                site = self.at + direction * complex(along, offset)
+                cost = abs(site - self.at) + abs(goal - site) - length
+                for c, distance, priority in priorities:
+                    lateral = abs(((site - c.origin) / c.axis).imag)
+                    remaining = abs(c.aim - site)
+                    if lateral < min(60, remaining * .19):
+                        continue
+                    parallax = min(1., lateral / (.29 * max(120., remaining)))
+                    delay = max(0., along - 120) / (distance + 100)
+                    reception = max(0., min(1., (1400 - remaining) / 310))
+                    cost -= 50 * priority * reception * (.92 + .08 * parallax - .68 * delay)
+                if cost < best:
+                    best, step = cost, site
+        if step is None:
+            return False
+        self.departed = len(self.scans)
+        self.move(step)
+        self.opportunistic()
+        return True
+
+    def leave(self, z):
+        if self.departed == len(self.scans):
+            return False
         fresh = [c for c in self.contacts.values()
                  if c.measurements == 1 and abs(c.origin - self.at) < 150]
+        if self.q == 4:
+            return self.beam_step(z, fresh)
+        if abs(z - self.at) <= 380:
+            return False
+        direction = (z - self.at) / abs(z - self.at)
         # A straight leg aimed along an unresolved bearing gives almost no
         # parallax. If it could take us past the target, compare two small
         # side steps as well. Direct pursuit already has its own paired view.
@@ -897,11 +946,7 @@ class Pilot:
         if not aligned and not any(abs((direction / c.axis).imag) > 0.45 for c in fresh):
             return False
         self.departed = len(self.scans)
-        # A directional beacon can fall silent as the approach crosses its
-        # emitting half-plane. Seek its side view slightly earlier. The side
-        # score below saturates at 70 m: a larger detour often buys no gain.
-        leg = abs(z - self.at)
-        along = min(350, 0.32 * leg) if self.q == 3 else min(330, 0.28 * leg)
+        along = min(350, .32 * abs(z - self.at))
         step = self.at + direction * along
         if aligned:
             def parallax(p):
@@ -1213,6 +1258,96 @@ class Pilot:
                         choices.append(q)
         return min(choices, key=cost)
 
+    def mixed_view(self, c, default):
+        """Recompute the long axis after triangulation, including in Q4.
+
+        Price six possible depths and the chance that each side is behind
+        the emitter. A recent silence also makes nearby repeat probes costly.
+        The existing correction remains a candidate in the new frame.
+        """
+        a, b = max(((x, y) for x in c.poly for y in c.poly), key=lambda t: abs(t[0] - t[1]))
+        if abs(a - b) < 5:
+            return default
+        u = (b - a) / abs(b - a)
+        if dot(u, c.axis) < 0:
+            u = -u
+        center = c.aim
+        here = (self.at - center) / u
+        distance = abs(here)
+        if distance < 1:
+            return default
+        corners = [(p - center) / u for p in c.poly]
+        half = (max(z.imag for z in corners) - min(z.imag for z in corners)) / 2
+        lo = min(z.real for z in corners)
+        hi = max(z.real for z in corners)
+        samples = []
+        for end in (lo, hi):
+            for fraction, weight in ((.82, .055), (.46, .25), (.15, .195)):
+                t = end * fraction
+                x = center + t * u
+                samples.append((t, x, weight, c.heading_window(x)))
+        misses = [(p - center) / u for p in c.absent]
+
+        def cost(y):
+            offset = abs(y.imag)
+            travel = abs(y - here)
+            site = center + y * u
+            for t, x, weight, window in samples:
+                d = abs(y - t)
+                visible = c.overlap(x, site, window)
+                spread = (.8 * ANGLE * d * d + .55 * half * abs(y.real - t)) / (offset + 1.)
+                extra = min(48., max(0., spread - 18) * .75)
+                travel += weight * (d + visible * extra + (1 - visible) * (115 + offset))
+            return travel + sum(max(0., 50 - abs(p - y)) for p in misses)
+
+        ray = here / distance
+        reach = abs(hi if here.real > 0 else lo)
+        side = -1 if here.imag < 0 else 1
+        choices = [(default - center) / u]
+        for factor in (.35, .6, .85, 1.15, 1.5):
+            q = ray * min(reach * factor, distance * .98)
+            choices.append(q)
+            for off in (16., 31., 55.):
+                choices.extend((complex(q.real, side * off), complex(q.real, -side * off)))
+        choices.extend(complex(x, off) for x in (lo * .3, lo * .75, 0.)
+                       for off in (21, 35, -21, -35))
+        best = min((y for y in choices if center + y * u not in c.seen), key=cost, default=None)
+        return default if best is None else center + best * u
+
+    def reverse_view(self, c, missed):
+        """Bracket an unresolved contact from the other side of the first ray."""
+        u = c.axis
+        p = c.origin
+        h = (missed - p) / u
+        if h.real < 15 or abs(h.imag) <= ANGLE * h.real + 1e-5:
+            return None
+        near = min(dot(z - p, u) for z in c.poly)
+        mean = dot(c.aim - p, u)
+        depth = min(h.real * 0.94, near + 0.89 * (mean - near))
+        if depth < 5:
+            return None
+        off = min(.25 * depth, max(.021 * depth, 20))
+        v = complex(depth, -off if h.imag > 0 else off)
+        site = p + u * v
+        if site in c.seen:
+            return None
+        # The segment crosses each ray y = a*x at depth
+        # det(h,v) / (v.y - h.y - a*(v.x - h.x)). The denominator
+        # cannot change sign in the wedge, so an extreme ray maximizes it.
+        area = h.real * v.imag - h.imag * v.real
+        cap = max(area / (v.imag - h.imag - a * (v.real - h.real))
+                  for a in (-ANGLE, ANGLE)) + 1e-5
+        part = clip(c.poly, p, -u, -cap)
+        if not part:
+            return None
+        for station in (missed, site):
+            # Use ONE certificate over the entire slice for each station.
+            # A disk is convex, and a squared-distance difference is affine.
+            if not (all(abs(z - station) < MIN_RECEPTION - 1e-5 for z in part)
+                    or all(abs(z - station) < abs(z - p) - 1e-5 for z in part)):
+                return None
+        return site, cap
+
     def collect(self, c, after=None, replan=False):
         """A new bearing may move the provisional goal to another leg.
 
@@ -1275,8 +1410,23 @@ class Pilot:
                 target = c.aim + axis * complex(-retreat, -side * offset)
             if target in c.seen:
                 break
+            if self.q == 4:
+                target = self.mixed_view(c, target)
+            bracket = None
+            if self.q == 4 and self.at in c.absent and abs(target - self.at) < 40:
+                bracket = self.reverse_view(c, self.at)
+                if bracket:
+                    target, cap = bracket
             self.move(target)
             hit = self.probe(c)
+            if bracket and not hit:
+                kept = clip(c.poly, c.origin, c.axis, cap)
+                # Both endpoints are in range. If the source were beyond
+                # the cap, the segment would cross the visible ray from
+                # the original station to the source, contradicting silence.
+                if kept:
+                    c.poly = kept
+                    c.center()
             self.opportunistic()
             if replan and hit:
                 return
