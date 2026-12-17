@@ -35,3 +35,77 @@ for q in (3, 4):
 - 上次试验记录：第三问 7 站候选每个移动省约 3.6 秒，但扫描多花约 4.5 秒；第四问 20 站候选未通过连续覆盖检查，不能用随机测试全清替代几何证明。尚待试验的是动态起点、末段重排及与取饼路线联合设计的新覆盖形状。
 - 本轮独立复核第四问当前 21 站的路径下界。固定原点与 `pattern(4)` 的 20 个非零坐标，即使任意重排，最短开路径仍为 17,341.510964 米。复现：对非零站集合做位掩码动态规划，设 `D[{j},j] = abs(z[j])`，递推 `D[S,j] = min(D[S-{j},k] + abs(z[k]-z[j]))`（k 遍历 S 中除 j 之外的站），对全集的 j 取最小值，不需回原点。原列表顺序达到该最小值。
 - 假设每站同现在一样，一次扫完所有尚未发现的频道。非 16 饼局有 n 个饼，原点先扫 20 频，后续每站至少扫 20−n 个空频，合计至少 `M = 20 + 20*(20-n)` 次收听。每站至多首个频道不用切台，故至少切台 M−21 次。即使忽略所有取饼绕路、定位复测和失败识别，仍需 `(17341.510964/5 + 5*M + (M-21) + 5*n)/n` 秒/个。10、11、12、13、14、15 饼分别至少约 481.73、427.48、382.28、344.02、311.24、282.82；等权平均 371.59 秒/个。此结论**仅适用于指定站集及扫描方式**，不是实测成绩，也不是任意算法的下界。
+
+## 与站点形状无关：第四问每个空频道的最低排除代价
+
+**结论。** 对只用公开操作、对任意合法手摆地图也保证全清的策略，在 10–15 饼局，每个实际为空的频道，收听与识别合计至少 95 秒（不含切台、移动）。如果不用识别来排除空频道，则该频道至少要收听 19 次。这里没有假设站点相同、顺序固定或机器人只在场地内移动。这个结论**不能单独否定** 300 秒/个的目标；在 10–15 饼等权时，它只给出了约 59.93 秒/个的空频成本。
+
+**反证。** 固定一条有空频道的执行轨迹。在该频道额外放一枚最小半径、任意朝向的定向饼，其他饼与读数不变。如果其所在位置和朝向既避开全部收听，又避开全部 20 米识别圈，策略就会在相同观察下退出并漏吃。因此每个空频道本身都必须覆盖全部这些可能性。这里用到非 16 饼时还可以额外放一枚，不利用任何随机种子规律。
+
+在半径 250 米的内圆和 1799.999 米的外圆上分别按圆周比例计数。未被识别圈覆盖的一个位置，需要在 1000 米内有至少三个收听位置（只有两个时，除两点与目标共线且分居两侧外，总有一个朝向同时听不到）。此外，内圆上必须有一个收听位置落在朝内半圆，外圆上必须有一个落在朝外半圆。这四个必要条件的权重分别取：内圆三重覆盖 5.4、外圆三重覆盖 79、内圆朝内 3.1、外圆朝外 3.8，合计 91.3。
+
+- 若某次收听能覆盖两圆的比例为 h、k，其中满足内圆朝内、外圆朝外的比例为 d、u，则它至多贡献 1.8h + (79/3)k + 3.1d + 3.8u。三重覆盖按每次 1/3 计。识别圈直接解决圈内所有朝向，贡献至多为 8.5h + 82.8k（此时 h、k 按 20 米计）。
+- 下面把站点到原点的距离按每 5 米一个区间处理。余弦定理给出的角宽在每个区间取**解析最大值**，径向半平面单调取端点，因此检验的是完整区间而非只测网格点。每次收听贡献小于 4.99，每次识别小于 0.30。
+- 若成本至多 94 秒，收听次数 L 至多 18。模拟器允许约 10⁻¹² 的方向余量；此时仅两站就覆盖所有朝向，要求夹角与 π 的差至多约 2×10⁻¹²，因此目标到两站连线的距离小于 10⁻⁶ 米。最多 153 条这样的直线。每条直线的窄带在圆周上所占比例至多为 acos(1−2×10⁻⁶/r)/π（最宽时窄带的一边与圆相切）。两圆各自最多损失 0.007 的比例，目标需至少 91.3×0.993 = 90.6609 分。可是 5L + 3I ≤ 94 时，5L + 0.30I 至多 90.3 分，矛盾。
+
+复算（仅 Python 标准库，不影响运行策略）：
+
+```python
+from math import acos, pi, sqrt
+
+
+def angle(x):
+    return acos(max(-1., min(1., x))) / pi
+
+
+def footprint(r, a, b, reach):
+    """Upper bound for any station radius in [a,b], not just its endpoints."""
+    if r <= reach and a <= reach - r:
+        return 1.
+    # Minimize (r*r + s*s - reach*reach) / (2*r*s) analytically in s.
+    critical = sqrt(max(0., r*r - reach*reach))
+    s = max(a, min(critical, b))
+    if not s:
+        return 0.
+    return angle((r*r + s*s - reach*reach) / (2*r*s))
+
+
+def projection(r, s):
+    return angle(r/s) if s > r else 0.
+
+
+def verify():
+    listening_max = identification_max = 0.
+    # Tolerances greater than the simulator's directional threshold times
+    # 1000 m. Shrink the outer test ring slightly to keep it strictly inside.
+    inner, outer, eps = 250., 1799.999, 1.e-6
+    for a in range(0, 2805, 5):
+        b = a + 5
+        h = footprint(inner, a, b, 1000. + eps)
+        k = footprint(outer, a, b, 1000. + eps)
+        inward = max(0., h - projection(inner + eps, a))
+        outward = min(k, projection(outer - eps, b))
+        value = 1.8*h + (79./3.)*k + 3.1*inward + 3.8*outward
+        listening_max = max(listening_max, value)
+        id_value = (8.5*footprint(inner, a, b, 20.+eps)
+                    + 82.8*footprint(outer, a, b, 20.+eps))
+        identification_max = max(identification_max, id_value)
+    # If L <= 18, all possible pairs together give at most 153 lines.
+    # Even the widest width-2*eps strip removes a negligible arc fraction.
+    exception = 153 * angle(1. - 2.*eps/inner)
+    assert listening_max < 4.99 and identification_max < .30
+    assert exception < .007
+    required = 91.3 * (1. - .007)
+    permitted = max(5*l + .30*((94 - 5*l)//3) for l in range(19))
+    assert required > permitted
+    return listening_max, identification_max, exception, required, permitted
+
+
+if __name__ == "__main__":
+    print(verify())
+```
+
+## 这一轮淘汰或暂缓的候选
+
+- 第三问，种子 4310000–4310359：以连续角区间为状态，整体重分未来各扫描扇区，在已选访问顺序下比较多档径向偏好。360 局均全清，298 局计分。保留原末端预测的候选最多只改善约 0.14 秒/个，低于样本误差；不要将此当作已验证收益。
+- 第四问，种子 4360000–4360699：固定已执行前缀，联合移动后续站点，用连续方向覆盖证书筛选后按当前已知目标择路。700 局全清、607 局计分。原版 449.64，最好候选 449.40 秒/个，配对差约 −0.24 ± 0.32，尚不足以替换。外圈单站挪动的自由度很小，下一步应考虑不同几何拓扑，或改进二次定位的动作选择。
