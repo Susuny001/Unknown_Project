@@ -347,6 +347,57 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertLessEqual(min(z.real for z in c.poly), 190.0001)
         self.assertGreaterEqual(max(z.real for z in c.poly), 189.9999)
 
+    def test_extra_positive_is_only_a_forecast(self):
+        c = Contact(1, 0j, 1+0j, [], 4)
+        before = (list(c.positive), list(c.absent), set(c.seen), list(c.poly), c.aim, c.error)
+        # A source at x=500 with two stations on opposite sides can be
+        # heard by both only in the omnidirectional half of the prior.
+        self.assertAlmostEqual(c.location_mass(500+0j), 750.)
+        self.assertAlmostEqual(c.location_mass(500+0j, 1000+0j), 500.)
+        self.assertAlmostEqual(c.side_probability(0j), 1.)
+        self.assertAlmostEqual(c.side_probability(4000+0j), 0.)
+        self.assertEqual(before, (c.positive, c.absent, c.seen, c.poly, c.aim, c.error))
+        miss = Contact(2, 0j, 1+0j, [1000+300j], 4)
+        self.assertAlmostEqual(miss.side_probability(1000+300j), 0.)
+
+    def test_q3_existing_strip_can_defer_a_low_gain_third_view(self):
+        sim = Simulator(Scenario(3, 0, (Flatbread(1, (900., 0.), 1000.),)), log=True)
+        pilot = Pilot(sim.robot, 3)
+        pilot.scans = [0j]
+        c = pilot.contacts[1] = Contact(1, 0j, 1+0j, [], 3)
+        c.poly = [810-13j, 990-16j, 990+16j, 810+13j]
+        c.positive.append(50+30j)
+        c.seen.add(50+30j)
+        c.measurements = 2
+        c.center()
+        original = (c.poly[:], c.seen.copy(), c.positive[:], c.absent[:])
+        pilot.move(135+455j)
+        self.assertGreater(c.error, 83)
+        self.assertLess(abs(pilot.at - c.aim), 900)
+        self.assertGreater(455, .48 * abs(pilot.at - c.aim))
+        pilot.opportunistic()
+        self.assertEqual(original, (c.poly, c.seen, c.positive, c.absent))
+        pilot.move(900+250j)
+        pilot.opportunistic()
+        self.assertEqual(c.measurements, 3)
+        pilot.collect(c)
+        self.assertTrue(sim.result()["complete"])
+
+    def test_q4_side_reads_leave_broad_contact_tuned(self):
+        breads = (Flatbread(2, (700., 0.), 1000.), Flatbread(3, (850., 0.), 1000.))
+        sim = Simulator(Scenario(4, 0, breads), log=True)
+        pilot = Pilot(sim.robot, 4)
+        pilot.scans = [0j]
+        pilot.contacts[2] = Contact(2, 0j, 1+0j, [], 4)
+        c = pilot.contacts[3] = Contact(3, 0j, 1+0j, [], 4)
+        c.poly = [780-10j, 920-10j, 920+10j, 780+10j]
+        c.center()
+        pilot.move(300j)
+        pilot.opportunistic()
+        reads = [a["channel"] for a in sim.result()["actions"] if a["action"] == "listen"]
+        self.assertEqual(reads, [3, 2])
+        self.assertEqual(sim.robot.channel(), 2)
+
     def test_deferred_view_does_not_cut_the_true_contact_region(self):
         sim = Simulator(Scenario(3, 0, (Flatbread(1, (900., 0.), 1000.),)), log=True)
         pilot = Pilot(sim.robot, 3)

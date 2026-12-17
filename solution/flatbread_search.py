@@ -278,7 +278,7 @@ class Contact:
             self.trim_directional()
             self.center()
 
-    def location_mass(self, x):
+    def location_mass(self, x, extra=None):
         """Relative likelihood at a point in the bearing polygon, for routing only.
 
         Marginalize the unknown radius over [1000, 1500]. For Q4 the two
@@ -287,7 +287,8 @@ class Contact:
         """
         if abs(x) > ARENA_RADIUS:
             return 0.0
-        low = max(MIN_RECEPTION, max(abs(p - x) for p in self.positive))
+        positive = self.positive if extra is None else [*self.positive, extra]
+        low = max(MIN_RECEPTION, max(abs(p - x) for p in positive))
         if low >= MAX_RECEPTION:
             return 0.0
         upper = MAX_RECEPTION
@@ -308,7 +309,7 @@ class Contact:
         if abs(axis) < 1e-8:
             return mass
         left, right = -pi / 2, pi / 2
-        for p in self.positive[1:]:
+        for p in positive[1:]:
             theta = phase((p - x) / axis)
             left = max(left, theta - pi / 2)
             right = min(right, theta + pi / 2)
@@ -326,6 +327,20 @@ class Contact:
             if left >= right:
                 return mass
         return mass + (MAX_RECEPTION - low) * (right - left) / tau
+
+    def side_probability(self, site):
+        """First-bearing forecast only; a low estimate never excludes a site."""
+        depths = [dot(z - self.origin, self.axis) for z in self.poly]
+        lo, hi = min(depths), max(depths)
+        total = hit = 0.
+        for i in range(7):
+            depth = lo + (hi - lo) * (i + .5) / 7
+            if depth <= 0:
+                continue
+            z = self.origin + depth * self.axis
+            total += depth * self.location_mass(z)
+            hit += depth * self.location_mass(z, site)
+        return hit / total if total > 1e-8 else 1.
 
     def center(self):
         """Use triangle quadrature to steer to the likely part of a broad fix.
@@ -1065,7 +1080,10 @@ class Pilot:
     def opportunistic(self, station_queue=None):
         """Use side views along existing legs rather than making a new trip."""
         active = self.bot.channel()
-        for c in sorted(self.contacts.values(), key=lambda x: x.channel != active):
+        # Keep the currently tuned channel first. Of the rest, finish on
+        # a broad Q4 fix: it may be due another reading on the next leg.
+        for c in sorted(self.contacts.values(),
+                        key=lambda x: (x.channel != active, x.error if self.q == 4 else 0.)):
             if len(c.seen) > 3 or self.at in c.seen:
                 continue
             if self.q == 4 and c.visibility(self.at) < 0.38:
@@ -1074,6 +1092,13 @@ class Pilot:
             if c.measurements > 1:
                 d = abs(c.aim - self.at)
                 if c.error > 83 and abs(across.imag) > d * 0.48 and d <= 900:
+                    if self.q == 3 and d > 1.:
+                        # A near-parallel reading may not resolve even the
+                        # existing strip. This hypothetical wedge only
+                        # defers an optional read, never clips c.poly.
+                        trial = rays(c.poly, self.at, (c.aim - self.at) / d)
+                        if trial and max(abs(z - c.aim) for z in trial) > 0.32 * c.error:
+                            continue
                     self.probe(c, station_queue)
                 continue
             if abs(across.imag) < min(60, abs(c.aim - self.at) * 0.19):
@@ -1090,6 +1115,8 @@ class Pilot:
                     trial = rays(c.poly, self.at, direction / abs(direction))
                     if trial and max(abs(z - c.aim) for z in trial) > 0.78 * c.error:
                         continue
+            if self.q == 4 and len(self.scans) > 1 and c.side_probability(self.at) < 0.22:
+                continue
             self.probe(c, station_queue)
 
     def leave(self, z):
