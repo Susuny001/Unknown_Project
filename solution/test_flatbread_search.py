@@ -11,7 +11,7 @@ from flatbread_game import play_scenario
 from flatbread_search import (
     Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
     DIRECTION_STEPS, annulus_samples, forecast_stop, pending_sectors, final_options,
-    inner_vertices,
+    inner_vertices, price_row_order, strip_bands, distance_integral,
     route_choices, shorten_tail, strip_centers, plan_strip, row_covered, branch_strip,
 )
 from flatbread_simulator import (
@@ -995,6 +995,69 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertEqual([p for p in route if isinstance(p, complex)], stations)
         self.assertCountEqual([p for p in route if not isinstance(p, complex)], contacts)
 
+
+    def test_row_order_matches_all_permutations_on_a_small_row(self):
+        poly = [-4j, 72-4j, 72+4j, 4j]
+        row = [13., 38., 62.]
+        at, aim = -60+50j, 36+0j
+        u = (at-aim)/abs(at-aim)
+        extra = [aim+6*u, aim-11+4*u, aim+11+2*u]
+        best = price_row_order(poly, row, at, aim)
+        self.assertTrue(row_covered(poly, best))
+        self.assertTrue(all(best.count(p) == 1 for p in row))
+
+        # Independently integrate the union of previously missed intervals.
+        def fee(order):
+            left = strip_bands(poly, 5)
+            total = distance = 0.
+            prev = at
+            for p in order:
+                distance += abs(p-prev) + 15.
+                prev = p
+                tail = []
+                for lo, hi, y in left:
+                    dy = abs(p.imag-y)
+                    width = math.sqrt(max(0., 20.**2 - dy**2))
+                    a, b = max(lo, p.real-width), min(hi, p.real+width)
+                    if a >= b:
+                        tail.append((lo, hi, y))
+                        continue
+                    total += distance*(b-a)
+                    total += distance_integral(b-p.real, dy) - distance_integral(a-p.real, dy)
+                    if a > lo:
+                        tail.append((lo, a, y))
+                    if b < hi:
+                        tail.append((b, hi, y))
+                left = tail
+            self.assertFalse(left)
+            return total
+
+        self.assertAlmostEqual(fee(best), min(map(fee, permutations(row + extra))), places=6)
+
+    def test_row_order_preserves_degenerate_and_long_rows(self):
+        for n in (1, 2, 4, 6, 9):
+            sites = [12. + 24.*j for j in range(n)]
+            self.assertEqual(price_row_order([0j, 24*n+0j], sites, -40j, 12.), sites)
+
+    def test_omni_row_extra_view_is_only_a_price(self):
+        sim = Simulator(Scenario(3, 1, (Flatbread(1, (890., 0.), 1300.),)))
+        pilot = Pilot(sim.robot, 3)
+        c = pilot.contacts[1] = Contact(1, 0j, 1+0j, [], 3)
+        c.measurements = 2
+        c.positive.append(100+12j)
+        c.seen.add(100+12j)
+        c.poly = [800-5j, 980-5j, 980+5j, 800+5j]
+        c.center()
+        local = [z-800 for z in c.poly]
+        sites = strip_centers(local, 6)
+        original = c.poly[:], c.seen.copy(), c.positive[:], c.absent[:]
+        for at, take in ((200+125j, False), (240+390j, True)):
+            pilot.move(at)
+            when = sim.robot.elapsed_seconds()
+            view = pilot.row_or_view(c, sites, local, 800+0j, 1+0j, 180.)
+            self.assertEqual(view is not None, take)
+            self.assertEqual(original, (c.poly, c.seen, c.positive, c.absent))
+            self.assertEqual(when, sim.robot.elapsed_seconds())
 
     def test_branch_strip_preserves_full_fallback_after_interior_start(self):
         poly = [-3j, 79-3j, 79+3j, 3j]

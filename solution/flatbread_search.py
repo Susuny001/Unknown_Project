@@ -556,6 +556,94 @@ def advance_identification(at, aim, stop, poly, question):
     return target
 
 
+def price_row_order(poly, sites, at, aim):
+    """Plan early identifications without losing the original cover.
+
+    Every possible success stops the search for this contact. A sequence
+    of misses leaves exactly the area outside all disks in its mask, so
+    the order of those misses is irrelevant after reaching the same site.
+    """
+    if not 2 <= len(sites) <= 5:
+        return sites
+    points = list(sites)
+    toward = (at - aim) / max(1., abs(at - aim))
+    for along, side in ((0., 6.), (-11., 4.), (11., 2.)):
+        p = aim + along + side*toward
+        if all(abs(p-q) > 2. for q in points):
+            points.append(p)
+    n = len(points)
+
+    # Partition each section at every disk boundary. Each subinterval has
+    # one hit mask. Integrate its mass and the distance from each hit site.
+    bins = {}
+    for lo, hi, y in strip_bands(poly, 5):
+        cuts = [lo, hi]
+        for p in points:
+            dy = abs(y - p.imag)
+            if dy < IDENTIFY_RADIUS:
+                dx = sqrt(IDENTIFY_RADIUS**2 - dy**2)
+                cuts.extend(x for x in (p.real - dx, p.real + dx) if lo < x < hi)
+        cuts.sort()
+        for a, b in zip(cuts, cuts[1:]):
+            if b - a < 1.e-7:
+                continue
+            mid = complex((a+b)*.5, y)
+            ids = [j for j, p in enumerate(points) if abs(p-mid) <= IDENTIFY_RADIUS]
+            if not ids:
+                return sites
+            mask = sum(1 << j for j in ids)
+            if mask not in bins:
+                bins[mask] = [0.] * (n+1)
+            bucket = bins[mask]
+            bucket[n] += b-a
+            for j in ids:
+                p = points[j]
+                dy = abs(y - p.imag)
+                bucket[j] += (distance_integral(b-p.real, dy)
+                              - distance_integral(a-p.real, dy))
+    if not bins:
+        return sites
+
+    # State = attempted subset and last position. Charge the walk and
+    # identification to all surviving points, then collection only to the
+    # hits. Site n is the approach position. There are at most eight disks.
+    cost = [[abs(x-y) + 15. for x in points] for y in points + [at]]
+    paths = {0: {n: (0., ())}}
+    best, chosen = float("inf"), None
+    for used in range(1 << n):
+        if used not in paths:
+            continue
+        remaining = 0.
+        pickup = [0.] * n
+        for mask, bucket in bins.items():
+            if mask & used:
+                continue
+            remaining += bucket[n]
+            for j in range(n):
+                pickup[j] += bucket[j]
+        for last, (value, path) in paths[used].items():
+            if value >= best:
+                continue
+            if remaining < 1.e-9:
+                best, chosen = value, path
+                continue
+            for j, leg in enumerate(pickup):
+                if leg <= 0.:
+                    continue
+                trial = value + remaining * cost[last][j] + leg
+                if trial >= best:
+                    continue
+                nxt = paths.setdefault(used | (1 << j), {})
+                if j not in nxt or trial < nxt[j][0]:
+                    nxt[j] = trial, path + (j,)
+
+    if not chosen:
+        return sites
+    # The bands were for pricing only. A miss on every priced point
+    # must still be followed by every untried site in the certified row.
+    return [points[j] for j in chosen] + [p for j, p in enumerate(sites) if j not in chosen]
+
+
 def branch_strip(poly, centers, at, aim):
     """Compare the two tails after a central first identification.
 
@@ -1568,13 +1656,14 @@ class Pilot:
             retry = True
 
     def row_or_view(self, c, sites, poly, origin, axis, length):
-        """Compare a long optical sweep with one extra Q4 bearing.
+        """Compare an optical sweep with one extra bearing.
 
         Estimate the cost for each plausible target along three sections.
         After a failed view the same complete row is still available.
         Nothing here changes the recorded observations or the polygon.
         """
-        if self.q != 4 or c.measurements != 2 or c.error <= 48 or len(sites) < 5:
+        cutoff, count, margin = (33., 3, 4.) if self.q == 3 else (48., 5, 0.)
+        if c.measurements != 2 or c.error <= cutoff or len(sites) < count:
             return None
         at = (self.at - origin) / axis
         if at.real > length * .5:
@@ -1604,7 +1693,7 @@ class Pilot:
         original = sum(w * t for z, x, w, density, t in draws) / mass
         aim = sum(w * z for z, x, w, density, t in draws) / mass
         read = 25. if self.bot.channel() == c.channel else 30.
-        if original < abs(aim - at) + 15. + read:
+        if original < abs(aim - at) + 15. + read + margin:
             return None
 
         width = (max(z.imag for z in poly) - min(z.imag for z in poly)) * .5
@@ -1615,7 +1704,7 @@ class Pilot:
                 for offset in (24., 44., 70.):
                     choices.append(complex(length * step, side * offset))
 
-        best, pick = original, None
+        best, pick = original - margin, None
         for p in choices:
             site = origin + axis * p if p != at else self.at
             if site in c.seen:
@@ -1680,6 +1769,7 @@ class Pilot:
             ray = (self.at - c.aim) / u
             if abs(ray.real) < 0.85 * abs(ray):
                 centers = branch_strip(local, centers, (self.at-start)/u, (c.aim-start)/u)
+        centers = price_row_order(local, centers, (self.at-start)/u, (c.aim-start)/u)
         view = self.row_or_view(c, centers, local, start, u, length)
         if view is not None:
             self.move(view)
