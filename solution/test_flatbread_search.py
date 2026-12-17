@@ -492,6 +492,61 @@ class FlatbreadSearchTests(unittest.TestCase):
                         pilot.collect(contact)
                     self.assertTrue(sim.result()["complete"])
 
+
+    def test_pending_sweep_reuses_active_channel_and_keeps_the_last_unknown(self):
+        for question in (3, 4):
+            for active, first in ((1, [1, 2, 3]), (2, [2, 1, 3])):
+                with self.subTest(question=question, active=active):
+                    sim = Simulator(Scenario(question, 1, (
+                        Flatbread(1, (700., 0.), 1000.),)), log=True)
+                    p = Pilot(sim.robot, question)
+                    p.station()
+                    sim.robot.listen(active)
+                    p.move(200j)
+                    previous = len(sim.result()["actions"])
+                    p.station()
+                    events = sim.result()["actions"][previous:]
+                    reads = [a["channel"] for a in events if a["action"] == "listen"]
+                    self.assertEqual(reads, first + list(range(4, 21)))
+                    self.assertEqual(events[0]["action"], "listen")
+                    self.assertIn(sim.robot.channel(), p.unknown)
+                    self.assertEqual(p.contacts[1].measurements, 2)
+                    p.opportunistic()
+                    self.assertEqual(len(sim.result()["actions"]), previous + len(events))
+
+    def test_known_strong_hit_cannot_move_the_sweep(self):
+        # A noisy direction can put a prior contact off the reported axis.
+        # Make the second sight eligible, then touch its strong disk.
+        sim = Simulator(Scenario(3, 123, (
+            Flatbread(1, (700., 0.), 1000.), Flatbread(2, (704., 0.), 1000.),
+        )), log=True)
+        p = Pilot(sim.robot, 3)
+        p.station()
+        p.move(700 + 2j)
+        for c in p.contacts.values():
+            c.aim = p.at
+        previous = len(sim.result()["actions"])
+        p.station()
+        events = sim.result()["actions"][previous:]
+        reads = [a for a in events if a["action"] == "listen"]
+        self.assertEqual({a["channel"] for a in reads}, set(range(1, 21)))
+        self.assertTrue(all(a["position_m"] == (700., 2.) for a in reads))
+        self.assertTrue(sim.result()["complete"])
+
+    def test_deferred_numerical_fallback_finishes_sweep_first(self):
+        sim = Simulator(Scenario(3, 3, (Flatbread(1, (700., 0.), 1000.),)), log=True)
+        p = Pilot(sim.robot, 3)
+        p.station()
+        p.move(200j)
+        previous = len(sim.result()["actions"])
+        with patch.object(p.contacts[1], "update", return_value=None):
+            p.station()
+        events = sim.result()["actions"][previous:]
+        reads = [a for a in events if a["action"] == "listen"]
+        self.assertEqual({a["channel"] for a in reads}, set(range(1, 21)))
+        self.assertTrue(all(a["position_m"] == (0., 200.) for a in reads))
+        self.assertTrue(sim.result()["complete"])
+
     def test_strong_signals_at_one_station(self):
         breads = tuple(Flatbread(ch, ((-1)**ch * 4., 0.), 1000.) for ch in range(1, 5))
         for q in (3, 4):

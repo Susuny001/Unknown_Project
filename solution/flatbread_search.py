@@ -839,13 +839,15 @@ class Pilot:
         self.contacts.pop(ch, None)
         return True
 
-    def probe(self, c):
+    def probe(self, c, station_queue=None):
         if self.at in c.seen:
             return False
         c.seen.add(self.at)
         r = self.bot.listen(c.channel)
         if r.kind == "strong":
-            if not self.identify(c.channel):
+            if station_queue is not None:
+                station_queue[0].append(c.channel)
+            elif not self.identify(c.channel):
                 raise ArithmeticError("strong hit outside identification range")
         elif r.kind == "bearing":
             before = c.measurements
@@ -853,7 +855,10 @@ class Pilot:
             if c.measurements == before:
                 # A positive reading that failed to clip numerically must
                 # never be reconsidered as an absent endpoint of a bracket.
-                self.guarantee(c)
+                if station_queue is None:
+                    self.guarantee(c)
+                else:
+                    station_queue[1].append(c)
         else:
             c.absent.append(self.at)
             if c.measurements == 1:
@@ -863,7 +868,7 @@ class Pilot:
                 c.center()
         return r.kind != "absent"
 
-    def opportunistic(self):
+    def opportunistic(self, station_queue=None):
         """Use side views along existing legs rather than making a new trip."""
         active = self.bot.channel()
         for c in sorted(self.contacts.values(), key=lambda x: x.channel != active):
@@ -875,13 +880,13 @@ class Pilot:
             if c.measurements > 1:
                 d = abs(c.aim - self.at)
                 if c.error > 83 and abs(across.imag) > d * 0.48 and d <= 900:
-                    self.probe(c)
+                    self.probe(c, station_queue)
                 continue
             if abs(across.imag) < min(60, abs(c.aim - self.at) * 0.19):
                 continue
             if abs(self.at - c.aim) > 1110 and abs(across) > 370:
                 continue
-            self.probe(c)
+            self.probe(c, station_queue)
 
     def leave(self, z):
         if self.departed == len(self.scans) or abs(z - self.at) <= 380:
@@ -916,8 +921,15 @@ class Pilot:
         """Complete every pending channel scan before moving even for a strong hit."""
         active = self.bot.channel()
         order = sorted(self.unknown, key=lambda ch: (ch != active, ch))
-        close = []
-        for ch in order:
+        # Retain an active unknown channel first, then take any side views
+        # already due HERE, before scanning the other unknowns. This way an
+        # active known channel can be re-used, and the last unknown can often
+        # remain tuned up to the next station. No coverage read is omitted.
+        first = int(active in self.unknown)
+        close, fallback = [], []
+        for i, ch in enumerate(order):
+            if i == first and self.contacts:
+                self.opportunistic((close, fallback))
             r = self.bot.listen(ch)
             if r.kind == "absent":
                 continue
@@ -933,6 +945,8 @@ class Pilot:
         for ch in close:
             if not self.identify(ch):
                 raise ArithmeticError("strong hit outside identification range")
+        for c in fallback:
+            self.guarantee(c)
 
     def guarantee(self, c):
         """Tile the cone's box with cells of diagonal strictly below 40 m.
