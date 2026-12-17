@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from cmath import phase, rect
 from functools import lru_cache
-from math import acos, ceil, comb, cos, pi, radians, sin, sqrt, tan, tau
+from math import acos, asinh, ceil, comb, cos, pi, radians, sin, sqrt, tan, tau
 
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
@@ -378,7 +378,7 @@ def early_identification(at, goal, poly):
     return at if hi == distance else goal + u * hi
 
 
-def strip_centers(points, limit):
+def strip_centers(points, limit, *, full_stride=False):
     """Hit every admissible center interval on the local real axis.
 
     At fixed x it suffices to cover the greatest |y|. On a polygon edge the
@@ -417,8 +417,134 @@ def strip_centers(points, limit):
                     if x > head:
                         next_head = min(next_head, 2 * x - head)
         head = next_head
-    centers.append(end if centers else (end + head) / 2)
+    centers.append(head if full_stride else (end if centers else (end + head) / 2))
     return centers
+
+
+def row_covered(poly, sites):
+    """Check the whole polygon, even with a first site off the row axis.
+
+    Clip a copy to each site's closed nearest-site cell. The maximum distance
+    to that site on the resulting polygon is attained at a vertex. Expand the
+    cells and shrink the identification radius slightly for roundoff.
+    """
+    if not sites:
+        return False
+    for p in sites:
+        part = poly
+        for q in sites:
+            if p != q:
+                part = clip(part, (p + q) / 2, q - p, 1e-6)
+        if any(abs(z - p) > IDENTIFY_RADIUS - 1e-6 for z in part):
+            return False
+    return True
+
+
+def row_link(poly, a, b):
+    """Prune a gap between successive centers; row_covered is the final test."""
+    if b.real < a.real or abs(b - a) >= 2 * IDENTIFY_RADIUS:
+        return False
+    normal, mid = b - a, (a + b) / 2
+    last = poly[-1]
+    prev = dot(last - mid, normal)
+    for p in poly:
+        if a.real <= p.real <= b.real and min(abs(p-a), abs(p-b)) >= IDENTIFY_RADIUS:
+            return False
+        value = dot(p - mid, normal)
+        if (value > 0) != (prev > 0):
+            z = p + (last - p) * (value / (value - prev))
+            if a.real <= z.real <= b.real and abs(z - a) >= IDENTIFY_RADIUS:
+                return False
+        last, prev = p, value
+    return True
+
+
+def plan_strip(poly, centers, at, length):
+    """Price earlier identification stops without weakening the row cover.
+
+    A left-to-right greedy row minimizes the number of disks, but can pass
+    a likely food and then have to turn back. Use the reverse greedy bound
+    to generate alternatives, including a short first step off the axis.
+    Dynamic programming compares travel, failed identification and the
+    final leg to the actual point. All distances here are in metres.
+    """
+    if len(centers) < 2:
+        return centers
+    reverse = strip_centers([length - z for z in poly], len(centers), full_stride=True)
+    left = [length - t for t in reversed(reverse)]
+    if len(left) != len(centers) or abs(left[0] - centers[0]) < 0.5:
+        return centers
+
+    # Uniform area is a scheduling approximation. Within each horizontal
+    # slice integrate the cost exactly, including the final walk after a hit.
+    low, high = min(z.imag for z in poly), max(z.imag for z in poly)
+    if high - low < 1e-5:
+        return centers
+    bands = []
+    for i in range(5):
+        y = low + (high - low) * (i + 0.5) / 5
+        xs = []
+        for j, p in enumerate(poly):
+            q = poly[j - 1]
+            if min(p.imag, q.imag) <= y < max(p.imag, q.imag):
+                xs.append(p.real + (q.real - p.real) * ((y - p.imag) / (q.imag - p.imag)))
+        if len(xs) >= 2:
+            bands.append((min(xs), max(xs), y))
+    if not bands:
+        return centers
+
+    def primitive(x, y):
+        # Integral of hypot(x, y) with respect to x, for y >= 0.
+        if y < 1e-7:
+            return 0.5 * x * abs(x)
+        return 0.5 * (x * sqrt(x*x + y*y) + y*y * asinh(x/y))
+
+    # Each state stores total cost weighted by area, chosen sites, and
+    # the still-unidentified mass and first uncovered x of each slice.
+    mass = sum(hi - lo for lo, hi, y in bands)
+    previous = [(0., [at], mass, [lo for lo, hi, y in bands])]
+    for i, (a, b) in enumerate(zip(left, centers)):
+        xs = [b]
+        if i + 1 < len(centers) and b - a >= 0.5:
+            xs.extend(b + (a - b) * j / 4 for j in range(1, 5))
+        offsets = [0.]
+        if i == 0:
+            side = 1 if at.imag > 0 else -1
+            offsets.extend([4 * side, 8 * side])
+        choices = [complex(x, y) for y in offsets for x in xs
+                   if max(high - y, y - low) < IDENTIFY_RADIUS - 0.01]
+        level = []
+        for t in choices:
+            if not i and any(z.real <= t.real and abs(z-t) >= IDENTIFY_RADIUS for z in poly):
+                continue
+            cuts = [max(lo, min(hi, t.real + sqrt(IDENTIFY_RADIUS**2 - (y-t.imag)**2)))
+                    for lo, hi, y in bands]
+            tail = sum(hi - r for (lo, hi, y), r in zip(bands, cuts))
+            best = float("inf")
+            chosen = None
+            for value, path, remaining, heads in previous:
+                if i and not row_link(poly, path[-1], t):
+                    continue
+                # A 3-second identification costs the same as a 15 m walk.
+                cost = value + (abs(path[-1] - t) + 15) * remaining
+                if cost >= best:
+                    continue
+                for (lo, hi, y), l, r in zip(bands, heads, cuts):
+                    if l > r + 1e-6:
+                        break
+                    if r > l:
+                        d = abs(y - t.imag)
+                        cost += primitive(r - t.real, d) - primitive(l - t.real, d)
+                else:
+                    if cost < best:
+                        best, chosen = cost, path + [t]
+            if chosen:
+                level.append((best, chosen, tail, cuts))
+        if not level:
+            return centers
+        previous = level
+    candidate = min(previous, key=lambda state: state[0])[1][1:]
+    return candidate if row_covered(poly, candidate) else centers
 
 
 @lru_cache(maxsize=256)
@@ -1122,6 +1248,7 @@ class Pilot:
 
         local = [(z - start) / u for z in c.poly]
         centers = strip_centers(local, limit)
+        centers = plan_strip(local, centers, (self.at - start) / u, length)
         # A broadside approach to a short strip need not touch an end
         # first. Try the central mass, keeping the original full strip if
         # it misses. Do not overshoot if already beside the intended point.

@@ -11,7 +11,7 @@ from flatbread_game import play_scenario
 from flatbread_search import (
     Contact, Pilot, covers_ring, early_identification, interleave, pattern, solve,
     DIRECTION_STEPS, annulus_samples, forecast_stop, pending_sectors,
-    route_choices, shorten_tail, strip_centers,
+    route_choices, shorten_tail, strip_centers, plan_strip, row_covered,
 )
 from flatbread_simulator import (
     ARENA_RADIUS, MAX_FLATBREADS, MIN_RECEPTION, Flatbread, Scenario, Simulator,
@@ -597,6 +597,59 @@ class FlatbreadSearchTests(unittest.TestCase):
                         points.append(z + (w-z) * ((cut-z.real)/(w.real-z.real)))
             for z in points:
                 self.assertLess(min(abs(z - x) for x in centers), 20)
+
+    def test_repriced_strip_has_no_hole_between_covered_vertices(self):
+        poly = [-1j, 1j, 72+1j, 72-1j]
+        self.assertFalse(row_covered(poly, []))
+        # Every vertex is in range, but a central area is not. A polygon
+        # vertex-only test would incorrectly accept this off-axis layout.
+        self.assertFalse(row_covered(poly, [12+4j, 60-4j]))
+        self.assertTrue(row_covered(poly, [18+4j, 54-4j]))
+        original = poly[:]
+        with patch("flatbread_search.row_covered", return_value=False):
+            centers = strip_centers(poly, 5)
+            self.assertEqual(plan_strip(poly, centers, -500+300j, 72), centers)
+        self.assertEqual(poly, original)
+
+    def test_strip_prices_turning_back_and_failed_identification(self):
+        poly = [-2j, 2j, 55+2j, 55-2j]
+        greedy = strip_centers(poly, 5)
+        start = -500 + 300j
+        route = plan_strip(poly, greedy, start, 55)
+        self.assertEqual(len(route), len(greedy))
+        self.assertLess(route[0].real, greedy[0])
+        self.assertGreater(route[0].imag, 0)
+        self.assertTrue(row_covered(poly, route))
+
+        def finish(sites, x):
+            last, cost = start, 0.
+            for p in sites:
+                cost += abs(last - p) + 15
+                if abs(x - p) <= 20:
+                    return cost + abs(x - p)
+                last = p
+            self.fail("uncovered point")
+
+        points = [complex(x, y) for x in range(56) for y in (-2, 0, 2)]
+        self.assertLess(sum(finish(route, x) for x in points),
+                        sum(finish(greedy, x) for x in points))
+
+    def test_strip_repricing_in_both_directions_and_degenerate_cases(self):
+        for poly in ([0j, 87+0j], [0j, 36+10j, 72+0j, 36-10j],
+                     [-10j, 12+10j, 118+2j, 108-8j]):
+            span = max(z.real for z in poly)
+            for points in (poly, [span - z for z in poly]):
+                baseline = strip_centers(points, 9)
+                for start in (-300+500j, -400-100j, 0j):
+                    trial = plan_strip(points, baseline, start, span)
+                    self.assertEqual(len(trial), len(baseline))
+                    self.assertTrue(row_covered(points, trial))
+                    for i, a in enumerate(points):
+                        for j in range(101):
+                            p = a + (points[i-1] - a) * (j / 100)
+                            self.assertLess(min(abs(z - p) for z in trial), 20)
+        self.assertEqual(plan_strip([0j], [], 0j, 0), [])
+        self.assertEqual(plan_strip([0j], [0.], 0j, 0), [0.])
 
     def test_wide_region_keeps_contact_for_fallback(self):
         sim = Simulator(Scenario(4, 0, (Flatbread(1, (200., 0.), 1000., 0.),)))
