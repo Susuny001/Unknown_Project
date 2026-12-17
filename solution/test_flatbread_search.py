@@ -407,9 +407,26 @@ class FlatbreadSearchTests(unittest.TestCase):
         self.assertFalse(pilot.leave(c.aim))
         self.assertTrue(pilot.leave(950 + 0j))
         self.assertGreater(abs(pilot.at.imag), 60)
+        self.assertLess(abs(pilot.at.imag), 90)
+        self.assertLess(pilot.at.real, .30 * 950)
         self.assertGreater(c.measurements, 1)
         pilot.collect(c)
         self.assertTrue(sim.result()["complete"])
+
+    def test_clear_crossing_view_stays_on_the_planned_leg(self):
+        for question, heading in ((3, None), (4, 270.)):
+            case = Scenario(question, 7, (Flatbread(1, (0., 800.), 1000., heading),))
+            sim = Simulator(case)
+            pilot = Pilot(sim.robot, question)
+            pilot.scans.append(0j)
+            c = pilot.contacts[1] = Contact(1, 0j, 1j, [], question)
+            self.assertTrue(pilot.leave(1500 + 0j))
+            self.assertEqual(pilot.at.imag, 0.)
+            self.assertTrue(0 < pilot.at.real <= 350.)
+            self.assertEqual(c.measurements, 2)
+            self.assertFalse(pilot.leave(1500 + 0j))
+            pilot.collect(c)
+            self.assertTrue(sim.result()["complete"])
 
     def test_replanning_keeps_the_same_contact_until_eaten(self):
         case = Scenario(4, 0, (Flatbread(1, (800., 0.), 1000., 180.),))

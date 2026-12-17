@@ -897,12 +897,17 @@ class Pilot:
         if not aligned and not any(abs((direction / c.axis).imag) > 0.45 for c in fresh):
             return False
         self.departed = len(self.scans)
-        step = self.at + direction * min(350, 0.32 * abs(z - self.at))
+        # A directional beacon can fall silent as the approach crosses its
+        # emitting half-plane. Seek its side view slightly earlier. The side
+        # score below saturates at 70 m: a larger detour often buys no gain.
+        leg = abs(z - self.at)
+        along = min(350, 0.32 * leg) if self.q == 3 else min(330, 0.28 * leg)
+        step = self.at + direction * along
         if aligned:
             def parallax(p):
                 return sum(min(70, abs(((p - c.origin) / c.axis).imag)) for c in fresh)
 
-            step = max((step, step + 105j * direction, step - 105j * direction), key=parallax)
+            step = max((step, step + 80j * direction, step - 80j * direction), key=parallax)
         self.move(step)
         self.opportunistic()
         return True
