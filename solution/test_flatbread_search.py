@@ -600,6 +600,44 @@ class FlatbreadSearchTests(unittest.TestCase):
             self.assertTrue(sim.result()["complete"])
             self.assertNotIn(1, pilot.contacts)
 
+    def test_omni_correction_uses_the_updated_strip_without_shrinking_it(self):
+        food = Flatbread(1, (840., 0.), 1000.)
+        sim = Simulator(Scenario(3, 0, (food,)))
+        pilot = Pilot(sim.robot, 3)
+        pilot.station()
+        c = pilot.contacts[1]
+        pilot.move(65 + 95j)
+        self.assertTrue(pilot.probe(c))
+        saved = c.poly[:], c.positive[:], c.absent[:], c.seen.copy()
+        goal = c.aim - 85 * c.axis + 20j * c.axis
+        point = pilot.correction(c, goal, 85., 20.)
+        self.assertTrue(math.isfinite(abs(point)))
+        self.assertNotIn(point, c.seen)
+        self.assertEqual(saved, (c.poly, c.positive, c.absent, c.seen))
+        pilot.collect(c)
+        self.assertTrue(sim.result()["complete"])
+
+    def test_strip_approach_direction_keeps_the_endpoints_recoverable(self):
+        for q in (3, 4):
+            for at in (0j, 700 + 0j, 300 + 450j):
+                for endpoint in (200., 370.):
+                    food = Flatbread(1, (endpoint, 0.), 1000., 180. if q == 4 else None)
+                    sim = Simulator(Scenario(q, 0, (food,)))
+                    pilot = Pilot(sim.robot, q)
+                    c = pilot.contacts[1] = Contact(1, 0j, 1 + 0j, [], q)
+                    c.poly = [200 - 2j, 370 - 2j, 370 + 2j, 200 + 2j]
+                    c.measurements = 2
+                    c.center()
+                    pilot.move(at)
+                    if at.imag:
+                        # A long sideways sweep is declined, not discarded.
+                        self.assertFalse(pilot.identify_strip(c))
+                        self.assertIn(1, pilot.contacts)
+                        pilot.collect(c)
+                    else:
+                        self.assertTrue(pilot.identify_strip(c))
+                    self.assertTrue(sim.result()["complete"])
+
     def test_maximum_count_still_requires_collection(self):
         breads = tuple(Flatbread(i + 1, (30. * (i + 1), 0.), 1000.)
                        for i in range(MAX_FLATBREADS))

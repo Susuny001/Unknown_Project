@@ -1072,12 +1072,26 @@ class Pilot:
         a, b = max(((x, y) for x in c.poly for y in c.poly),
                    key=lambda pair: abs(pair[0] - pair[1]))
         length = abs(b - a)
-        # From beyond the far end, returning for parallax may require crossing
-        # the whole strip. In that direction a longer row is worthwhile.
-        limit = 9 if dot(self.at - c.aim, c.axis) >= 0 else 4
-        if length < 25 or length > limit * 2 * IDENTIFY_RADIUS:
+        if length < 25:
             return False
         u = (b - a) / length
+        # A sideways approach to a long strip spends travel doubling back.
+        # From either end, several tests can instead share the approach leg.
+        # Compare against the actual strip, which can rotate after a new fix.
+        if c.measurements < 2:
+            limit = 9 if dot(self.at - c.aim, c.axis) >= 0 else 4
+        else:
+            approach = (self.at - c.aim) / (b - a)
+            if dot(b - a, c.axis) < 0:
+                approach = -approach
+            if abs(approach.real) < 0.65 * abs(approach):
+                limit = 3
+            else:
+                # A failed bearing costs more in the directional round.
+                forward = 5 if self.q == 3 else 7
+                limit = 9 if approach.real >= 0 else forward
+        if length > limit * 2 * IDENTIFY_RADIUS:
+            return False
         transverse = [((z - a) / u).imag for z in c.poly]
         lo, hi = min(transverse), max(transverse)
         if (hi - lo) / 2 > IDENTIFY_RADIUS - 1:
@@ -1109,18 +1123,67 @@ class Pilot:
         # An overlong row or numerical mismatch never drops a contact.
         return False
 
+    def omni_correction(self, c, goal, offset):
+        """Pick a crossing view from the *remaining* Q3 uncertainty.
+
+        After two views the long direction can differ from the first bearing.
+        Price a straight approach as well as lateral views of this narrower
+        strip. Only an actual radio reading may trim the certified polygon.
+        """
+        a, b = max(((x, y) for x in c.poly for y in c.poly),
+                   key=lambda pair: abs(pair[0] - pair[1]))
+        length = abs(b - a)
+        if length < 1:
+            return goal
+        u = (b - a) / length
+        if dot(u, c.axis) < 0:
+            u = -u
+        local = [(z - c.aim) / u for z in c.poly]
+        lo, hi = min(z.real for z in local), max(z.real for z in local)
+        half_width = (max(z.imag for z in local) - min(z.imag for z in local)) * 0.5
+        width = max(1., min(0.8 * half_width, ANGLE * abs(c.aim - c.origin) * 0.62))
+        depths = (lo * 0.69, lo * 0.27, 0., hi * 0.27, hi * 0.69)
+        samples = [(c.aim + u * t, w) for t, w in zip(depths, (0.1, 0.2, 0.4, 0.2, 0.1))]
+
+        def cost(p):
+            side = abs(((p - c.aim) / u).imag)
+            total = abs(p - self.at)
+            for x, weight in samples:
+                z = (x - p) / u
+                reach = abs(z)
+                spread = (0.75 * ANGLE * reach * reach + abs(z.real) * width) / max(1, side)
+                total += weight * (reach + min(55., max(0., spread - 16.) * 0.45))
+            return total
+
+        delta = self.at - c.aim
+        distance = abs(delta)
+        approach = delta / max(1e-7, distance)
+        sign = 1 if dot(approach, u) > 0 else -1
+        choices = [goal]
+        for fraction in (0.35, 0.58, 0.82, 1.03):
+            depth = min(distance * 0.97, c.error * fraction)
+            mid = c.aim + depth * approach
+            choices.append(mid)
+            if abs(((mid - c.aim) / u).imag) < 1.6 * offset:
+                for side in (-1, 1):
+                    for scale in (0.55, 1.12, 1.9):
+                        choices.append(c.aim + u * complex(sign * depth, side * scale * offset))
+        return min((p for p in choices if p not in c.seen), key=cost, default=goal)
+
     def correction(self, c, goal, retreat, offset):
         """Compare optional remeasurement sites across a narrow depth profile.
 
         Costs use metres of equivalent travel. Neither this five-point estimate
         nor any of its heading windows is used to trim the contact polygon.
         """
+        if self.q == 3:
+            return self.omni_correction(c, goal, offset)
         axis = c.axis
         d = abs(c.origin - c.aim)
         projection = [dot(z - c.aim, axis) for z in c.poly]
         a, b = min(projection), max(projection)
         samples = [c.aim + axis * x for x in (0.72 * a, 0.35 * a, 0.0, 0.35 * b, 0.72 * b)]
-        windows = [c.heading_window(x) if self.q == 4 else None for x in samples]
+        windows = [c.heading_window(x) for x in samples]
 
         def cost(p):
             side = abs(((p - c.aim) / axis).imag)
@@ -1176,7 +1239,10 @@ class Pilot:
                     continue
                 break
             off_axis = abs(((self.at - c.origin) / axis).imag)
-            if (self.at not in c.seen and d < 1250 and off_axis > 0.05 * d
+            # In Q3 a second sightline already defines a strip. Rather than
+            # repeating the reading here, compare positions farther along it.
+            if ((self.q == 4 or c.measurements == 1)
+                    and self.at not in c.seen and d < 1250 and off_axis > 0.05 * d
                     and (self.q == 3 or c.visibility(self.at) > 0.25) and self.probe(c)):
                 if replan:
                     return
