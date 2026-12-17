@@ -37,9 +37,26 @@ def check(url: str, executable: str | None) -> None:
                    - result["time_until_strategy_stops_s"] / result["total"]) < 1e-9
         assert result["seconds_per_flatbread"] >= result["seconds_per_flatbread_to_last_bite"]
         assert game["result"]["eaten"] == game["result"]["total"] == 15
-        optical_attempts = [action for action in game["result"]["actions"]
-                            if action["action"] == "identify" and action["channel"] == 6]
-        assert 1 <= len(optical_attempts) <= 3
+        # This fixture takes 5291.25 simulated seconds with the strip sweep.
+        # Guard the whole route, not the order in which one strip is searched.
+        assert result["time_until_strategy_stops_s"] <= 5300
+        assert abs(sum(a["duration_s"] for a in result["actions"])
+                   - result["time_until_strategy_stops_s"]) < 1e-6
+        positions = {bread["channel"]: bread["position"] for bread in game["scenario"]["flatbreads"]}
+        identified = set()
+        eaten = set()
+        for action in result["actions"]:
+            if action["action"] == "identify" and action["result"] is not None:
+                ch = action["channel"]
+                assert action["result"] == positions[ch]
+                assert math.dist(action["position_m"], positions[ch]) <= 20
+                identified.add(ch)
+            elif action["action"] == "eat":
+                ch = action["channel"]
+                assert action["result"] is True and ch in identified and ch not in eaten
+                assert action["position_m"] == positions[ch]
+                eaten.add(ch)
+        assert identified == eaten == set(positions)
 
         page.locator("#action-log summary").click()
         page.locator("#robot-view").click()
