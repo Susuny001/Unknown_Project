@@ -12,10 +12,11 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from flatbread_simulator import generate
+from w_bounds.switches import BLIND, OVERHEAD, PER_KM, TOTAL, verify_switches
 
 R = 1.7999999
-BETA = 0.50710
-GAMMA = math.asin(.02 / 1.8)
+LISTEN = 5 - OVERHEAD
+SILENT = 19 * LISTEN
 
 
 def arc(r, reach, lo, hi):
@@ -46,8 +47,8 @@ def verify():
     if not (sensor < 1. and identify < .062 and total > 18.19):
         raise ArithmeticError((sensor, identify, total))
     # The largest possible deduction per blind test occurs with five empty channels.
-    residual = 3 - .041 * 200 / 5 - GAMMA / BETA
-    if min(5*l + residual*max(0, math.ceil((18.19-l)/.062)) for l in range(20)) < 95:
+    residual = 3 - .041 * 200 / 5 - BLIND
+    if min(LISTEN*l + residual*max(0, math.ceil((18.19-l)/.062)) for l in range(20)) < SILENT:
         raise ArithmeticError("invalid observation bound")
     print(f"listen ≤ {sensor:.8f}, identify ≤ {identify:.8f}, required ≥ {total:.8f}")
 
@@ -61,8 +62,7 @@ def bounds(exe, cases):
     for points, length in zip(cases, lengths, strict=True):
         n = len(points)
         empty = 20 - n
-        switches = empty * math.pi / BETA - length / (2 * R * math.sin(BETA)) - 1
-        bound = (200 * length + switches + empty * 95) / n + 5
+        bound = ((200 - PER_KM) * length + empty * (TOTAL + SILENT) - 1) / n + 5
         results.append((n, length, bound))
     return results
 
@@ -74,6 +74,7 @@ def main():
     parser.add_argument("--workers", type=int, default=3)
     args = parser.parse_args()
     verify()
+    verify_switches()
     maps = [generate(4, k).flatbreads for k in range(args.seed, args.seed + args.rounds)]
     cases = [[b.position for b in case] for case in maps if len(case) < 16]
     if not cases or args.workers < 1:
