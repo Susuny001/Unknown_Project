@@ -695,6 +695,34 @@ class FlatbreadSearchTests(unittest.TestCase):
         with patch.object(c, "location_mass", return_value=0.):
             self.assertEqual(p.omni_depth(c, 0j, 550., 33., far), (550., 33.))
 
+    def test_side_distance_is_only_a_forecast_and_rotates_with_the_leg(self):
+        for q, nominal, expected in ((3, 350., .48), (4, 330., .28)):
+            case = Scenario(q, 12, (Flatbread(1, (0., 800.), 1000.),))
+            for u in (1+0j, 1j, rect(1., .71)):
+                sim = Simulator(case, log=True)
+                pilot = Pilot(sim.robot, q)
+                pilot.scans.append(0j)
+                c = Contact(1, 0j, 1j*u, [], q)
+                before = c.poly[:], c.seen.copy(), c.positive[:], c.absent[:]
+                along = pilot.side_distance(1500*u, [c], u, 1500., nominal)
+                self.assertAlmostEqual(along, nominal * expected)
+                self.assertEqual(before, (c.poly, c.seen, c.positive, c.absent))
+                self.assertEqual(sim.robot.elapsed_seconds(), 0.)
+                self.assertEqual(sim.result()["actions"], [])
+
+    def test_side_distance_with_no_weight_keeps_the_original_step(self):
+        case = Scenario(4, 21, (Flatbread(1, (0., 800.), 1000., 270.),))
+        sim = Simulator(case)
+        pilot = Pilot(sim.robot, 4)
+        pilot.scans.append(0j)
+        c = pilot.contacts[1] = Contact(1, 0j, 1j, [], 4)
+        with patch.object(c, "location_mass", return_value=0.):
+            self.assertTrue(pilot.leave(1500 + 0j))
+            self.assertEqual(pilot.at, 330 + 0j)
+            self.assertEqual(c.measurements, 2)
+        pilot.collect(c)
+        self.assertTrue(sim.result()["complete"])
+
     def test_clear_crossing_view_stays_on_the_planned_leg(self):
         for question, heading in ((3, None), (4, 270.)):
             case = Scenario(question, 7, (Flatbread(1, (0., 800.), 1000., heading),))

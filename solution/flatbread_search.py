@@ -1408,6 +1408,72 @@ class Pilot:
                 continue
             self.probe(c, station_queue)
 
+    def side_distance(self, goal, fresh, direction, leg, along):
+        """Trade earlier information against poorer parallax on this leg.
+
+        A plausible close target is costly to pass before the next replan.
+        A distant one may instead benefit from the longer baseline. These
+        scores pick a position only; opportunistic() checks all real reads.
+        """
+        samples = []
+        for c in fresh:
+            depths = [dot(x - c.origin, c.axis) for x in c.poly]
+            lo, hi = min(depths), max(depths)
+            points = []
+            for i in range(5):
+                s = lo + (hi - lo) * (i + .5) / 5
+                x = c.origin + c.axis * s
+                mass = c.location_mass(x)
+                weight = s * mass
+                if weight < 1.e-7:
+                    continue
+                direct = abs(x - self.at)
+                insert = direct + abs(x - goal) - leg
+                points.append((weight, mass, x, direct, s, exp(-insert / 235.)))
+            if points:
+                samples.append((c, points, sum(row[0] for row in points)))
+        if not samples:
+            return along
+
+        delay, hold = (.04, .5) if self.q == 3 else (.085, 1.)
+
+        def forecast(t):
+            p = self.at + direction * t
+            loss = delay * t
+            for c, points, total in samples:
+                w = (p - c.origin) / c.axis
+                side = abs(w.imag)
+                d = abs(p - c.aim)
+                readable = (side >= min(60., d * .19) and
+                            (d <= 1110. or abs(w) <= 370.) and
+                            (self.q == 3 or c.visibility(p) >= .38))
+                if readable and self.q == 3 and len(self.scans) > 1 and d > 1:
+                    trial = rays(c.poly, p, (c.aim - p) / d)
+                    if trial and max(abs(x - c.aim) for x in trial) > .78 * c.error:
+                        readable = False
+                credit = postpone = hit = 0.
+                for weight, mass, x, direct, s, insert in points:
+                    dist = abs(x - p)
+                    postpone += weight * insert * (t + dist - direct)
+                    if not readable:
+                        continue
+                    # Linearized depth error from two independent bearings.
+                    # For half-widths a >= b the mean absolute error of the
+                    # sum of two centered uniforms is a/2 + b^2/(6a).
+                    a, b = s * abs(s - w.real), dist * dist
+                    if a < b:
+                        a, b = b, a
+                    mae = .01746 * (a * .5 + b*b / (6*a + 1.e-7)) / max(1., side)
+                    chance = c.location_mass(x, p) / mass
+                    credit += weight * chance * (112. - .35 * min(170., mae))
+                    hit += weight * chance
+                if readable and (self.q == 3 or len(self.scans) <= 1 or hit > .22 * total):
+                    loss += 30. - credit / total
+                loss += hold * postpone / total
+            return loss
+
+        return min((along, .28*along, .48*along, .65*along, .83*along), key=forecast)
+
     def leave(self, z):
         if self.departed == len(self.scans) or abs(z - self.at) <= 380:
             return False
@@ -1427,6 +1493,8 @@ class Pilot:
         # score below saturates at 70 m: a larger detour often buys no gain.
         leg = abs(z - self.at)
         along = min(350, 0.32 * leg) if self.q == 3 else min(330, 0.28 * leg)
+        if not aligned:
+            along = self.side_distance(z, fresh, direction, leg, along)
         step = self.at + direction * along
         if aligned and self.q == 4:
             # Value only side views we can actually schedule on this leg.
