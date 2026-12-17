@@ -14,8 +14,10 @@ from verify_q4_visits import T, projection_fee
 
 
 LIMIT = 15
-DISK = 1.56
-RATE = 8.
+DISK = 1.54
+RATE = 11.
+CUTOFF = .48
+TILT = .71
 RADII = 96
 ANGLES = 320
 # Positive sums/products only in the block-moment recurrences. Round
@@ -45,6 +47,28 @@ def advance(path, twice):
     return even(step)
 
 
+def pair_penalty():
+    """Upper bound on TILT * E[(CUTOFF - distance)_+] for two disk points.
+
+    The normalized overlap of the disks has derivative
+    -2 * sqrt(1 - d**2/(4*DISK**2)) / (pi*DISK) on the integration range.
+    Use the least steep slope to majorize the overlap by a straight line.
+    """
+    a, b = CUTOFF, DISK
+    assert 0 < a < 2*b and 0 <= TILT <= 1
+    return TILT * (a**3/(3*b*b) - a**4/(3*pi*b**3) * np.sqrt(1 - a*a/(4*b*b))) + PAD
+
+
+def sector_moment(r, lo, hi, dh, eps):
+    """Bound the exponential moment of a centered projection of norm <= 2."""
+    second = .5 * (lo**2 + hi**2)
+    twice = sin(2*dh)/(2*dh)
+    largest = np.maximum(second*(1+twice)/2 - r*r, second*(1-twice)/2) + PAD
+    cap = 2 * RATE * eps
+    # For t <= cap, (exp(t)-1-t)/t**2 <= (exp(cap)-1-cap)/cap**2.
+    return (1 + (np.expm1(cap) - cap)*largest/eps**2) * UP
+
+
 def blocks(nr=RADII, nt=ANGLES):
     """Upper bounds on tilted moments for labeled blocks of length 0..15."""
     assert nt % 2 == 0
@@ -53,14 +77,13 @@ def blocks(nr=RADII, nt=ANGLES):
     dh = pi/nt
     r = (2./3.) * (hi**3 - lo**3) / (hi**2 - lo**2) * sin(dh)/dh
     prob = (hi**2 - lo**2)/DISK**2
-    log_w = -1.7 * ((lo + hi) / (2 * DISK))**6
+    log_w = -3.63 * ((lo + hi) / (2 * DISK))**5
     mean_log = prob @ log_w - PAD
     mass = prob * np.exp(log_w) * UP
     radial_error = DISK * (1 - cos(dh)) + PAD
     eps = np.sqrt(np.maximum((r - hi)**2, (r - lo)**2)
                   + 2 * hi * r * (1 - cos(dh))) + PAD
-    diam_sq = (hi - lo)**2 + 4 * hi**2 * sin(dh)**2 + PAD
-    v = np.sqrt(mass * np.exp(RATE**2 * diam_sq / 2)) * UP
+    v = np.sqrt(mass * sector_moment(r, lo, hi, dh, eps)) * UP
 
     # Kernel and endpoint fee. Each interior node gets the two adjacent
     # factors of v, while a block endpoint gets a second v on closing.
@@ -69,7 +92,11 @@ def blocks(nr=RADII, nt=ANGLES):
     d = abs(x - y)
     fee = projection_fee(x, y, d) - eps[:, None, None] - eps[None, :, None] - PAD
     norm = v[:, None, None] * v[None, :, None]
-    edge = norm * np.exp(-RATE * (d - PAD))
+    # Retain the pair tilt on each edge traversed inside a block.
+    # All other pair factors are <= 1. The modified distance is convex
+    # and 1-Lipschitz, so the same sector moments apply to this kernel.
+    tilted = d + TILT * np.maximum(0., CUTOFF - d)
+    edge = norm * np.exp(-RATE * (tilted - PAD))
     end = norm * np.exp(-RATE * fee)
     basis = even(np.ascontiguousarray(edge.transpose(2, 0, 1)))
     link = even(np.ascontiguousarray(end.transpose(2, 0, 1)))
@@ -147,6 +174,7 @@ def verify():
         cap = .973 + 46*n/197.84
         combined = partition + exp(-RATE*cap) * first[1]**k
         lower = (k * mean_log - np.log(combined * UP)) / RATE
+        lower -= k * (k-1) / 2 * pair_penalty()
         gain = np.maximum(0., lower - .973 - 1e-6)
         value = sum(gain[j] * 197.84/n * comb(n, j) * p**j * (1-p)**(n-j)
                     for j in range(n+1))

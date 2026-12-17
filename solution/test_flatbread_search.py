@@ -334,6 +334,26 @@ class FlatbreadSearchTests(unittest.TestCase):
                 self.assertEqual(pilot.scans, [0j, first])
                 self.assertLess(max(abs(a - b) for a, b in zip(saved, future)), 1e-8)
 
+    def test_priced_early_identification_keeps_the_actual_polygon(self):
+        for x, count in ((183., 1), (217., 2)):
+            sim = Simulator(Scenario(4, 1, (Flatbread(1, (x, 0.), 1000.),)), log=True)
+            pilot = Pilot(sim.robot, 4)
+            c = pilot.contacts[1] = Contact(1, 0j, 1+0j, [], 4)
+            c.measurements = 2
+            c.poly = [182-1j, 218-1j, 218+1j, 182+1j]
+            c.center()
+            original = c.poly[:]
+            stop = early_identification(0j, c.aim, c.poly)
+            pilot.collect(c)
+            result = sim.result()
+            tests = [a for a in result["actions"] if a["action"] == "identify"]
+            self.assertEqual(len(tests), count)
+            self.assertAlmostEqual(tests[0]["position_m"][0], 188.)
+            if count == 2:
+                self.assertEqual(tests[1]["position_m"], (stop.real, stop.imag))
+            self.assertEqual(c.poly, original)
+            self.assertTrue(result["complete"])
+
     def test_short_identification_restores_certified_stop_on_miss(self):
         for q in (3, 4):
             for x, expected in ((185., 1), (215., 2)):
@@ -382,6 +402,36 @@ class FlatbreadSearchTests(unittest.TestCase):
                     if pilot.contacts:
                         pilot.collect(c)
                     self.assertTrue(sim.result()["complete"])
+
+    def test_descending_forecast_keeps_opposite_side_and_does_not_clip(self):
+        sim = Simulator(Scenario(4, 3, (Flatbread(1, (810., 0.), 1300.),)))
+        pilot = Pilot(sim.robot, 4)
+        for axis in (1+0j, rect(1., -.62)):
+            c = Contact(1, 0j, axis, [axis*(1300. + 600j)], 4)
+            old = (c.poly[:], c.positive[:], c.absent[:], c.seen.copy(), c.aim)
+            for last, direction in product((None, 880., 215.), (-1, 1)):
+                step = 930. if last is None else .88*last
+                offset = direction * max(20., .024*step)
+                a, b = pilot.directional_depth(c, 1620.-80j, step, offset, 1500.,
+                                               descending=True, previous=last)
+                self.assertGreater(a, 0.)
+                self.assertLess(a, 1500.)
+                self.assertGreaterEqual(abs(b), .024*a)
+                self.assertLessEqual(abs(b), .22*a)
+                if last is not None:
+                    self.assertLess(a, last)
+                    self.assertGreater(b * direction, 0.)
+            self.assertEqual(old, (c.poly, c.positive, c.absent, c.seen, c.aim))
+            self.assertEqual(sim.robot.elapsed_seconds(), 0.)
+
+    def test_descending_forecast_falls_back_on_empty_posterior(self):
+        sim = Simulator(Scenario(4, 3, (Flatbread(1, (810., 0.), 1300.),)))
+        pilot = Pilot(sim.robot, 4)
+        c = Contact(1, 0j, 1+0j, [], 4)
+        with patch.object(c, "location_mass", return_value=0.):
+            chosen = pilot.directional_depth(c, 760.+3j, 430., -19., 1000.,
+                                             descending=True, previous=540.)
+        self.assertEqual(chosen, (430., -19.))
 
     def test_descending_misses_change_sides_and_reduce_depth(self):
         food = Flatbread(1, (190., 0.), 1000., 180.)

@@ -499,6 +499,63 @@ def distance_integral(x, y):
     return 0.5 * (x * sqrt(x*x + y*y) + y*y * asinh(x/y))
 
 
+def advance_identification(at, aim, stop, poly, question):
+    """Offer a single early look, never removing the planned stop on a miss.
+
+    In Q4 the cheap extra identification competes with a possible return
+    trip. Price its hit disk on cross sections along the longest axis of
+    the feasible polygon. Section weights estimate travel only, not cover.
+    """
+    distance = abs(at - aim)
+    base = abs(stop - aim)
+    default = stop
+    if distance > 8. and base < 8.:
+        default = aim + (at - aim) * (8 / distance)
+    if question == 3:
+        return default
+    if distance < 2. or base >= min(distance - 1.e-6, 17.):
+        return stop
+    axis = max((x - y for x in poly for y in poly), key=abs)
+    if abs(axis) < 1.e-6:
+        return default
+    axis /= abs(axis)
+    bands = strip_bands([(x - aim) / axis for x in poly], 5)
+    total = sum(hi - lo for lo, hi, _ in bands)
+    if total < 1.e-5:
+        return default
+    approach = (at - aim) / (axis * distance)
+    end = base * approach
+    best = 0.
+    target = stop
+    for t in range(2, 19, 2):
+        if t <= base or t > distance:
+            continue
+        for side in (0., 2., -2.):
+            p = complex(t, side) * approach
+            # Initially count every early test as a miss (3 s = 15 m).
+            via = abs(p - end) + 15.
+            saving = (distance - base - abs(distance*approach - p) - via) * total
+            for lo, hi, y in bands:
+                dy = abs(y - p.imag)
+                if dy >= IDENTIFY_RADIUS:
+                    continue
+                dx = sqrt(IDENTIFY_RADIUS**2 - dy**2)
+                a = max(lo, p.real - dx)
+                b = min(hi, p.real + dx)
+                if a >= b:
+                    continue
+                # On this chord the early look succeeds. Replace the
+                # return leg and the old approach by direct collection.
+                ey = abs(y - end.imag)
+                saving += (b - a) * via
+                saving += distance_integral(b-end.real, ey) - distance_integral(a-end.real, ey)
+                saving -= distance_integral(b-p.real, dy) - distance_integral(a-p.real, dy)
+            if saving > best:
+                best = saving
+                target = aim + axis*p
+    return target
+
+
 def branch_strip(poly, centers, at, aim):
     """Compare the two tails after a central first identification.
 
@@ -1316,6 +1373,9 @@ class Pilot:
             offset = sign * max(0.024 * depth, min(0.22 * depth, 20))
             if last is None:
                 offset = self.choose_offset(c, depth, offset)
+            depth, offset = self.directional_depth(
+                c, (self.at - c.origin) / axis, depth, offset, far,
+                descending=True, previous=last)
             q = c.origin + axis * complex(depth, offset)
             if q in c.seen:
                 break
@@ -1377,19 +1437,22 @@ class Pilot:
         best = min(choices, key=price)
         return best.real, best.imag
 
-    def directional_depth(self, c, here, step, offset, far):
-        """Price both sides of the Q4 second view before starting a bracket.
+    def directional_depth(self, c, here, step, offset, far, *,
+                          descending=False, previous=None):
+        """Price Q4 second views, including approaches from beyond the aim.
 
         One-dimensional quadrature is only for choosing a measurement. A
         silent view does not remove those samples or shrink the polygon.
-        The original opposite-side retry and geometric proof still apply.
+        Keep the original geometry: at equal depth try both sides; on
+        the way back down the cone, alternate sides at decreasing depths.
         """
         near = max(0., min(dot(x - c.origin, c.axis) for x in c.poly))
-        if far - near < 45.:
+        if far - near < (32. if descending else 45.):
             return step, offset
         samples = []
-        for i in range(9):
-            depth = near + (far - near) * (i + .5) / 9
+        count = 13 if descending else 9
+        for i in range(count):
+            depth = near + (far - near) * (i + .5) / count
             x = c.origin + c.axis * depth
             mass = c.location_mass(x)
             if mass > 1.e-8:
@@ -1397,7 +1460,6 @@ class Pilot:
         if not samples:
             return step, offset
         total = sum(w for _, _, _, w in samples)
-        mean = sum(depth*w for depth, _, _, w in samples) / total
         original = complex(step, offset)
 
         def price(p):
@@ -1409,22 +1471,41 @@ class Pilot:
                 along = abs(depth - p.real)
                 spread = .25 * ANGLE * (reach*reach + depth*along) / max(1., side)
                 extra = 55. * (1. - exp(-max(0., spread - 15.) / 90.))
-                miss = 1. - min(1., c.location_mass(x, site) / mass)
-                # Cross to the opposite side and retry on the same channel.
-                # Nearer points can be behind both views: allow for a return.
-                penalty = 2*side + 25. + (70. if depth < p.real else 0.)
-                amount += weight * (reach + extra + miss*penalty)
-            return abs(p - here) + amount/total + .12 * abs(p - original)
+                hit = min(1., c.location_mass(x, site) / mass)
+                if descending:
+                    # Inward step, side change and another listen on a
+                    # miss. This is a price, not a geometric exclusion.
+                    penalty = 135. + .4 * side
+                    amount += weight * (reach + hit*extra + (1.-hit)*penalty)
+                else:
+                    # Cross and retry at the same depth. Nearer points can
+                    # be behind both views: allow for a return.
+                    penalty = 2*side + 25. + (70. if depth < p.real else 0.)
+                    amount += weight * (reach + extra + (1.-hit)*penalty)
+            bias = .045 if descending else .12
+            return abs(p - here) + amount/total + bias * abs(p - original)
 
         choices = [original]
-        for fraction in (.23, .43, .66, .82):
-            a = max(15., min(.9*far, near + (mean-near)*fraction))
-            for lateral in (18., 34., 60., 90.):
-                b = min(.30*a, max(.026*a, lateral))
-                choices.extend((complex(a, b), complex(a, -b)))
+        if descending:
+            limit = .99*far if previous is None else min(.97*far, .80*previous)
+            sign = 1 if offset > 0 else -1
+            for a, _, _, _ in samples:
+                if not .13*far <= a <= limit:
+                    continue
+                for lateral in (16., 28., 45.):
+                    b = sign * max(.024*a, min(lateral, .22*a))
+                    choices.append(complex(a, b))
+                    if previous is None:
+                        choices.append(complex(a, -b))
+        else:
+            mean = sum(depth*w for depth, _, _, w in samples) / total
+            for fraction in (.23, .43, .66, .82):
+                a = max(15., min(.9*far, near + (mean-near)*fraction))
+                for lateral in (18., 34., 60., 90.):
+                    b = min(.30*a, max(.026*a, lateral))
+                    choices.extend((complex(a, b), complex(a, -b)))
         best = min(choices, key=price)
         return best.real, best.imag
-
     def paired_view(self, c, after=None):
         """Get a second sightline or reduce the depth bound geometrically.
 
@@ -1728,13 +1809,12 @@ class Pilot:
                 return
             if c.error <= 48 or c.measurements >= 4:
                 point = early_identification(self.at, c.aim, c.poly)
-                # The mean location need not be the nearest identification
-                # point. Test 8 m short on this same leg if the fix is good;
-                # on a miss keep the entire polygon and the original stop.
-                if d > 8 and c.error <= 44 and abs(point - c.aim) < 8 and c.measurements > 1:
-                    self.move(c.aim + (self.at - c.aim) * (8 / d))
-                    if self.identify(c.channel):
-                        return
+                if c.error <= 44 and c.measurements > 1:
+                    site = advance_identification(self.at, c.aim, point, c.poly, self.q)
+                    if site != point:
+                        self.move(site)
+                        if self.identify(c.channel):
+                            return
                 self.move(point)
                 if self.identify(c.channel):
                     return
