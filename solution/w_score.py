@@ -1,4 +1,4 @@
-"""Reproducible, stop-clock scoring for W and archived policies."""
+"""Diagnostic runs outside the official set. For acceptance run flatbread_official.py."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def summary(rows: list[dict]) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--question", type=int, choices=(3, 4))
-    parser.add_argument("--seed", type=int, default=10000)
+    parser.add_argument("--seed", type=int, default=50001)
     parser.add_argument("--rounds", type=int, default=3000)
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--policy", type=Path, help="Archived flatbread_search.py to test")

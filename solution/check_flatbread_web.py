@@ -22,6 +22,13 @@ def check(url: str, executable: str | None) -> None:
         page.goto(url, wait_until="domcontentloaded")
         local = page.request.get(url.rstrip("/") + "/release.json").json()
         branch = local["branch"]
+        assert "flatbread_official.py" in local["modules"]
+        page.locator('a[href="official.html"]').click()
+        expect(page.locator("#start")).to_be_enabled()
+        expect(page.locator("#branch option")).to_have_text(["main", "W"])
+        page.select_option("#branch", "W")
+        expect(page.locator("#branch")).to_have_value("W")
+        page.locator('a[href="./"]').click()
         links = page.locator("nav a")
         expect(links).to_have_count(2)
         page.locator(f'a[href="play.html?branch={branch}"]').click()
@@ -93,7 +100,8 @@ def check(url: str, executable: str | None) -> None:
 
         page.route("**/release.json", update_release)
         page.locator("#create-game").get_by_text("第三问 · 全向", exact=True).click()
-        page.locator("#seed").fill("0")
+        series_seed = 61110
+        page.locator("#seed").fill(str(series_seed))
         page.locator("#new-series").click()
         expect(page.locator("#series")).to_be_visible(timeout=300_000)
         expect(page.locator("#new-series")).to_be_enabled()
@@ -101,7 +109,7 @@ def check(url: str, executable: str | None) -> None:
         expect(rows).to_have_count(10)
         assert release_requests == [updated_commit]
         cases = [line.split(" · ") for line in rows.all_inner_texts()]
-        assert [int(case[0]) for case in cases] == list(range(10))
+        assert [int(case[0]) for case in cases] == list(range(series_seed, series_seed + 10))
         assert all(len(set(case[1].split("/"))) == 1 for case in cases)
         passes = [case[-1] == "达标" for case in cases]
         longest = max((sum(1 for _ in run) for ok, run in groupby(passes) if ok), default=0)
@@ -111,7 +119,7 @@ def check(url: str, executable: str | None) -> None:
         expect(page.locator("#series-average")).to_contain_text("非 16 枚 · 7 局退出均值")
         rows.nth(6).click()
         replay = download_replay(page)
-        assert replay["scenario"]["seed"] == 6 and replay["result"]["threshold_seconds"] == 150
+        assert replay["scenario"]["seed"] == series_seed + 6 and replay["result"]["threshold_seconds"] == 150
         assert replay["algorithm_commit"] == updated_commit
 
         page.reload(wait_until="domcontentloaded")

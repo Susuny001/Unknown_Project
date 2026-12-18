@@ -39,7 +39,7 @@ class SimulatorTests(unittest.TestCase):
     def test_random_cases_are_reproducible_and_uniform_by_area(self):
         fractions = []
         directional_counts = []
-        for seed in range(80):
+        for seed in range(63000, 63080):
             for question in (3, 4):
                 scenario = generate(question, seed)
                 self.assertEqual(scenario, generate(question, seed))
@@ -57,8 +57,8 @@ class SimulatorTests(unittest.TestCase):
         self.assertAlmostEqual(directional_fraction, 0.5, delta=0.05)
 
     def test_binomial_mix_allows_both_extremes(self):
-        self.assertTrue(all(bread.direction_deg is not None for bread in generate(4, 3444).flatbreads))
-        self.assertTrue(all(bread.direction_deg is None for bread in generate(4, 12732).flatbreads))
+        self.assertTrue(all(bread.direction_deg is not None for bread in generate(4, 66823).flatbreads))
+        self.assertTrue(all(bread.direction_deg is None for bread in generate(4, 76736).flatbreads))
 
     def test_counts_every_action_until_contact_and_keeps_verification_separate(self):
         sim = Simulator(Scenario(3, 10, (Flatbread(2, (3, 4), 1000),)), log=True)

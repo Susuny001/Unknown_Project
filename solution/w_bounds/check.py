@@ -69,7 +69,7 @@ def bounds(exe, cases):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--seed", type=int, default=10000)
+    parser.add_argument("--seed", type=int, default=50001)
     parser.add_argument("--rounds", type=int, default=3000)
     parser.add_argument("--workers", type=int, default=3)
     args = parser.parse_args()

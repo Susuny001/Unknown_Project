@@ -3,8 +3,11 @@ import unittest
 from cmath import rect
 
 from flatbread_game import play_game
-from flatbread_search import Contact, Pilot, dot, plan_strip, row_covered, strip_centers
-from flatbread_simulator import Flatbread, Scenario, Simulator
+from flatbread_search import (
+    Contact, Pilot, branch_strip, covers_ring, dot, plan_strip, resize_ring,
+    row_covered, strip_centers,
+)
+from flatbread_simulator import Flatbread, Scenario, Simulator, generate
 
 
 class MixedViewTests(unittest.TestCase):
@@ -58,7 +61,7 @@ class MixedViewTests(unittest.TestCase):
         self.assertLess(min(dot(z, c.axis) for z in c.poly), 800)
 
     def test_directional_shadow_regression(self):
-        result = play_game(4, 10090)["result"]
+        result = play_game(4, 62037)["result"]
         self.assertTrue(result["complete"])
         tries = [a for a in result["actions"] if a["action"] == "identify" and a["channel"] == 18]
         self.assertLessEqual(len(tries), 5)
@@ -106,3 +109,50 @@ class StationAndStripTests(unittest.TestCase):
         shape = [-20-20j, 20-20j, 20+20j, -20+20j]
         self.assertFalse(row_covered(shape, shape))
         self.assertTrue(row_covered(shape, [z/2 for z in shape]))
+
+
+class FlexibleSweepTests(unittest.TestCase):
+    def test_extra_stop_preserves_every_prefix_cover(self):
+        # Near a cluster the saved walking distance can pay for a seventh sweep.
+        class CheckPrefix(Pilot):
+            def next_station(pilot, stations, tour):
+                before = pilot.scans[:]
+                super().next_station(stations, tour)
+                self.assertEqual(pilot.scans[:len(before)], before)
+                self.assertTrue(covers_ring(pilot.scans[1:] + stations))
+
+        for seed in (61250, 61267, 61296):
+            with self.subTest(seed=seed):
+                sim = Simulator(generate(3, seed), log=True)
+                pilot = CheckPrefix(sim.robot, 3)
+                pilot.run()
+                result = sim.result()
+                self.assertTrue(result["complete"])
+                self.assertEqual(len(pilot.scans), 8)
+                reads = {(a["position_m"], a["channel"]) for a in result["actions"]
+                         if a["action"] == "listen"}
+                for z in pilot.scans:
+                    for channel in pilot.unknown:
+                        self.assertIn(((z.real, z.imag), channel), reads)
+
+    def test_fully_covered_ring_needs_no_redundant_seventh_scan(self):
+        fixed = [rect(1230, j * math.tau / 6) for j in range(6)]
+        pending = [1100 + 20j]
+        off = resize_ring(pending, [0j, *fixed], pending[:], fixed[-1], 10)
+        self.assertTrue(covers_ring(fixed))
+        self.assertEqual((pending, off), ([], []))
+
+    def test_strip_order_preserves_all_original_fallback_positions(self):
+        for length in (53., 74., 116., 149.):
+            poly = [0j, .2 * length - 6j, length + 0j, .85 * length + 6j]
+            for at in (complex(.5 * length, 280), complex(.7 * length, -280)):
+                initial = plan_strip(poly, strip_centers(poly, 6), at, length)
+                order = branch_strip(poly, initial[:], at, length * .55 + 1j)
+                self.assertTrue(set(initial).issubset(order))
+                self.assertTrue(row_covered(poly, order))
+                if length == 53:
+                    self.assertNotIn(order[0], initial)
+
+    def test_degenerate_strip_keeps_its_order(self):
+        fallback = [12+0j, 40+0j]
+        self.assertEqual(branch_strip([0j, 50+0j], fallback, 20+300j, 25+0j), fallback)

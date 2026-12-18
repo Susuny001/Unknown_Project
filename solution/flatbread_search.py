@@ -459,6 +459,91 @@ def row_link(poly, a, b):
     return True
 
 
+def strip_bands(poly, count):
+    """Horizontal cross sections of the convex region, for pricing only."""
+    low, high = min(z.imag for z in poly), max(z.imag for z in poly)
+    if high - low < 1e-5:
+        return []
+    bands = []
+    for i in range(count):
+        y = low + (high - low) * (i + 0.5) / count
+        xs = []
+        for j, p in enumerate(poly):
+            q = poly[j - 1]
+            if min(p.imag, q.imag) <= y < max(p.imag, q.imag):
+                xs.append(p.real + (q.real - p.real) * ((y - p.imag) / (q.imag - p.imag)))
+        if len(xs) >= 2:
+            bands.append((min(xs), max(xs), y))
+    return bands
+
+
+def distance_integral(x, y):
+    """Integral of hypot(x, y) with respect to x, for y >= 0."""
+    if y < 1e-7:
+        return 0.5 * x * abs(x)
+    return 0.5 * (x * sqrt(x*x + y*y) + y*y * asinh(x/y))
+
+
+def branch_strip(poly, centers, at, aim):
+    """Compare the two tails after a central first identification.
+
+    Any tested order retains all original sites. A first try near the aim
+    can split the unknown part of a strip in two. Price only still-unseen
+    intervals on each band, including the walk from first hit to food.
+    Band approximations affect the order, never the coverage guarantee.
+    """
+    bands = strip_bands(poly, 3)
+    if not bands:
+        return centers
+    rows = [centers]
+
+    def add(start):
+        left = [p for p in centers if p.real < start.real and abs(p-start) > 1]
+        right = [p for p in centers if p.real >= start.real and abs(p-start) > 1]
+        # Defer near-duplicates rather than dropping any original disk.
+        tail = [p for p in centers if p != start and abs(p-start) <= 1]
+        rows.append([start, *reversed(left), *right, *tail])
+        if left and right:
+            rows.append([start, *right, *reversed(left), *tail])
+
+    for p in centers[1:]:
+        add(p)
+    direction = (at - aim) / max(1., abs(at - aim))
+    for dx in (-9., 0., 9.):
+        for off in (2., 8.):
+            add(aim + dx + direction * off)
+
+    best = float("inf")
+    chosen = centers
+    for row in rows:
+        previous = at
+        cost = distance = 0.
+        remaining = bands
+        for p in row:
+            unseen = []
+            distance += abs(p - previous) + 15  # three seconds per try
+            previous = p
+            for lo, hi, y in remaining:
+                d = abs(y - p.imag)
+                h = sqrt(max(0., IDENTIFY_RADIUS**2 - d*d))
+                a, b = max(lo, p.real - h), min(hi, p.real + h)
+                if a >= b:
+                    unseen.append((lo, hi, y))
+                    continue
+                cost += (distance * (b-a) + distance_integral(b-p.real, d)
+                         - distance_integral(a-p.real, d))
+                if lo < a:
+                    unseen.append((lo, a, y))
+                if hi > b:
+                    unseen.append((b, hi, y))
+            remaining = unseen
+            if not remaining or cost >= best:
+                break
+        if not remaining and cost < best:
+            best, chosen = cost, row
+    return chosen
+
+
 def plan_strip(poly, centers, at, length):
     """Price earlier identification stops without weakening the row cover.
 
@@ -478,26 +563,9 @@ def plan_strip(poly, centers, at, length):
     # Uniform area is a scheduling approximation. Within each horizontal
     # slice integrate the cost exactly, including the final walk after a hit.
     low, high = min(z.imag for z in poly), max(z.imag for z in poly)
-    if high - low < 1e-5:
-        return centers
-    bands = []
-    for i in range(5):
-        y = low + (high - low) * (i + 0.5) / 5
-        xs = []
-        for j, p in enumerate(poly):
-            q = poly[j - 1]
-            if min(p.imag, q.imag) <= y < max(p.imag, q.imag):
-                xs.append(p.real + (q.real - p.real) * ((y - p.imag) / (q.imag - p.imag)))
-        if len(xs) >= 2:
-            bands.append((min(xs), max(xs), y))
+    bands = strip_bands(poly, 5)
     if not bands:
         return centers
-
-    def primitive(x, y):
-        # Integral of hypot(x, y) with respect to x, for y >= 0.
-        if y < 1e-7:
-            return 0.5 * x * abs(x)
-        return 0.5 * (x * sqrt(x*x + y*y) + y*y * asinh(x/y))
 
     # Each state stores total cost weighted by area, chosen sites, and
     # the still-unidentified mass and first uncovered x of each slice.
@@ -534,7 +602,7 @@ def plan_strip(poly, centers, at, length):
                         break
                     if r > l:
                         d = abs(y - t.imag)
-                        cost += primitive(r - t.real, d) - primitive(l - t.real, d)
+                        cost += distance_integral(r - t.real, d) - distance_integral(l - t.real, d)
                 else:
                     if cost < best:
                         best, chosen = cost, path + [t]
@@ -792,6 +860,102 @@ def forecast_stop(stations, scans, tour, at, found):
     return proposals[costs.index(min(costs))]
 
 
+def price_tail(at, stations, tour, samples, fixed_cost, expected, occupied):
+    """Price travel, extra sweeps, and first sightings in the unseen annulus."""
+    sites = iter(stations)
+    points = [p.aim if isinstance(p, Contact) else next(sites) for p in tour]
+    ids = [i for i, p in enumerate(tour) if not isinstance(p, Contact)]
+    legs = [abs(a - b) for a, b in zip(points, points[1:])]
+    cost = abs(points[0] - at) + sum(legs) + len(stations) * fixed_cost
+    extra = delay = mass = 0.
+    for x, upper in samples:
+        mass += upper - MIN_RECEPTION
+        dist = [abs(x - p) for p in points]
+        suffix = [dist[-1]] * len(points)
+        for i in reversed(range(len(legs))):
+            suffix[i] = min(suffix[i+1], dist[i] + dist[i+1] - legs[i])
+        for count, j in enumerate(ids):
+            threshold = max(MIN_RECEPTION, dist[j])
+            if threshold < upper:
+                extra += (upper - threshold) * suffix[j]
+                delay += (upper - threshold) * 30 * count
+                upper = threshold
+                if upper <= MIN_RECEPTION:
+                    break
+    if mass:
+        cost += (extra * occupied + delay * expected) / mass
+    return cost
+
+
+def resize_ring(stations, scans, tour, at, found):
+    """Trade an extra sweep against a shorter walk through known contacts.
+
+    Only the uncovered sector can change. Align its bisectors, redistribute
+    the visits, then relax the new sites. Both before and after relaxation
+    an independent full-ring test guards the seam with the frozen prefix.
+    """
+    fixed = scans[1:]
+    k = len(stations)
+    if not fixed or not k:
+        return tour
+    if len(fixed) >= 6 and covers_ring(fixed):
+        stations.clear()
+        return []
+
+    sense = 1 if phase(stations[0] / fixed[-1]) > 0 else -1
+    start = phase(fixed[-1]) + sense * span(fixed[-1])
+    width = ((phase(fixed[0]) - start) * sense - span(fixed[0])) % tau
+    limit = 2 * acos(sqrt(1 - (RANGE / ARENA_RADIUS)**2)) - 1e-5
+    options = [m for m in (k - 1, k + 1)
+               if 1 <= m <= 7 - len(fixed) and width < m * limit]
+    if not options:
+        return tour
+
+    axis = stations[0] / abs(stations[0])
+    samples = []
+    for p in annulus_samples():
+        x = p * axis
+        upper = min(MAX_RECEPTION, min(abs(x - s) for s in scans))
+        if upper > MIN_RECEPTION:
+            samples.append((x, upper))
+    mass = sum(u - MIN_RECEPTION for _, u in samples)
+    fraction = 1 - MIN_RECEPTION**2 / ARENA_RADIUS**2
+    miss = fraction * mass / (len(annulus_samples()) * (MAX_RECEPTION - MIN_RECEPTION))
+
+    # Estimate extra passes on empty channels in scored games. Unseen
+    # contacts still need a visit even when the sixteenth signal appears.
+    lower = max(10, found)
+    weights = [(n - found, comb(n, found) * miss**(n - lower))
+               for n in range(lower, MAX_FLATBREADS)]
+    if not weights:
+        return tour
+    expected = sum(n * w for n, w in weights) / sum(w for _, w in weights)
+    occupied = pending_sectors(found, miss, k)
+    fixed_cost = 30 * (len(CHANNELS) - found - expected - .5)
+    args = samples, fixed_cost, expected, occupied
+    best = price_tail(at, stations, tour, *args)
+    targets = [t for t in tour if isinstance(t, Contact)]
+    for m in options:
+        half = width / (2 * m)
+        unit, lo, hi = dimensions(start, half, sense)
+        if lo >= hi:
+            continue
+        radius = min(hi, max(lo, 1150.))
+        locs = [unit * rect(radius, sense * i * 2 * half) for i in range(m)]
+        if not covers_ring(fixed + locs):
+            continue
+        path = [locs[0]] + interleave(locs[0], locs[1:], targets, limit=5)
+        flex(locs, scans, path, at)
+        if not covers_ring(fixed + locs):
+            continue
+        cost = price_tail(at, locs, path, *args)
+        if cost + 20 < best:
+            best = cost
+            stations[:] = locs
+            tour = path
+    return tour
+
+
 def pattern(question):
     if question == 3:
         return [rect(1230, i * tau / 6) for i in range(6)]
@@ -1012,6 +1176,15 @@ class Pilot:
                 continue
             if abs(self.at - c.aim) > 1110 and abs(across) > 370:
                 continue
+            if self.q == 3:
+                # A second bearing almost parallel to the first can leave
+                # nearly the whole depth unresolved. Estimate the shrinkage
+                # with a synthetic central ray, never a real observation.
+                direction = c.aim - self.at
+                if abs(direction) > 1:
+                    trial = rays(c.poly, self.at, direction / abs(direction))
+                    if trial and max(abs(z - c.aim) for z in trial) > .84 * max(1., c.error):
+                        continue
             self.probe(c, station_queue)
 
     def beam_step(self, goal, fresh):
@@ -1298,16 +1471,10 @@ class Pilot:
         local = [(z - start) / u for z in c.poly]
         centers = strip_centers(local, limit)
         centers = plan_strip(local, centers, (self.at - start) / u, length)
-        # A broadside approach to a short strip need not touch an end
-        # first. Try the central mass, keeping the original full strip if
-        # it misses. Do not overshoot if already beside the intended point.
-        if 1 < len(centers) <= 4 and length < 95:
+        if 1 < len(centers) <= 5 and length < 165:
             ray = (self.at - c.aim) / u
-            if abs(ray.real) < 0.65 * abs(ray):
-                delta = self.at - c.aim
-                self.move(c.aim + delta * min(1, 6 / abs(delta)))
-                if self.identify(c.channel):
-                    return True
+            if abs(ray.real) < 0.85 * abs(ray):
+                centers = branch_strip(local, centers, (self.at-start)/u, (c.aim-start)/u)
         for t in centers:
             target = start + u * t
             if len(centers) == 1:
@@ -1431,6 +1598,13 @@ class Pilot:
                 t = end * fraction
                 x = center + t * u
                 samples.append((t, x, weight, c.heading_window(x)))
+        # Range and the unknown emitting half-plane reweight the depth
+        # estimates. Retain some original weight even at unlikely depths.
+        masses = [w * c.location_mass(x) for _, x, w, _ in samples]
+        total = sum(masses)
+        if total > 1e-8:
+            samples = [(t, x, .20 * w + .80 * m / total, window)
+                       for (t, x, w, window), m in zip(samples, masses)]
         misses = [(p - center) / u for p in c.absent]
 
         def cost(y):
@@ -1663,8 +1837,11 @@ class Pilot:
 
     def next_station(self, stations, tour):
         if self.q == 3:
-            stations[0] = forecast_stop(stations, self.scans, tour, self.at,
-                                        len(CHANNELS) - len(self.unknown))
+            found = len(CHANNELS) - len(self.unknown)
+            tour = resize_ring(stations, self.scans, tour, self.at, found)
+            if not stations:
+                return
+            stations[0] = forecast_stop(stations, self.scans, tour, self.at, found)
         self.move(stations.pop(0))
         self.station()
 
