@@ -11,6 +11,7 @@ MODULES = (
     "flatbread_game.py",
     "flatbread_simulator.py",
     "flatbread_search.py",
+    "flatbread_official.py",
 )
 
 
@@ -26,7 +27,7 @@ def build(output: Path, branch: str | None = None) -> None:
     output.mkdir(parents=True, exist_ok=True)
     for name in ("app.js", "styles.css"):
         shutil.copyfile(ROOT / "replay_ui" / name, output / name)
-    for name in ("online.js", "online-worker.js"):
+    for name in ("online.js", "online-worker.js", "official.html", "official.js", "official-worker.js"):
         shutil.copyfile(ROOT / "replay_web" / name, output / name)
     html = (ROOT / "replay_ui" / "index.html").read_text(encoding="utf-8")
     html = html.replace('href="styles.css"', f'href="styles.css?v={commit}"', 1)
