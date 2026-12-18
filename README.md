@@ -34,7 +34,9 @@ python solution/flatbread_official.py --jobs 4
 ## 验证与复现
 
 - 求解器为 [flatbread_search.py](solution/flatbread_search.py) 中的 `solve(robot, question)`。只用公开操作，不读地图和随机种子。
-- [官方脚本](solution/flatbread_official.py) 与 Pages 一键评测共用分块求解函数。网页从 main 加载模拟器，选 W 时按提交号取得 W 求解器。开始前可核对页面版本。更新后在新页面重新开始，正在运行的批次保持原版本。
+- [官方脚本](solution/flatbread_official.py) 与 Pages 一键评测共用分块求解函数。网页统一从 main 加载模拟器。每次部署打包当时的 W 和 Python 运行环境，选 W 后再核对分支的最新提交。GitHub 限流或外网资源不可用时，页面标明本地版本和实际提交号，仍使用 W。更新后在新页面重新开始，正在运行的批次保持原版本。
+- 禁用浏览器存储时，页面临时保留最近 30 局，可以照常回放和下载。关闭前请先下载需要的记录。
+- 发布 W 后，在 main 运行已有的 Pages 部署工作流刷新站内副本。用 `python solution/build_flatbread_web.py --output /tmp/replay --bundle` 可以在本地检查打包版本。
 - [W3](archive/W3-856a9bc0/)、[W2](archive/W2-5c1415ee/)、[W1](archive/W1-7317a986/) 与 [接手基线](archive/main-bb198691/) 的归档保留求解器和替换理由。更早归档中的小样本数据只记录当时的实验。
 - 下列诊断命令使用正式集合以外的地图。[独立几何下界](solution/w_bounds/README.md) 只用于分析特定样本，不计为算法成绩。
 

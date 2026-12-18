@@ -1,52 +1,8 @@
 "use strict";
 (() => {
-  const repo = "Susuny001/Unknown_Project", sha = /^[0-9a-f]{40}$/;
-  let pinned;
-  async function remotePolicy(branch) {
-    if (pinned && Date.now() < pinned.expires) return pinned;
-    const response = await fetch(`https://api.github.com/repos/${repo}/git/ref/heads/${branch}`, {
-      cache: "no-cache", signal: AbortSignal.timeout(12000),
-    });
-    if (!response.ok) throw new Error(`无法查询 ${branch} 分支（HTTP ${response.status}），请稍后重试。`);
-    const ref = await response.json();
-    const commit = ref.object?.sha;
-    if (!sha.test(commit) || ref.ref !== `refs/heads/${branch}`) throw new Error("分支版本信息无效。");
-    if (pinned?.commit === commit) {
-      pinned.expires = Date.now() + 60000;
-      return pinned;
-    }
-    for (const prefix of [`https://raw.githubusercontent.com/${repo}/${commit}`,
-                          `https://cdn.jsdelivr.net/gh/${repo}@${commit}`]) {
-      try {
-        const source = await fetch(`${prefix}/solution/flatbread_search.py`, { signal: AbortSignal.timeout(12000) });
-        if (!source.ok) continue;
-        const policy = await source.text();
-        if (!policy.includes("def solve(")) continue;
-        pinned = { commit, policy, expires: Date.now() + 60000 };
-        return pinned;
-      } catch { /* Try the other host with the same commit. */ }
-    }
-    throw new Error(`无法加载 ${branch} 算法，请重试。`);
-  }
-
-
   const $ = id => document.getElementById(id);
   const size = 15000;
-  async function bundle(branch) {
-    pinned = null;
-    const response = await fetch("./release.json", {cache:"no-cache", signal:AbortSignal.timeout(12000)});
-    if (!response.ok) throw new Error("版本加载失败");
-    const release = await response.json();
-    if (!sha.test(release.commit) || !release.modules?.["flatbread_official.py"]) throw new Error("部署缺少评测模块");
-    const simulator = release.commit;
-    if ((release.branch || "main") !== branch) {
-      const remote = await remotePolicy(branch);
-      release.modules["flatbread_search.py"] = remote.policy;
-      release.commit = remote.commit;
-    }
-    return {...release, simulator};
-  }
-  function run(modules) {
+  function run({ modules, simulator, runtime }) {
     const jobs = [];
     for (const q of [3,4]) for (let i=1;i<=size;i+=96) jobs.push([q,i,Math.min(i+96,size+1)]);
     const work = [];
@@ -62,7 +18,7 @@
       const pool = Math.max(1,Math.min(4,(navigator.hardwareConcurrency || 2)-1));
       for (let i=0;i<pool;i++) {
         let worker;
-        try { worker=new Worker("./official-worker.js"); }
+        try { worker=new Worker(`./official-worker.js?v=${simulator}${runtime ? "&local" : ""}`); }
         catch(e) { finish(e); return; }
         work.push(worker);
         let active;
@@ -98,9 +54,10 @@
     $("status").textContent="加载算法与本地运行环境…";
     try {
       const branch=$("branch").value;
-      const release=await bundle(branch);
-      $("version").textContent=`算法 ${branch} ${release.commit} · 模拟器 ${release.simulator}`;
-      const rows=await run(release.modules);
+      const release=await window.flatbreadRelease(branch, true);
+      if (!release.modules["flatbread_official.py"]) throw new Error("部署缺少评测模块");
+      $("version").textContent=`算法 ${branch} ${release.commit}${release.fallback ? "（本地版本，无法核对最新提交）" : ""} · 模拟器 ${release.simulator}`;
+      const rows=await run(release);
       let valid=true;
       for (const q of [3,4]) {
         const s=[0,0,0,0,0,0];
@@ -118,4 +75,5 @@
       $("branch").disabled=false;
     }
   };
+  $("start").disabled = false;
 })();

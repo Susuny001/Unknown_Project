@@ -189,6 +189,33 @@ def check(url: str, executable: str | None) -> None:
         bundle = page.evaluate("() => window.replayOnline.loadRelease()")
         assert bundle["modules"]["flatbread_search.py"] == source
         assert bundle["modules"]["flatbread_simulator.py"] == local["modules"]["flatbread_simulator.py"]
+        if "policies" in local:
+            # Exercise a packaged W game without GitHub, a CDN or browser
+            # storage. A failure to save must not prevent playback/download.
+            isolated = browser.new_page(accept_downloads=True)
+            isolated.route("https://api.github.com/**", lambda route: route.abort())
+            isolated.route("https://raw.githubusercontent.com/**", lambda route: route.abort())
+            isolated.route("https://*.jsdelivr.net/**", lambda route: route.abort())
+            isolated.add_init_script("""
+                Object.defineProperty(AbortSignal, "timeout", {value: undefined});
+                Object.defineProperty(window, "indexedDB", {
+                    get() { throw new DOMException("Storage disabled", "SecurityError"); }
+                });
+            """)
+            expected = local["commit"] if branch == "W" else local["policies"]["W"]["commit"]
+            isolated.goto(url.rstrip("/") + "/play.html?branch=W", wait_until="domcontentloaded")
+            isolated.locator("#seed").fill("72017")
+            isolated.locator("#new-game").click()
+            expect(isolated.locator("#download")).to_be_visible(timeout=120_000)
+            isolated.locator("#finish").click()
+            packaged = download_replay(isolated)
+            assert packaged["algorithm_commit"] == expected
+            assert packaged["algorithm_branch"] == "W" and packaged["result"]["complete"]
+            assert packaged["simulator_commit"] == local["commit"]
+            expect(isolated.locator("#history-count")).to_have_text("1 局")
+            isolated.locator("#history button").click()
+            expect(isolated.locator("#message")).to_be_empty()
+            isolated.close()
         browser.close()
 
 
