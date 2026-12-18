@@ -1,18 +1,10 @@
 "use strict";
 
-const runtimes = [
-  "https://fastly.jsdelivr.net/pyodide/v0.27.7/full/",
-  "https://cdn.jsdelivr.net/pyodide/v0.27.7/full/",
-];
+importScripts("./runtime.js" + self.location.search);
 let engine;
 
-async function loadRuntime(modules, runtime) {
-  importScripts(`${runtime}pyodide.js`);
-  const python = await loadPyodide({ indexURL: runtime });
-  await python.loadPackage("numpy");
-  for (const [name, source] of Object.entries(modules)) {
-    python.FS.writeFile(`/home/pyodide/${name}`, source);
-  }
+async function prepare(modules) {
+  const python = await loadFlatbreadRuntime(modules);
   python.runPython(`
 import json
 import sys
@@ -29,15 +21,6 @@ def encode_custom(payload):
     game: python.globals.get("encode_game"),
     custom: python.globals.get("encode_custom"),
   };
-}
-
-async function prepare(modules) {
-  let failure;
-  for (const runtime of runtimes) {
-    try { return await loadRuntime(modules, runtime); }
-    catch (error) { failure = error; }
-  }
-  throw failure || new Error("模拟器加载失败，请重试。");
 }
 
 self.onmessage = async ({ data: { id, question, seed, custom, modules } }) => {
