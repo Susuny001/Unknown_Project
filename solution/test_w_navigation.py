@@ -1,11 +1,14 @@
 import math
 import unittest
-from cmath import rect
+from cmath import phase, rect
+from itertools import product
+from unittest.mock import patch
 
 from flatbread_game import play_game
+from test_flatbread_search import covers_directions
 from flatbread_search import (
     Contact, Pilot, branch_strip, covers_ring, dot, plan_strip, resize_ring,
-    row_covered, strip_centers,
+    RING_SHIFTS, pattern, row_covered, strip_centers,
 )
 from flatbread_simulator import Flatbread, Scenario, Simulator, generate
 
@@ -156,3 +159,54 @@ class FlexibleSweepTests(unittest.TestCase):
     def test_degenerate_strip_keeps_its_order(self):
         fallback = [12+0j, 40+0j]
         self.assertEqual(branch_strip([0j, 50+0j], fallback, 20+300j, 25+0j), fallback)
+
+
+class InnerShiftTests(unittest.TestCase):
+    def test_every_compatible_endpoint_combination_covers_the_continuous_arena(self):
+        # For any fixed source and orientation, the set of receivers that
+        # hear it is convex (a disk intersected with a half-plane). With all
+        # but one receiver fixed, any source missed by the other receivers
+        # must be heard at both endpoints, hence along the entire segment.
+        # Induction then covers independent interpolation of each receiver.
+        checked = 0
+        for changes in product(*[(0j, *row) for row in RING_SHIFTS]):
+            if any(a and b for a, b in zip(changes, changes[1:])):
+                continue
+            stations = pattern(4)
+            for i, change in enumerate(changes):
+                stations[i] += change
+            self.assertTrue(covers_directions([0j] + stations), changes)
+            checked += 1
+        self.assertEqual(checked, 97)
+
+    def test_shift_and_mirror_keep_the_previous_scans_fixed(self):
+        seen = set()
+        for turn in (1, rect(1, .612)):
+            for reflected in (False, True):
+                sites = [turn * (s.conjugate() if reflected else s) for s in pattern(4)]
+                pilot = Pilot(Simulator(generate(4, 72150)).robot, 4)
+                pilot.scans = [0j]
+                for i, row in enumerate(RING_SHIFTS):
+                    prior = pilot.scans[:]
+                    # Contacts on opposite sides of the insert force a gain
+                    # at each unlocked site. Mirror about the *moved* site.
+                    before = sites[0]
+                    direction = phase(sites[1] / before) * phase(pattern(4)[i+1] / pattern(4)[i])
+                    frame = before / (pattern(4)[i].conjugate() if direction < 0 else pattern(4)[i])
+                    target = before + frame * (row[0].conjugate() if direction < 0 else row[0])
+                    c = Contact(1, 0j, 1+0j, [], 4)
+                    c.aim = target
+                    pilot.at = target
+                    pilot.shift_ring(sites, [before, c, *sites[1:]])
+                    self.assertEqual(prior, pilot.scans)
+                    if i % 2:
+                        self.assertEqual(before, sites[0])
+                    else:
+                        self.assertAlmostEqual(abs(sites[0] - target), 0.)
+                        seen.add(i)
+                    pilot.scans.append(sites.pop(0))
+                    if i == 0:
+                        with patch.object(pilot, 'survey_cost', side_effect=[0., 1.]):
+                            pilot.orient_second(sites)
+                    self.assertTrue(covers_directions(pilot.scans + sites))
+        self.assertEqual(seen, {0, 2, 4})

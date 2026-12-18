@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from cmath import phase, rect
 from functools import lru_cache
-from math import acos, asinh, ceil, comb, cos, pi, radians, sin, sqrt, tan, tau
+from math import acos, asinh, ceil, comb, cos, exp, pi, radians, sin, sqrt, tan, tau
 
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
@@ -278,7 +278,7 @@ class Contact:
             self.trim_directional()
             self.center()
 
-    def location_mass(self, x):
+    def location_mass(self, x, extra=None):
         """Relative likelihood at a point in the bearing polygon, for routing only.
 
         Marginalize the unknown radius over [1000, 1500]. For Q4 the two
@@ -287,7 +287,8 @@ class Contact:
         """
         if abs(x) > ARENA_RADIUS:
             return 0.0
-        low = max(MIN_RECEPTION, max(abs(p - x) for p in self.positive))
+        positive = self.positive if extra is None else [*self.positive, extra]
+        low = max(MIN_RECEPTION, max(abs(p - x) for p in positive))
         if low >= MAX_RECEPTION:
             return 0.0
         upper = MAX_RECEPTION
@@ -308,7 +309,7 @@ class Contact:
         if abs(axis) < 1e-8:
             return mass
         left, right = -pi / 2, pi / 2
-        for p in self.positive[1:]:
+        for p in positive[1:]:
             theta = phase((p - x) / axis)
             left = max(left, theta - pi / 2)
             right = min(right, theta + pi / 2)
@@ -326,6 +327,20 @@ class Contact:
             if left >= right:
                 return mass
         return mass + (MAX_RECEPTION - low) * (right - left) / tau
+
+    def side_probability(self, site):
+        """First-bearing forecast only; a low estimate never excludes a site."""
+        depths = [dot(z - self.origin, self.axis) for z in self.poly]
+        lo, hi = min(depths), max(depths)
+        total = hit = 0.
+        for i in range(7):
+            depth = lo + (hi - lo) * (i + .5) / 7
+            if depth <= 0:
+                continue
+            z = self.origin + depth * self.axis
+            total += depth * self.location_mass(z)
+            hit += depth * self.location_mass(z, site)
+        return hit / total if total > 1e-8 else 1.
 
     def center(self):
         """Use triangle quadrature to steer to the likely part of a broad fix.
@@ -482,6 +497,263 @@ def distance_integral(x, y):
     if y < 1e-7:
         return 0.5 * x * abs(x)
     return 0.5 * (x * sqrt(x*x + y*y) + y*y * asinh(x/y))
+
+
+def advance_identification(at, aim, stop, poly):
+    """Offer a single early look, never removing the planned stop on a miss.
+
+    The cheap extra identification competes with a possible return
+    trip. Price its hit disk on cross sections along the longest axis of
+    the feasible polygon. Section weights estimate travel only, not cover.
+    """
+    distance = abs(at - aim)
+    base = abs(stop - aim)
+    default = stop
+    if distance > 8. and base < 8.:
+        default = aim + (at - aim) * (8 / distance)
+    if distance < 2. or base >= min(distance - 1.e-6, 17.):
+        return stop
+    axis = max((x - y for x in poly for y in poly), key=abs)
+    if abs(axis) < 1.e-6:
+        return default
+    axis /= abs(axis)
+    bands = strip_bands([(x - aim) / axis for x in poly], 5)
+    total = sum(hi - lo for lo, hi, _ in bands)
+    if total < 1.e-5:
+        return default
+    approach = (at - aim) / (axis * distance)
+    end = base * approach
+    best = 0.
+    target = stop
+    for t in range(2, 19, 2):
+        if t <= base or t > distance:
+            continue
+        for side in (0., 2., -2.):
+            p = complex(t, side) * approach
+            # Initially count every early test as a miss (3 s = 15 m).
+            via = abs(p - end) + 15.
+            saving = (distance - base - abs(distance*approach - p) - via) * total
+            for lo, hi, y in bands:
+                dy = abs(y - p.imag)
+                if dy >= IDENTIFY_RADIUS:
+                    continue
+                dx = sqrt(IDENTIFY_RADIUS**2 - dy**2)
+                a = max(lo, p.real - dx)
+                b = min(hi, p.real + dx)
+                if a >= b:
+                    continue
+                # On this chord the early look succeeds. Replace the
+                # return leg and the old approach by direct collection.
+                ey = abs(y - end.imag)
+                saving += (b - a) * via
+                saving += distance_integral(b-end.real, ey) - distance_integral(a-end.real, ey)
+                saving -= distance_integral(b-p.real, dy) - distance_integral(a-p.real, dy)
+            if saving > best:
+                best = saving
+                target = aim + axis*p
+    return target
+
+
+def price_row_order(poly, sites, at, aim):
+    """Plan early identifications without losing the original cover.
+
+    Every possible success stops the search for this contact. A sequence
+    of misses leaves exactly the area outside all disks in its mask, so
+    the order of those misses is irrelevant after reaching the same site.
+    """
+    if not 2 <= len(sites) <= 5:
+        return sites
+    points = list(sites)
+    toward = (at - aim) / max(1., abs(at - aim))
+    for along, side in ((0., 6.), (-11., 4.), (11., 2.)):
+        p = aim + along + side*toward
+        if all(abs(p-q) > 2. for q in points):
+            points.append(p)
+    n = len(points)
+
+    # Partition each section at every disk boundary. Each subinterval has
+    # one hit mask. Integrate its mass and the distance from each hit site.
+    bins = {}
+    for lo, hi, y in strip_bands(poly, 5):
+        cuts = [lo, hi]
+        for p in points:
+            dy = abs(y - p.imag)
+            if dy < IDENTIFY_RADIUS:
+                dx = sqrt(IDENTIFY_RADIUS**2 - dy**2)
+                cuts.extend(x for x in (p.real - dx, p.real + dx) if lo < x < hi)
+        cuts.sort()
+        for a, b in zip(cuts, cuts[1:]):
+            if b - a < 1.e-7:
+                continue
+            mid = complex((a+b)*.5, y)
+            ids = [j for j, p in enumerate(points) if abs(p-mid) <= IDENTIFY_RADIUS]
+            if not ids:
+                return sites
+            mask = sum(1 << j for j in ids)
+            if mask not in bins:
+                bins[mask] = [0.] * (n+1)
+            bucket = bins[mask]
+            bucket[n] += b-a
+            for j in ids:
+                p = points[j]
+                dy = abs(y - p.imag)
+                bucket[j] += (distance_integral(b-p.real, dy)
+                              - distance_integral(a-p.real, dy))
+    if not bins:
+        return sites
+
+    # State = attempted subset and last position. Charge the walk and
+    # identification to all surviving points, then collection only to the
+    # hits. Site n is the approach position. There are at most eight disks.
+    cost = [[abs(x-y) + 15. for x in points] for y in points + [at]]
+    paths = {0: {n: (0., ())}}
+    best, chosen = float("inf"), None
+    for used in range(1 << n):
+        if used not in paths:
+            continue
+        remaining = 0.
+        pickup = [0.] * n
+        for mask, bucket in bins.items():
+            if mask & used:
+                continue
+            remaining += bucket[n]
+            for j in range(n):
+                pickup[j] += bucket[j]
+        for last, (value, path) in paths[used].items():
+            if value >= best:
+                continue
+            if remaining < 1.e-9:
+                best, chosen = value, path
+                continue
+            for j, leg in enumerate(pickup):
+                if leg <= 0.:
+                    continue
+                trial = value + remaining * cost[last][j] + leg
+                if trial >= best:
+                    continue
+                nxt = paths.setdefault(used | (1 << j), {})
+                if j not in nxt or trial < nxt[j][0]:
+                    nxt[j] = trial, path + (j,)
+
+    if not chosen:
+        return sites
+    # The bands were for pricing only. A miss on every priced point
+    # must still be followed by every untried site in the certified row.
+    return [points[j] for j in chosen] + [p for j, p in enumerate(sites) if j not in chosen]
+
+
+def refine_look(poly, sites, at, density):
+    """Choose where to make an early close-range test on a short approach."""
+    if not 2 <= len(sites) <= 7:
+        return sites
+    radius2 = IDENTIFY_RADIUS**2
+    # Keep the current order as a fall-back. Bins record which pickup
+    # in that order would be the first to hit each still possible point.
+    live = strip_bands(poly, 7)
+    path = list(sites)
+    for index in range(min(len(sites) - 1, 2)):
+        first = path[index]
+        fallback = path[index + 1:] + [first]
+        start = fallback[0]
+        extra = weight = 0.
+        parts = live
+        previous = start
+        bins = []
+        for p in fallback:
+            extra += abs(p - previous) + 15.
+            previous = p
+            unmet = []
+            for lo, hi, y in parts:
+                h = abs(y - p.imag)
+                side = radius2 - h*h
+                if side <= 0.:
+                    unmet.append((lo, hi, y))
+                    continue
+                dx = sqrt(side)
+                a, b = max(p.real - dx, lo), min(p.real + dx, hi)
+                if a >= b:
+                    unmet.append((lo, hi, y))
+                    continue
+                if lo < a:
+                    unmet.append((lo, a, y))
+                if hi > b:
+                    unmet.append((b, hi, y))
+                w = density(complex(.5 * (a+b), y))
+                if w > 0.:
+                    weight += (b-a) * w
+                    bins.append((a,b,y,p.real,h,extra,w,
+                                 distance_integral(a-p.real,h),distance_integral(b-p.real,h)))
+            parts = unmet
+            if not parts:
+                break
+        if parts or weight < 1e-7:
+            break
+
+        def cost(point):
+            # Each chord intercepted here avoids its entire detour in the
+            # fallback. Only its two endpoints can change from one proposal.
+            via = abs(start - point)
+            value = (abs(point - at) + via) * weight
+            x, py = point.real, point.imag
+            for lo, hi, y, old, h, extra, w, base_lo, base_hi in bins:
+                dy = abs(y - py)
+                side = radius2 - dy*dy
+                if side <= 0.:
+                    continue
+                dx = sqrt(side)
+                a, b = x-dx, x+dx
+                if a >= hi or b <= lo:
+                    continue
+                if a <= lo:
+                    a = lo
+                else:
+                    base_lo = distance_integral(a-old,h)
+                if b >= hi:
+                    b = hi
+                else:
+                    base_hi = distance_integral(b-old,h)
+                value -= w * ((b-a)*(via + extra) + base_hi - base_lo
+                              + distance_integral(a-x,dy) - distance_integral(b-x,dy))
+            return value
+
+        chosen, best = first, cost(first)
+        for step in (5.0, 2.0, 1.0):
+            center = chosen
+            for d in (step, -step):
+                z = center + d
+                val = cost(z)
+                if val < best:
+                    chosen, best = z, val
+            center = chosen
+            for d in (step*1j, -step*1j):
+                z = center + d
+                val = cost(z)
+                if val < best:
+                    chosen, best = z, val
+        if chosen != first:
+            path[index] = chosen
+            path.append(first)
+        if index + 1 < min(len(sites) - 1, 2):
+            remain = []
+            for lo, hi, y in live:
+                side = radius2 - (y-chosen.imag)**2
+                if side <= 0.:
+                    remain.append((lo,hi,y))
+                    continue
+                dx = sqrt(side)
+                a, b = chosen.real-dx, chosen.real+dx
+                if a >= hi or b <= lo:
+                    remain.append((lo,hi,y))
+                else:
+                    if lo < a:
+                        remain.append((lo,a,y))
+                    if b < hi:
+                        remain.append((b,hi,y))
+            if not remain:
+                break
+            live = remain
+        at = chosen
+    return path
 
 
 def branch_strip(poly, centers, at, aim):
@@ -790,6 +1062,38 @@ def pending_sectors(found, miss, sectors):
     return occupied / sum(w for _, w in weights)
 
 
+def final_options(first, scans, proposals):
+    """Try the full radial interval for the final uncovered sector.
+
+    Order the two neighboring stations in a frame centered on the current
+    proposal. A candidate ray has to span both angular ends of the gap.
+    The complete ring is checked separately before accepting each option.
+    """
+    if len(scans) < 3 or abs(first) < 1:
+        return
+    axis = first / abs(first)
+    left, right = sorted((scans[1], scans[-1]), key=lambda p: phase(p / axis))
+    low = phase(left / axis) + span(left)
+    high = phase(right / axis) - span(right)
+    if high <= low:
+        return
+    limit = acos(sqrt(1 - ((RANGE - .001) / ARENA_RADIUS)**2))
+    width = (low + limit) - (high - limit)
+    if not 0 < width < 1.4:
+        return
+    for k in range(5):
+        theta = high - limit + width * k / 4
+        half = max(theta - low, high - theta)
+        _, near, far = dimensions(0., half, 1)
+        ray = axis * rect(1, theta)
+        for radius in (near, min(far, max(near, abs(first))), (near + far) * .5, far):
+            site = radius * ray
+            if any(abs(site - p) < 6. for p in proposals):
+                continue
+            if covers_ring(scans[1:] + [site]):
+                proposals.append(site)
+
+
 def forecast_stop(stations, scans, tour, at, found):
     """Choose a certified Q3 stop with the cost of future discoveries in mind.
 
@@ -807,6 +1111,8 @@ def forecast_stop(stations, scans, tour, at, found):
             site = axis * radius * rect(1, angle)
             if abs(site - first) > 1e-7 and covers_ring(scans[1:] + [site] + stations[1:]):
                 proposals.append(site)
+    if len(stations) == 1:
+        final_options(first, scans, proposals)
     if len(proposals) == 1:
         return first
 
@@ -961,7 +1267,7 @@ def pattern(question):
         return [rect(1230, i * tau / 6) for i in range(6)]
     if question == 4:
         # The origin plus these two rings is certified for every direction.
-        # Only rigid rotations/reflections of the entire set are allowed.
+        # The first five stations can also use the certified shifts below.
         return [
             complex(-247.8942, 909.524), complex(631.4188, 770.115),
             complex(976.6564, -90.2481), complex(508.571, -847.4302),
@@ -1064,6 +1370,12 @@ def route_choices(question):
     return tuple(options)
 
 
+@lru_cache(maxsize=256)
+def walk_lengths(walk):
+    """Adjacent walk distances for immutable survey plans."""
+    return tuple(abs(a-b) for a,b in zip(walk,walk[1:]))
+
+
 def shorten_tail(at, tour, contacts):
     """Insert any excluded targets, then uncross the remaining open path.
 
@@ -1105,6 +1417,19 @@ def shorten_tail(at, tour, contacts):
     return path
 
 
+# Certified displacements in pattern(4)'s frame. Each station uses the
+# segment from its original position to one listed endpoint. Moving two
+# neighbors together is disallowed. All 97 allowed endpoint combinations
+# are verified on the full disk arrangement by test_w_navigation.py.
+RING_SHIFTS = (
+    (-21 + 12.1j, -12.1 + 13.1j, -5.6 + 2.7j),
+    (38.8 + 2.9j, 16.7 + 18j, 29.4 + 14.2j),
+    (36.8 + 21.3j, 17.4 + 25.5j, 35.8 + 11j),
+    (-43.5j, 20.7 - 26j, -13.4 - 23.2j),
+    (88.4 - 110.9j, 6.4 - 84.9j, -12.5 - 40.7j),
+)
+
+
 class Pilot:
     def __init__(self, robot, question):
         self.bot = robot
@@ -1114,6 +1439,7 @@ class Pilot:
         self.contacts = {}
         self.scans = []
         self.departed = -1
+        self.last_change = -2
 
     def move(self, z):
         self.bot.move((z.real, z.imag))
@@ -1161,7 +1487,10 @@ class Pilot:
     def opportunistic(self, station_queue=None):
         """Use side views along existing legs rather than making a new trip."""
         active = self.bot.channel()
-        for c in sorted(self.contacts.values(), key=lambda x: x.channel != active):
+        # Keep the currently tuned channel first. Of the rest, finish on
+        # a broad Q4 fix: it may be due another reading on the next leg.
+        for c in sorted(self.contacts.values(),
+                        key=lambda x: (x.channel != active, x.error if self.q == 4 else 0.)):
             if len(c.seen) > 3 or self.at in c.seen:
                 continue
             if self.q == 4 and c.visibility(self.at) < 0.38:
@@ -1170,6 +1499,13 @@ class Pilot:
             if c.measurements > 1:
                 d = abs(c.aim - self.at)
                 if c.error > 83 and abs(across.imag) > d * 0.48 and d <= 900:
+                    if self.q == 3 and d > 1.:
+                        # A near-parallel reading may not resolve even the
+                        # existing strip. This hypothetical wedge only
+                        # defers an optional read, never clips c.poly.
+                        trial = rays(c.poly, self.at, (c.aim - self.at) / d)
+                        if trial and max(abs(z - c.aim) for z in trial) > 0.32 * c.error:
+                            continue
                     self.probe(c, station_queue)
                 continue
             if abs(across.imag) < min(40 if self.q == 4 else 60, abs(c.aim - self.at) * 0.19):
@@ -1177,14 +1513,17 @@ class Pilot:
             if abs(self.at - c.aim) > 1110 and abs(across) > 370:
                 continue
             if self.q == 3:
-                # A second bearing almost parallel to the first can leave
-                # nearly the whole depth unresolved. Estimate the shrinkage
-                # with a synthetic central ray, never a real observation.
+                # Before a side read, ask how much a sightline through the
+                # provisional aim would tighten the range. A poor forecast
+                # only defers this optional view. It never clips the real
+                # polygon, cancels a station or marks a contact as resolved.
                 direction = c.aim - self.at
                 if abs(direction) > 1:
                     trial = rays(c.poly, self.at, direction / abs(direction))
-                    if trial and max(abs(z - c.aim) for z in trial) > .84 * max(1., c.error):
+                    if trial and max(abs(z - c.aim) for z in trial) > .84 * c.error:
                         continue
+            if self.q == 4 and len(self.scans) > 1 and c.side_probability(self.at) < 0.22:
+                continue
             self.probe(c, station_queue)
 
     def beam_step(self, goal, fresh):
@@ -1232,6 +1571,72 @@ class Pilot:
         self.opportunistic()
         return True
 
+    def side_distance(self, goal, fresh, direction, leg, along):
+        """Trade earlier information against poorer parallax on this leg.
+
+        A plausible close target is costly to pass before the next replan.
+        A distant one may instead benefit from the longer baseline. These
+        scores pick a position only; opportunistic() checks all real reads.
+        """
+        samples = []
+        for c in fresh:
+            depths = [dot(x - c.origin, c.axis) for x in c.poly]
+            lo, hi = min(depths), max(depths)
+            points = []
+            for i in range(5):
+                s = lo + (hi - lo) * (i + .5) / 5
+                x = c.origin + c.axis * s
+                mass = c.location_mass(x)
+                weight = s * mass
+                if weight < 1.e-7:
+                    continue
+                direct = abs(x - self.at)
+                insert = direct + abs(x - goal) - leg
+                points.append((weight, mass, x, direct, s, exp(-insert / 235.)))
+            if points:
+                samples.append((c, points, sum(row[0] for row in points)))
+        if not samples:
+            return along
+
+        delay, hold = (.04, .5) if self.q == 3 else (.085, 1.)
+
+        def forecast(t):
+            p = self.at + direction * t
+            loss = delay * t
+            for c, points, total in samples:
+                w = (p - c.origin) / c.axis
+                side = abs(w.imag)
+                d = abs(p - c.aim)
+                readable = (side >= min(60., d * .19) and
+                            (d <= 1110. or abs(w) <= 370.) and
+                            (self.q == 3 or c.visibility(p) >= .38))
+                if readable and self.q == 3 and len(self.scans) > 1 and d > 1:
+                    trial = rays(c.poly, p, (c.aim - p) / d)
+                    if trial and max(abs(x - c.aim) for x in trial) > .78 * c.error:
+                        readable = False
+                credit = postpone = hit = 0.
+                for weight, mass, x, direct, s, insert in points:
+                    dist = abs(x - p)
+                    postpone += weight * insert * (t + dist - direct)
+                    if not readable:
+                        continue
+                    # Linearized depth error from two independent bearings.
+                    # For half-widths a >= b the mean absolute error of the
+                    # sum of two centered uniforms is a/2 + b^2/(6a).
+                    a, b = s * abs(s - w.real), dist * dist
+                    if a < b:
+                        a, b = b, a
+                    mae = .01746 * (a * .5 + b*b / (6*a + 1.e-7)) / max(1., side)
+                    chance = c.location_mass(x, p) / mass
+                    credit += weight * chance * (112. - .35 * min(170., mae))
+                    hit += weight * chance
+                if readable and (self.q == 3 or len(self.scans) <= 1 or hit > .22 * total):
+                    loss += 30. - credit / total
+                loss += hold * postpone / total
+            return loss
+
+        return min((along, .28*along, .48*along, .65*along, .83*along), key=forecast)
+
     def leave(self, z):
         if self.departed == len(self.scans):
             return False
@@ -1251,6 +1656,8 @@ class Pilot:
             return False
         self.departed = len(self.scans)
         along = min(350, .32 * abs(z - self.at))
+        if not aligned:
+            along = self.side_distance(z, fresh, direction, abs(z-self.at), along)
         step = self.at + direction * along
         if aligned:
             def parallax(p):
@@ -1357,6 +1764,9 @@ class Pilot:
             offset = sign * max(0.024 * depth, min(0.22 * depth, 20))
             if last is None:
                 offset = self.choose_offset(c, depth, offset)
+            depth, offset = self.directional_depth(
+                c, (self.at - c.origin) / axis, depth, offset, far,
+                descending=True, previous=last)
             q = c.origin + axis * complex(depth, offset)
             if q in c.seen:
                 break
@@ -1372,6 +1782,121 @@ class Pilot:
             sign = -1 if offset > 0 else 1
             last = depth
         return False  # fall back to equal-depth bracketing
+
+    def omni_depth(self, c, here, step, offset, far):
+        """Price Q3 second views on the remaining wedge, never cut it.
+
+        Nine radial samples are enough to compare short detours. The radial
+        density includes both the polar area factor and the reception-radius
+        mass consistent with earlier silences. A narrow transverse baseline
+        can save movement but leave enough depth uncertainty to need a third
+        measurement. Keep the original bracketing site as a candidate.
+        """
+        near = max(0., min(dot(x - c.origin, c.axis) for x in c.poly))
+        if far - near < 42:
+            return step, offset
+        samples = []
+        for i in range(9):
+            depth = near + (far - near) * (i + 0.5) / 9
+            weight = depth * c.location_mass(c.origin + c.axis * depth)
+            if weight > 0:
+                samples.append((depth, weight))
+        if not samples:
+            return step, offset
+        total = sum(weight for _, weight in samples)
+        mean = sum(weight * depth for depth, weight in samples) / total
+        original = complex(step, offset)
+
+        def price(p):
+            tail = 0.
+            for depth, weight in samples:
+                reach = abs(depth - p)
+                longitudinal = abs(depth - p.real)
+                spread = (0.25 * ANGLE * (reach*reach + depth*longitudinal)
+                          / max(1., abs(p.imag)))
+                extra = 55 * (1. - exp(-max(0., spread - 15.) / 90.))
+                tail += weight * (reach + extra)
+            return abs(p - here) + tail / total + 0.025 * abs(p - original)
+
+        choices = [original]
+        sign = -1 if offset < 0 else 1
+        for fraction in (0.25, 0.45, 0.65, 0.8):
+            x = max(15., min(975., 0.9*far, near + (mean-near)*fraction))
+            for lateral in (18., 34., 60., 90.):
+                y = sign * min(0.30*x, max(0.026*x, lateral))
+                choices.append(complex(x, y))
+        best = min(choices, key=price)
+        return best.real, best.imag
+
+    def directional_depth(self, c, here, step, offset, far, *,
+                          descending=False, previous=None):
+        """Price Q4 second views, including approaches from beyond the aim.
+
+        One-dimensional quadrature is only for choosing a measurement. A
+        silent view does not remove those samples or shrink the polygon.
+        Keep the original geometry: at equal depth try both sides; on
+        the way back down the cone, alternate sides at decreasing depths.
+        """
+        near = max(0., min(dot(x - c.origin, c.axis) for x in c.poly))
+        if far - near < (32. if descending else 45.):
+            return step, offset
+        samples = []
+        count = 13 if descending else 9
+        for i in range(count):
+            depth = near + (far - near) * (i + .5) / count
+            x = c.origin + c.axis * depth
+            mass = c.location_mass(x)
+            if mass > 1.e-8:
+                samples.append((depth, x, mass, depth * mass))
+        if not samples:
+            return step, offset
+        total = sum(w for _, _, _, w in samples)
+        original = complex(step, offset)
+
+        def price(p):
+            site = c.origin + c.axis * p
+            side = abs(p.imag)
+            amount = 0.
+            for depth, x, mass, weight in samples:
+                reach = abs(depth - p)
+                along = abs(depth - p.real)
+                spread = .25 * ANGLE * (reach*reach + depth*along) / max(1., side)
+                extra = 55. * (1. - exp(-max(0., spread - 15.) / 90.))
+                hit = min(1., c.location_mass(x, site) / mass)
+                if descending:
+                    # Inward step, side change and another listen on a
+                    # miss. This is a price, not a geometric exclusion.
+                    penalty = 135. + .4 * side
+                    amount += weight * (reach + hit*extra + (1.-hit)*penalty)
+                else:
+                    # Cross and retry at the same depth. Nearer points can
+                    # be behind both views: allow for a return.
+                    penalty = 2*side + 25. + (70. if depth < p.real else 0.)
+                    amount += weight * (reach + extra + (1.-hit)*penalty)
+            bias = .045 if descending else .12
+            return abs(p - here) + amount/total + bias * abs(p - original)
+
+        choices = [original]
+        if descending:
+            limit = .99*far if previous is None else min(.97*far, .80*previous)
+            sign = 1 if offset > 0 else -1
+            for a, _, _, _ in samples:
+                if not .13*far <= a <= limit:
+                    continue
+                for lateral in (16., 28., 45.):
+                    b = sign * max(.024*a, min(lateral, .22*a))
+                    choices.append(complex(a, b))
+                    if previous is None:
+                        choices.append(complex(a, -b))
+        else:
+            mean = sum(depth*w for depth, _, _, w in samples) / total
+            for fraction in (.23, .43, .66, .82):
+                a = max(15., min(.9*far, near + (mean-near)*fraction))
+                for lateral in (18., 34., 60., 90.):
+                    b = min(.30*a, max(.026*a, lateral))
+                    choices.extend((complex(a, b), complex(a, -b)))
+        best = min(choices, key=price)
+        return best.real, best.imag
 
     def paired_view(self, c, after=None):
         """Get a second sightline or reduce the depth bound geometrically.
@@ -1418,6 +1943,10 @@ class Pilot:
                 offset = -offset
             if self.q == 4:
                 offset = self.choose_offset(c, step, offset)
+                if not retry:
+                    step, offset = self.directional_depth(c, z, step, offset, far)
+            elif not retry:
+                step, offset = self.omni_depth(c, z, step, offset, far)
             for side in (offset, -offset):
                 if step > max(dot(z - c.origin, axis) for z in c.poly):
                     break  # the first miss plus earlier data already suffices
@@ -1433,6 +1962,79 @@ class Pilot:
             c.poly = reduced
             c.center()
             retry = True
+
+    def row_or_view(self, c, sites, poly, origin, axis, length):
+        """Compare an optical sweep with one extra bearing.
+
+        Estimate the cost for each plausible target along three sections.
+        After a failed view the same complete row is still available.
+        Nothing here changes the recorded observations or the polygon.
+        """
+        cutoff, count, margin = (33., 3, 4.) if self.q == 3 else (48., 5, 0.)
+        if c.measurements != 2 or c.error <= cutoff or len(sites) < count:
+            return None
+        at = (self.at - origin) / axis
+        if at.real > length * .5:
+            return None
+        draws = []
+        for lo, hi, y in strip_bands(poly, 3):
+            for i in range(7):
+                z = complex(lo + (hi - lo) * (i + .5) / 7, y)
+                x = origin + axis * z
+                density = c.location_mass(x)
+                if density <= 1e-12:
+                    continue
+                travel = 0.
+                previous = at
+                for p in sites:
+                    travel += abs(previous - p) + 15.  # 3 seconds to identify
+                    if abs(p - z) <= IDENTIFY_RADIUS:
+                        travel += abs(p - z)
+                        break
+                    previous = p
+                else:
+                    return None
+                draws.append((z, x, (hi - lo) * density, density, travel))
+        if not draws:
+            return None
+        mass = sum(item[2] for item in draws)
+        original = sum(w * t for z, x, w, density, t in draws) / mass
+        aim = sum(w * z for z, x, w, density, t in draws) / mass
+        read = 25. if self.bot.channel() == c.channel else 30.
+        if original < abs(aim - at) + 15. + read + margin:
+            return None
+
+        width = (max(z.imag for z in poly) - min(z.imag for z in poly)) * .5
+        first = sites[0]
+        choices = [at] if self.at not in c.seen else []
+        for step in (-.25, -.05, .17, .32):
+            for side in (-1., 1.):
+                for offset in (24., 44., 70.):
+                    choices.append(complex(length * step, side * offset))
+
+        best, pick = original - margin, None
+        for p in choices:
+            site = origin + axis * p if p != at else self.at
+            if site in c.seen:
+                continue
+            start = abs(p - at) + read
+            if start + abs(p - aim) + 15. >= best:
+                continue
+            # A miss still needs the original row, now starting from p.
+            # Include a small margin against risky directional approaches.
+            delta = abs(first - p) - abs(first - at) + 10.
+            cost = 0.
+            for z, x, w, density, old in draws:
+                d = abs(z - p)
+                hit = min(1., c.location_mass(x, site) / density)
+                spread = ((ANGLE * d*d * .8 + width * .7 * abs((p-z).real))
+                          / max(1., abs((p-z).imag)))
+                extra = min(65., max(0., spread - 16.) * .55)
+                cost += w * (hit * (d + 15. + extra) + (1. - hit) * (old + delta))
+            value = start + cost / mass
+            if value < best:
+                best, pick = value, site
+        return pick
 
     def identify_strip(self, c):
         """Cover the feasible polygon along a diameter, starting nearby."""
@@ -1475,6 +2077,19 @@ class Pilot:
             ray = (self.at - c.aim) / u
             if abs(ray.real) < 0.85 * abs(ray):
                 centers = branch_strip(local, centers, (self.at-start)/u, (c.aim-start)/u)
+        centers = price_row_order(local, centers, (self.at-start)/u, (c.aim-start)/u)
+        view = self.row_or_view(c, centers, local, start, u, length)
+        if view is not None:
+            self.move(view)
+            if self.probe(c):
+                # A real hit either resolves the contact or increases the
+                # measurement count, so this option cannot recurse again.
+                if c.channel in self.contacts:
+                    self.collect(c)
+                return True
+            # Even a completely silent view leaves every old site below.
+        centers = refine_look(local, centers, (self.at - start) / u,
+                              lambda z: c.location_mass(start + u * z))
         for t in centers:
             target = start + u * t
             if len(centers) == 1:
@@ -1684,13 +2299,12 @@ class Pilot:
                 return
             if c.error <= 48 or c.measurements >= 4:
                 point = early_identification(self.at, c.aim, c.poly)
-                # The mean location need not be the nearest identification
-                # point. Test 8 m short on this same leg if the fix is good;
-                # on a miss keep the entire polygon and the original stop.
-                if d > 8 and c.error <= 44 and abs(point - c.aim) < 8 and c.measurements > 1:
-                    self.move(c.aim + (self.at - c.aim) * (8 / d))
-                    if self.identify(c.channel):
-                        return
+                if c.error <= 44 and c.measurements > 1:
+                    site = advance_identification(self.at, c.aim, point, c.poly)
+                    if site != point:
+                        self.move(site)
+                        if self.identify(c.channel):
+                            return
                 self.move(point)
                 if self.identify(c.channel):
                     return
@@ -1764,12 +2378,19 @@ class Pilot:
             return pattern(self.q)
 
         def price(walk):
-            direct = (self.at,) + walk
-            legs = [(a, b, abs(a - b)) for a, b in zip(direct, direct[1:])]
-            cost = sum(d for a, b, d in legs)
+            first = abs(self.at - walk[0])
+            legs = walk_lengths(walk)
+            cost = sum((first, *legs))
             for p in targets:
-                cost += min(abs(walk[-1] - p),
-                            min(abs(p - a) + abs(p - b) - d for a, b, d in legs))
+                prev = abs(p - walk[0])
+                best = abs(p - self.at) + prev - first
+                for i, leg in enumerate(legs, 1):
+                    d = abs(p - walk[i])
+                    extra = prev + d - leg
+                    if extra < best:
+                        best = extra
+                    prev = d
+                cost += min(best, prev)
             return cost
 
         choices = [(price(walk), walk) for walk in route_choices(self.q)]
@@ -1792,9 +2413,22 @@ class Pilot:
                          for a, b in zip(nodes, nodes[1:])]
                 costs.append(abs(nodes[-1] - p))
                 nodes.insert(costs.index(min(costs)) + 1, p)
-            return sum(abs(a - b) for a, b in zip(nodes, nodes[1:]))
+            length = sum(abs(a - b) for a, b in zip(nodes, nodes[1:]))
+            return length, abs(nodes[1] - self.at)
 
-        return list(min((walk for _, walk in choices[:15]), key=refine))
+        scores = [(refine(walk), estimate, walk) for estimate, walk in choices[:15]]
+        best = min(scores, key=lambda record: record[0][0])
+        if self.q == 3:
+            # A short visit near the origin leaves every sweep orientation
+            # open on the next replan. Value that option before committing.
+            def value(row):
+                (total, first), estimate, _ = row
+                return total + 1.95 * first + 0.11 * estimate
+
+            early = min(scores, key=value)
+            if value(early) + 240 < value(best):
+                best = early
+        return list(best[2])
 
     def initial(self):
         self.station()
@@ -1835,6 +2469,45 @@ class Pilot:
                 options.append(path)
         stations[:] = min(options, key=self.survey_cost)
 
+    def shift_ring(self, stations, tour):
+        """Price compatible inner-station changes on the current open path.
+
+        Two nonadjacent stops use disjoint legs. Their savings therefore
+        add. At each stop compare taking its best displacement and skipping
+        the next, or leaving this stop fixed. Re-evaluate after every scan.
+        """
+        i = len(self.scans) - 1
+        if i >= len(RING_SHIFTS) or i == self.last_change + 1 or len(stations) < 2:
+            return
+        # Only the current stop moves. Its nominal coordinates are still in
+        # the same frame as the following station, even after a reflection.
+        original = pattern(4)
+        reflected = phase(stations[1] / stations[0]) * phase(original[i+1] / original[i]) < 0
+        rot = stations[0] / (original[i].conjugate() if reflected else original[i])
+        ids = [j+1 for j, p in enumerate(tour) if not isinstance(p, Contact)]
+        points = [self.at] + [p.aim if isinstance(p, Contact) else p for p in tour]
+        best = skip_next = 0.
+        for j in reversed(range(len(RING_SHIFTS) - i)):
+            at = ids[j]
+            a, p, b = points[at-1:at+2]
+            old = abs(p - a) + abs(p - b)
+            saved, destination = 0., p
+            for delta in RING_SHIFTS[i+j]:
+                step = rot * (delta.conjugate() if reflected else delta)
+                for fraction in (.25, .5, .75, 1.):
+                    trial = p + fraction * step
+                    gain = old - abs(trial - a) - abs(trial - b)
+                    if gain > saved:
+                        saved, destination = gain, trial
+            # Small savings disappear with a revised bearing. Require 8 m
+            # up front and discount forecasts beyond the immediate stop.
+            take = saved - 8. + .76 * skip_next
+            skip = .76 * best
+            if j == 0 and take > skip:
+                stations[0] = destination
+                self.last_change = i
+            best, skip_next = max(take, skip), skip
+
     def next_station(self, stations, tour):
         if self.q == 3:
             found = len(CHANNELS) - len(self.unknown)
@@ -1842,6 +2515,8 @@ class Pilot:
             if not stations:
                 return
             stations[0] = forecast_stop(stations, self.scans, tour, self.at, found)
+        else:
+            self.shift_ring(stations,tour)
         self.move(stations.pop(0))
         self.station()
 
