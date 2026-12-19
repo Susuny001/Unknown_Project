@@ -343,6 +343,63 @@ class Contact:
             hit += depth * self.location_mass(z, site)
         return hit / total if total > 1e-8 else 1.
 
+    def useful_side_read(self, site):
+        """Price an optional Q4 side read using the full probability of a return.
+
+        Integrate over the current position polygon. location_mass marginalizes
+        the unknown range and beacon heading; a second positive at site gives
+        the numerator. This changes only whether to buy a side read, never
+        the geometric certificate, a mandatory scan or the recovery route.
+        """
+        state = (tuple(self.poly), tuple(self.positive), tuple(self.absent))
+        cache = getattr(self, "_side_read_cache", None)
+        if cache is None or cache[0] != state:
+            poly = self.poly
+            axis = max((a-b for a in poly for b in poly), key=abs)
+            cells = []
+            if abs(axis) > 1.e-6:
+                axis /= abs(axis)
+                center = sum(poly)/len(poly)
+                local = [(p-center)/axis for p in poly]
+                lo, hi = min(p.real for p in local), max(p.real for p in local)
+                for i in range(12):
+                    x = lo+(hi-lo)*(i+.5)/12
+                    edges = [a.imag+(b.imag-a.imag)*(x-a.real)/(b.real-a.real)
+                             for a,b in zip(local, local[1:]+local[:1])
+                             if (a.real<x) != (b.real<x)]
+                    if len(edges) < 2:
+                        continue
+                    low, high = min(edges), max(edges)
+                    width = high-low
+                    for f in (.28, .72):
+                        p = center+axis*complex(x, low+f*width)
+                        mass = self.location_mass(p)
+                        if mass > 0.:
+                            cells.append((p, width, width*mass))
+            # Check the largest terms first. Each positive-return term is
+            # bounded by its existing mass, so many gates close early.
+            cells.sort(key=lambda row: -row[2])
+            cache = state, cells, sum(row[2] for row in cells), {}
+            self._side_read_cache = cache
+        _, cells, total, results = cache
+        if site not in results:
+            if total < 1.e-9:
+                estimate = (self.side_probability(site) if self.measurements == 1
+                            else self.visibility(site))
+                results[site] = estimate >= .38
+            else:
+                yes, remaining, keep = 0., total, False
+                for p, width, mass in cells:
+                    yes += width*self.location_mass(p, site)
+                    remaining -= mass
+                    if yes >= .38*total:
+                        keep = True
+                        break
+                    if yes+remaining < .38*total-1.e-9:
+                        break
+                results[site] = keep
+        return results[site]
+
     def center(self):
         """Use triangle quadrature to steer to the likely part of a broad fix.
 
@@ -2014,8 +2071,6 @@ class Pilot:
                         key=lambda x: (x.channel != active, x.error if self.q == 4 else 0.)):
             if len(c.seen) > 3 or self.at in c.seen:
                 continue
-            if self.q == 4 and c.visibility(self.at) < 0.38:
-                continue
             across = (self.at - c.origin) / c.axis
             if c.measurements > 1:
                 d = abs(c.aim - self.at)
@@ -2027,7 +2082,8 @@ class Pilot:
                         trial = rays(c.poly, self.at, (c.aim - self.at) / d)
                         if trial and max(abs(z - c.aim) for z in trial) > 0.32 * c.error:
                             continue
-                    self.probe(c, station_queue)
+                    if self.q != 4 or c.useful_side_read(self.at):
+                        self.probe(c, station_queue)
                 continue
             if abs(across.imag) < min(60, abs(c.aim - self.at) * 0.19):
                 continue
@@ -2045,7 +2101,8 @@ class Pilot:
                         continue
             if self.q == 4 and len(self.scans) > 1 and c.side_probability(self.at) < 0.22:
                 continue
-            self.probe(c, station_queue)
+            if self.q != 4 or c.useful_side_read(self.at):
+                self.probe(c, station_queue)
 
     def side_distance(self, goal, fresh, direction, leg, along):
         """Trade earlier information against poorer parallax on this leg.
