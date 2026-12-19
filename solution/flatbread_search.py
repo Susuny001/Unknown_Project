@@ -1654,6 +1654,89 @@ def _known_silent(c, site, planned_channel):
     return excluded(c.poly, True)
 
 
+def _camera_samples(c, misses):
+    """Quadrature of the public contact polygon. Only prices an optional look."""
+    key = (tuple(c.poly), tuple(c.positive), tuple(c.absent))
+    cached = getattr(c, "_camera_cache", None)
+    if cached is None or cached[0] != key:
+        p = c.poly
+        axis = max((x-y for x in p for y in p), key=abs)
+        if abs(axis) < 8.:
+            return []
+        axis /= abs(axis)
+        center = sum(p)/len(p)
+        local = [(x-center)/axis for x in p]
+        samples = []
+        for lo, hi, y in strip_bands(local, 5):
+            n = max(2, min(36, ceil((hi-lo)/6.)))
+            for j in range(n):
+                x = center+axis*complex(lo+(hi-lo)*(j+.5)/n, y)
+                if abs(x) > ARENA_RADIUS+.001:
+                    continue
+                mass = c.location_mass(x)*(hi-lo)/n
+                if mass > 0.:
+                    samples.append((x, mass))
+        c._camera_cache = key, samples
+    else:
+        samples = cached[1]
+    return [(x, w) for x, w in samples
+            if not any(abs(x-z) < IDENTIFY_RADIUS-.000001 for z in misses)]
+
+
+def _camera_intercept(c, a, p, misses, radio=False, switched=False):
+    """Optionally try the camera on the way to a real planned action.
+
+    A failed camera never cancels that action or clips the safety polygon.
+    The candidates and the gain estimate below only decide whether to pay
+    for the extra look. The simulator supplies every identification itself.
+    """
+    length = abs(p-a)
+    if ((not radio and length < 14.) or
+            max(abs(x-p) for x in c.poly) > 300.):
+        return None
+    if length < 25. and all(abs(x-p) < 20.00001 for x in c.poly):
+        return None
+    axis = (p-a)/length if length > .00001 else 1.
+    samples = _camera_samples(c, misses)
+    if not samples:
+        return None
+    weight = sum(w for x, w in samples)
+    offsets = {0.} if radio else set()
+    spans = []
+    for x, w in samples:
+        d = (x-p)/axis
+        if abs(d.imag) > IDENTIFY_RADIUS:
+            continue
+        cap = sqrt(max(0., IDENTIFY_RADIUS**2-d.imag**2))
+        lo, hi = -d.real-cap, -d.real+cap
+        start, end = max(4., lo), min(length, hi)
+        if end >= start:
+            offsets.update((min(length, round(end, 5)),
+                            min(length, round(start+.15, 5))))
+        spans.append((x, w, lo, hi))
+    offsets = sorted(offsets)
+    if not offsets:
+        return None
+    places = [p-axis*d for d in offsets]
+    gains = [0.]*len(offsets)
+    # Each sample can contribute only on a closed interval along the leg.
+    # The final metric test uses world coordinates even at grazing incidence.
+    from bisect import bisect_left, bisect_right
+    for x, w, lo, hi in spans:
+        delta = abs(p-x)
+        credit = (25.+5.*switched if radio else (15. if delta > 20.00001 else 0.))
+        for i in range(bisect_left(offsets, lo-.000001),
+                       bisect_right(offsets, hi+.000001)):
+            dx = abs(x-places[i])
+            if dx <= IDENTIFY_RADIUS-.00001:
+                gains[i] += w*(15.+offsets[i]+delta-dx+credit)
+    best, chosen = 15.4, None
+    for z, gain in zip(places, gains):
+        if gain/weight > best and not any(abs(z-old)<.0000001 for old in misses):
+            best, chosen = gain/weight, z
+    return chosen
+
+
 class Pilot:
     def __init__(self, robot, question):
         self.bot = robot
@@ -1661,6 +1744,9 @@ class Pilot:
         self.at = complex(*robot.position())
         self._real_at = self.at
         self._order_channel = robot.channel()
+        self._camera_misses = {}
+        self._pre_optic = set()
+        self._pre_radio = set()
         self.unknown = set(CHANNELS)
         self.contacts = {}
         self.scans = []
@@ -1683,6 +1769,24 @@ class Pilot:
         return self.bot.listen(ch)
 
     def identify(self, ch):
+        c = self.contacts.get(ch)
+        original = self.at
+        misses = self._camera_misses.setdefault(ch, [])
+        if c is not None and ch not in self._pre_optic and original != self._real_at:
+            site = _camera_intercept(c, self._real_at, original, misses)
+            if site is not None:
+                self._pre_optic.add(ch)
+                self.at = site
+                if self._identify_here(ch):
+                    return True
+                misses.append(site)
+                self.at = original
+        result = self._identify_here(ch)
+        if not result:
+            misses.append(original)
+        return result
+
+    def _identify_here(self, ch):
         self._arrive()
         loc = self.bot.identify(ch)
         if loc is None:
@@ -1697,8 +1801,21 @@ class Pilot:
     def probe(self, c, station_queue=None):
         if self.at in c.seen:
             return False
+        silent = _known_silent(c, self.at, self._order_channel)
+        if (not silent and station_queue is None and c.channel not in self._pre_radio):
+            original = self.at
+            misses = self._camera_misses.setdefault(c.channel, [])
+            site = _camera_intercept(c, self._real_at, original, misses,
+                                     radio=True, switched=self._order_channel != c.channel)
+            if site is not None:
+                self._pre_radio.add(c.channel)
+                self.at = site
+                if self._identify_here(c.channel):
+                    return True
+                misses.append(site)
+                self.at = original
         c.seen.add(self.at)
-        if _known_silent(c, self.at, self._order_channel):
+        if silent:
             # Preserve the baseline's logical scheduling order without
             # physically changing frequency or inventing a measured bearing.
             self._order_channel = c.channel
