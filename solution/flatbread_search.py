@@ -6,6 +6,7 @@ as complex numbers internally; phase and all geometry use radians.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from cmath import phase, rect
 from functools import lru_cache
 from math import acos, asinh, ceil, comb, cos, exp, pi, radians, sin, sqrt, tan, tau
@@ -700,21 +701,35 @@ def refine_look(poly, sites, at, density):
         if parts or weight < 1.e-7:
             break
 
+        # Many backup intervals share the same height. Their cutoff and the
+        # old interval endpoint integrals stay unchanged across nearby trials.
+        heights = list(dict.fromkeys(row[2] for row in bins))
+        ids = {v:i for i,v in enumerate(heights)}
+        prepared = [(lo,hi,ids[y],x,h,extra,w,
+                     distance_integral(lo-x,h),distance_integral(hi-x,h))
+                    for lo,hi,y,x,h,extra,w in bins]
+
         def cost(p):
-            # Drop the common first identification and the cost of the
-            # backup after reaching its start. Refund the entire remaining
-            # backup only where this new disk actually intersects a slice.
-            via = abs(backup[0] - p)
-            value = (abs(p - at) + via) * weight
-            for lo, hi, y, x, h, extra, w in bins:
-                left, right = cut(p, y)
-                a, b = max(lo, left), min(hi, right)
+            via = abs(backup[0]-p)
+            value = (abs(p-at)+via)*weight
+            limits = []
+            for y in heights:
+                dy = abs(y-p.imag)
+                if dy >= IDENTIFY_RADIUS:
+                    limits.append((0.,0.,dy))
+                else:
+                    dx = sqrt(IDENTIFY_RADIUS**2-dy**2)
+                    limits.append((p.real-dx,p.real+dx,dy))
+            for lo,hi,idx,x,h,extra,w,flo,fhi in prepared:
+                left,right,dy = limits[idx]
+                a = lo if lo > left else left
+                b = hi if hi < right else right
                 if a >= b:
                     continue
-                dy = abs(y - p.imag)
-                value -= w * ((b-a) * (via + extra)
-                              + distance_integral(b-x, h) - distance_integral(a-x, h)
-                              - distance_integral(b-p.real, dy) + distance_integral(a-p.real, dy))
+                fb = fhi if b == hi else distance_integral(b-x,h)
+                fa = flo if a == lo else distance_integral(a-x,h)
+                value -= w*((b-a)*(via+extra)+fb-fa-distance_integral(b-p.real,dy)
+                            +distance_integral(a-p.real,dy))
             return value
 
         chosen, best = first, cost(first)
@@ -1737,6 +1752,149 @@ def _camera_intercept(c, a, p, misses, radio=False, switched=False):
     return chosen
 
 
+def _look_weight_rows(contact, start, axis, polygon, misses, n_bands, offset):
+    """Integrate the positional belief over the current uncertainty strip. Real failed camera disks carry no weight."""
+    rows = []
+    flat = []
+    for lo, hi, y in strip_bands(polygon, n_bands):
+        count = max(2, min(50, ceil((hi - lo) / 5.0)))
+        step = (hi - lo) / count
+        xs = []
+        weights = []
+        for i in range(count):
+            z = complex(lo + (hi - lo) * (i + offset) / count, y)
+            world = start + axis * z
+            if any((abs(world - p) < IDENTIFY_RADIUS - 1e-07 for p in misses)):
+                continue
+            weight = contact.location_mass(world) * step
+            if weight > 0:
+                xs.append(z.real)
+                weights.append(weight)
+                flat.append((z, weight))
+        if xs:
+            rows.append((y, xs, weights))
+    return (rows, flat)
+
+
+def _look_center_candidates(flat, at, base):
+    """Propose independent two-dimensional centers from pairs of weighted points and from the incoming approach."""
+    sorted_ids = sorted(range(len(flat)), key=lambda k: flat[k][0].real)
+    cumulative = []
+    mass = 0.0
+    for i in sorted_ids:
+        mass += flat[i][1]
+        cumulative.append(mass)
+    selected = sorted({sorted_ids[min(len(flat) - 1, bisect_left(cumulative, (h + 0.5) * mass / 16))] for h in range(16)})
+    representatives = [flat[i][0] for i in selected]
+    candidates = list(base) + representatives + [sum((w * z for z, w in flat)) / mass]
+    for i, p in enumerate(representatives):
+        for q in representatives[:i]:
+            d = abs(p - q)
+            if 0.5 < d < 39.98:
+                m = (p + q) * 0.5
+                offset = (p - q) / d * 1j * sqrt(max(0.0, 19.97 ** 2 - 0.25 * d * d))
+                candidates.extend((m, m + offset, m - offset))
+    for p in representatives:
+        incoming = at - p
+        d = abs(incoming)
+        if d > 1:
+            candidates.extend((p + incoming / d * t for t in (8.0, 14.0, 19.7)))
+    unique = []
+    keys = set()
+    for z in candidates:
+        key = (round(z.real * 1.5), round(z.imag * 1.5))
+        if key not in keys:
+            unique.append(z)
+            keys.add(key)
+    return unique
+
+
+def _look_center_prices(bands, at, sites, positions):
+    """Price one extra real camera attempt with both full fallback orders. The integral estimates cost; it never certifies coverage."""
+    tails = (sites, sites[1:] + sites[:1])
+    paths = []
+    for tail in tails:
+        prev = tail[0]
+        s = 0.0
+        cumulative = []
+        for z in tail:
+            s += abs(z - prev) + 15.0
+            cumulative.append(s)
+            prev = z
+        paths.append((tail, cumulative))
+    mass = 0.0
+    old_totals = [0.0, 0.0]
+    prepared = []
+    for y, xs, weights in bands:
+        base_rows = []
+        for x, w in zip(xs, weights):
+            p = complex(x, y)
+            mass += w
+            v = []
+            for k, (tail, cumulative) in enumerate(paths):
+                for i, q in enumerate(tail):
+                    d = abs(q - p)
+                    if d <= IDENTIFY_RADIUS - 1e-06:
+                        cost = cumulative[i] + d
+                        break
+                else:
+                    cost = cumulative[-1] + abs(p - tail[-1]) + 40.0
+                v.append(w * cost)
+                old_totals[k] += w * cost
+            base_rows.append(v)
+        prepared.append((y, xs, weights, base_rows))
+    base = abs(at - sites[0]) + old_totals[0] / mass
+    scored = [[], []]
+    for z in positions:
+        hits = pickup_distance = covered_first = covered_rotated = 0.0
+        for y, xs, w, old_costs in prepared:
+            dy = abs(z.imag - y)
+            if dy > IDENTIFY_RADIUS - 1e-06:
+                continue
+            dx = sqrt(max(0.0, (IDENTIFY_RADIUS - 1e-06) ** 2 - dy ** 2))
+            lo = bisect_left(xs, z.real - dx - 1e-07)
+            hi = bisect_right(xs, z.real + dx + 1e-07)
+            for i in range(lo, hi):
+                dist = abs(z - complex(xs[i], y))
+                if dist <= IDENTIFY_RADIUS - 1e-06:
+                    hits += w[i]
+                    pickup_distance += w[i] * dist
+                    covered_first += old_costs[i][0]
+                    covered_rotated += old_costs[i][1]
+        first = abs(at - z) + 15.0
+        for k, covered in enumerate((covered_first, covered_rotated)):
+            w = abs(z - tails[k][0])
+            cost = first + w + old_totals[k] / mass - (w * hits + covered - pickup_distance) / mass
+            scored[k].append((base - cost, z, k))
+    return scored[0] + scored[1]
+
+
+def _free_look_row(contact, start, axis, polygon, sites, at, misses):
+    """Use two independently spaced quadratures; require a positive gain on both before modifying the search order."""
+    if not 2 <= len(sites) <= 12:
+        return None
+    bands, samples = _look_weight_rows(contact, start, axis, polygon, misses, 7, 0.5)
+    if len(samples) < 4:
+        return None
+    candidates = _look_center_candidates(samples, at, sites)
+    candidates = [z for z in candidates if abs(z - sites[0]) > 1.3 and all((abs(start + axis * z - p) > 1.3 for p in misses))]
+    if not candidates:
+        return None
+    shortlist = [v for v in sorted(_look_center_prices(bands, at, sites, candidates), key=lambda v: -v[0])[:7] if v[0] > 0.75]
+    if not shortlist:
+        return None
+    fine_bands, fine_samples = _look_weight_rows(contact, start, axis, polygon, misses, 11, 0.37)
+    if len(fine_samples) < 4:
+        return None
+    fine_prices = {(z, order): v for v, z, order in _look_center_prices(fine_bands, at, sites, [z for _, z, order in shortlist])}
+    score, z, order = max(shortlist, key=lambda v: min(v[0], fine_prices[v[1], v[2]]))
+    gain = min(score, fine_prices[z, order])
+    if gain < 0.75:
+        return None
+    tail = sites if order == 0 else sites[1:] + sites[:1]
+    return ([z] + [s for s in tail if s != z], gain)
+
+
 class Pilot:
     def __init__(self, robot, question):
         self.bot = robot
@@ -1745,6 +1903,7 @@ class Pilot:
         self._real_at = self.at
         self._order_channel = robot.channel()
         self._camera_misses = {}
+        self._free_looks = {}
         self._pre_optic = set()
         self._pre_radio = set()
         self.unknown = set(CHANNELS)
@@ -2367,6 +2526,27 @@ class Pilot:
                 best, pick = value, site
         return pick
 
+    def _try_free_look(self, contact, poly, centers, origin, axis):
+        # This option only pays for at most two extra camera checks per bread.
+        # No estimated hit is treated as a real sighting or used to stop.
+        tried = self._free_looks.get(contact.channel, 0)
+        if tried >= 2 or not 2 <= len(centers) <= 12:
+            return centers
+        at = (self._real_at - origin) / axis
+        # A short, normally ordered row approached head-on usually already
+        # contains a good first look. Keep it without pricing extra stops.
+        # This is only a CPU shortcut, never a detection or coverage rule.
+        if (at.real <= 27. and abs(centers[-1] - centers[0]) <= 40.
+                and (centers[1] - centers[0]).real >= -22.
+                and abs(((contact.aim - origin) / axis).imag) <= 3.):
+            return centers
+        proposed = _free_look_row(contact, origin, axis, poly, centers, at,
+                                  self._camera_misses.get(contact.channel, ()))
+        if proposed is None:
+            return centers
+        self._free_looks[contact.channel] = tried + 1
+        return proposed[0]
+
     def identify_strip(self, c):
         """Cover the feasible polygon along a diameter, starting nearby."""
         a, b = max(((x, y) for x in c.poly for y in c.poly),
@@ -2421,13 +2601,22 @@ class Pilot:
             # Even a completely silent view leaves every old site below.
         centers = refine_look(local, centers, (self.at - start) / u,
                               lambda z: c.location_mass(start + u * z))
-        for t in centers:
+        centers = list(centers)
+        if self.q == 4:
+            centers = self._try_free_look(c, local, centers, start, u)
+        only_one = len(centers) == 1
+        while centers:
+            t = centers.pop(0)
             target = start + u * t
-            if len(centers) == 1:
+            if only_one:
                 target = early_identification(self.at, target, c.poly)
             self.move(target)
             if self.identify(c.channel):
                 return True
+            if self.q == 4:
+                # A real failed attempt changes the next choice. Every untried
+                # original site remains in the fallback even when it is moved later.
+                centers = self._try_free_look(c, local, centers, start, u)
         # An overlong row or numerical mismatch never drops a contact.
         return False
 
