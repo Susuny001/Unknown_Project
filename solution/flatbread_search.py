@@ -1726,6 +1726,66 @@ def _known_silent(c, site, planned_channel):
     return excluded(c.poly, True)
 
 
+_CAMERA_GUARD_AXES = tuple(rect(1., tau*i/16) for i in range(16))
+
+
+def _proved_camera_miss(c, site, misses):
+    """Return True only if an entire proposed camera disk is impossible."""
+    if site in misses:
+        return True
+    if c is None or len(c.poly) < 3:
+        return False
+    end = [p for p in misses if abs(p-site) < 40.001]
+    # A plausible sample can retain a test, but NEVER proves it empty.
+    def plausible(x):
+        if x == site:
+            sides = [((b-a).conjugate()*(x-a)).imag/(abs(b-a) or 1.)
+                     for a,b in zip(c.poly,c.poly[1:]+c.poly[:1])]
+            if min(sides) < -.0001 and max(sides) > .0001:
+                return False
+        return (abs(x-site) <= 20.00001 and all(abs(x-p) >= 19.9999 for p in end)
+                and c.location_mass(x) > 0.00001)
+    if any(plausible(x) for x in [c.aim, site, *c.poly]):
+        return False
+    part = c.poly
+    for u in _CAMERA_GUARD_AXES:
+        # Circumscribed, outward-rounded polygon, not an inscribed disk.
+        part = clip(part, site, u, 20.001)
+        if not part:
+            return True
+    if not end and not c.absent:
+        return False
+    def empty(p, depth):
+        if any(all(abs(x-h) < 19.9999 for x in p) for h in end):
+            return True
+        # If a miss is always within minimum range or always closer than a
+        # positive observation, it must have been in range. Squared-distance
+        # differences are affine, so the vertex tests hold on the whole cell.
+        neg = [h for h in c.absent if all(abs(x-h) < 999.9999 for x in p)
+               or any(all(abs(x-h) < abs(x-g)-.00015 for x in p)
+                      for g in c.positive)]
+        if neg:
+            if c.question == 3 or not _common_emission_direction(c.positive, neg):
+                return True
+            # For the correct heading, project this convex cell onto it.
+            # A possible source projects between two extremal vertices. At
+            # least one such pair must admit a common separating heading.
+            if not any(_common_emission_direction([*c.positive, hi], [*neg, lo])
+                       for lo in p for hi in p):
+                return True
+        if depth == 0 or plausible(sum(p)/len(p)):
+            return False
+        axis = max((x-y for x in p for y in p), key=abs)
+        if abs(axis) < .06:
+            return False
+        axis /= abs(axis)
+        t = [dot(x, axis) for x in p]
+        m = axis*(max(t)+min(t))*.5
+        a, b = clip(p,m,axis,.00001), clip(p,m,-axis,.00001)
+        return bool(a and b and empty(a,depth-1) and empty(b,depth-1))
+    return empty(part, 3)
+
+
 def _camera_samples(c, misses):
     """Quadrature of the public contact polygon. Only prices an optional look."""
     key = (tuple(c.poly), tuple(c.positive), tuple(c.absent))
@@ -1958,6 +2018,7 @@ class Pilot:
         self.q = question
         self.at = complex(*robot.position())
         self._real_at = self.at
+        self._unpaid_camera_leg = False
         self._order_channel = robot.channel()
         self._camera_misses = {}
         self._free_looks = {}
@@ -1975,9 +2036,10 @@ class Pilot:
         self.at = z
 
     def _arrive(self):
-        if self._real_at != self.at:
+        if self._real_at != self.at or self._unpaid_camera_leg:
             self.bot.move((self.at.real, self.at.imag))
             self._real_at = self.at
+            self._unpaid_camera_leg = False
 
     def _read(self, ch):
         self._order_channel = ch
@@ -2003,6 +2065,14 @@ class Pilot:
         return result
 
     def _identify_here(self, ch):
+        # If a camera image is provably empty, keep the original decision pose,
+        # but go directly to the next paid observation or bite. Its pose,
+        # tuning and result stay unchanged; the triangle inequality ensures
+        # taking this shortcut cannot add travel.
+        if _proved_camera_miss(self.contacts.get(ch), self.at, self._camera_misses.get(ch, ())):
+            self._real_at = self.at
+            self._unpaid_camera_leg = True
+            return False
         self._arrive()
         loc = self.bot.identify(ch)
         if loc is None:
