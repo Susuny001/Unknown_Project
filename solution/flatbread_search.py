@@ -1573,11 +1573,94 @@ def shorten_tail(at, tour, contacts):
     return path
 
 
+def _common_emission_direction(positive, negative):
+    """Necessary for all positive and all in-range negative stations.
+
+    A legal unit heading u has u.(yes-no) >= -1.5e-9 m for every pair:
+    the simulator's inclusive radio boundary permits a 1e-12 relative
+    tolerance. Use a much looser 0.00001 m, so roundoff can only keep a read.
+    """
+    intervals = [(-pi, pi)]
+    for yes in positive:
+        for no in negative:
+            d = yes - no
+            if abs(d) < .0001:
+                continue
+            a = phase(d)
+            # For 0 <= x <= .1, asin(x) <= 1.01*x.
+            half = pi/2 + 1.01e-5/abs(d) + 1.e-10
+            intervals = [(max(l, a+k-half), min(h, a+k+half))
+                         for l, h in intervals for k in (-tau, 0., tau)
+                         if max(l, a+k-half) <= min(h, a+k+half)]
+            if not intervals:
+                return False
+    return True
+
+
+def _known_silent(c, site, planned_channel):
+    """Prove a read silent using only earlier observations; otherwise read."""
+    if not c.absent or not c.poly:
+        return False
+    if c.question == 3:
+        # Squared-distance differences are affine. If every possible source
+        # is closer to an earlier miss than to this site, its same radio
+        # radius cannot cover this site. No probabilistic inference is used.
+        for old in c.absent:
+            normal = old - site
+            mid = .5*(old+site)
+            tolerance = .0004*abs(normal)
+            # Check the tentative aim first only as a cheap negative gate.
+            if dot(c.aim-mid, normal) <= tolerance:
+                continue
+            if all(dot(x-mid, normal) > tolerance for x in c.poly):
+                return True
+        return False
+
+    if c.channel != planned_channel or c.location_mass(c.aim, site) > .001:
+        # These gates only keep real reads. They never certify absence.
+        return False
+    positive = [*c.positive, site]
+
+    def excluded(poly, may_split):
+        forced = []
+        for old in c.absent:
+            inside = all(abs(x-old) < MIN_RECEPTION-.001 for x in poly)
+            if not inside:
+                for yes in positive:
+                    d = yes-old
+                    if abs(d) < .0001:
+                        continue
+                    m = .5*(yes+old)
+                    if all(dot(x-m, d) < -.0004*abs(d) for x in poly):
+                        inside = True
+                        break
+            if inside:
+                forced.append(old)
+        # An omnidirectional source cannot have an in-range miss. A directed
+        # one needs one common heading for every positive and every such miss.
+        if forced and not _common_emission_direction(positive, forced):
+            return True
+        if not may_split:
+            return False
+        v = max((x-y for x in poly for y in poly), key=abs)
+        if abs(v) < 35:
+            return False
+        u = v/abs(v)
+        t = [dot(x,u) for x in poly]
+        m = .5*(min(t)+max(t))*u
+        left, right = clip(poly,m,u,.0001), clip(poly,m,-u,.0001)
+        return bool(left and right and excluded(left,False) and excluded(right,False))
+
+    return excluded(c.poly, True)
+
+
 class Pilot:
     def __init__(self, robot, question):
         self.bot = robot
         self.q = question
         self.at = complex(*robot.position())
+        self._real_at = self.at
+        self._order_channel = robot.channel()
         self.unknown = set(CHANNELS)
         self.contacts = {}
         self.scans = []
@@ -1585,14 +1668,27 @@ class Pilot:
         self.moved_inner = -2
 
     def move(self, z):
-        self.bot.move((z.real, z.imag))
+        # Plan freely between observations. Travel to each real action from
+        # the previous real action; no sensor can observe an intermediate bend.
         self.at = z
 
+    def _arrive(self):
+        if self._real_at != self.at:
+            self.bot.move((self.at.real, self.at.imag))
+            self._real_at = self.at
+
+    def _read(self, ch):
+        self._order_channel = ch
+        self._arrive()
+        return self.bot.listen(ch)
+
     def identify(self, ch):
+        self._arrive()
         loc = self.bot.identify(ch)
         if loc is None:
             return False
         self.move(complex(*loc))
+        self._arrive()
         if not self.bot.eat(ch):
             raise RuntimeError("identification did not lead to collection")
         self.contacts.pop(ch, None)
@@ -1602,13 +1698,19 @@ class Pilot:
         if self.at in c.seen:
             return False
         c.seen.add(self.at)
-        r = self.bot.listen(c.channel)
-        if r.kind == "strong":
+        if _known_silent(c, self.at, self._order_channel):
+            # Preserve the baseline's logical scheduling order without
+            # physically changing frequency or inventing a measured bearing.
+            self._order_channel = c.channel
+            r = None
+        else:
+            r = self._read(c.channel)
+        if r is not None and r.kind == "strong":
             if station_queue is not None:
                 station_queue[0].append(c.channel)
             elif not self.identify(c.channel):
                 raise ArithmeticError("strong hit outside identification range")
-        elif r.kind == "bearing":
+        elif r is not None and r.kind == "bearing":
             before = c.measurements
             c.update(self.at, r.bearing_deg)
             if c.measurements == before:
@@ -1625,11 +1727,11 @@ class Pilot:
             elif self.q == 4:
                 c.trim_directional()
                 c.center()
-        return r.kind != "absent"
+        return r is not None and r.kind != "absent"
 
     def opportunistic(self, station_queue=None):
         """Use side views along existing legs rather than making a new trip."""
-        active = self.bot.channel()
+        active = self._order_channel
         # Keep the currently tuned channel first. Of the rest, finish on
         # a broad Q4 fix: it may be due another reading on the next leg.
         for c in sorted(self.contacts.values(),
@@ -1787,7 +1889,7 @@ class Pilot:
 
     def station(self):
         """Complete every pending channel scan before moving even for a strong hit."""
-        active = self.bot.channel()
+        active = self._order_channel
         order = sorted(self.unknown, key=lambda ch: (ch != active, ch))
         # Retain an active unknown channel first, then take any side views
         # already due HERE, before scanning the other unknowns. This way an
@@ -1798,7 +1900,7 @@ class Pilot:
         for i, ch in enumerate(order):
             if i == first and self.contacts:
                 self.opportunistic((close, fallback))
-            r = self.bot.listen(ch)
+            r = self._read(ch)
             if r.kind == "absent":
                 continue
             self.unknown.remove(ch)
@@ -2112,7 +2214,7 @@ class Pilot:
         mass = sum(item[2] for item in draws)
         original = sum(w * t for z, x, w, density, t in draws) / mass
         aim = sum(w * z for z, x, w, density, t in draws) / mass
-        read = 25. if self.bot.channel() == c.channel else 30.
+        read = 25. if self._order_channel == c.channel else 30.
         if original < abs(aim - at) + 15. + read + margin:
             return None
 
