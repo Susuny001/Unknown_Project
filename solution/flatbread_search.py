@@ -1095,6 +1095,14 @@ def forecast_stop(stations, scans, tour, at, found):
     if len(proposals) == 1:
         return first
 
+    costs, has_mass = _q3_forecast_costs(stations, scans, tour, at, found, proposals)
+    return proposals[costs.index(min(costs))] if has_mass else first
+
+
+def _q3_forecast_costs(stations, scans, tour, at, found, proposals):
+    """Expected discovery and movement cost; never used as a coverage proof."""
+    first = stations[0]
+    axis = first / abs(first)
     # The previous relaxation moved some stations; use their current coordinates.
     future = iter(stations[1:])
     path = [x.aim if isinstance(x, Contact) else next(future) for x in tour[1:]]
@@ -1104,7 +1112,7 @@ def forecast_stop(stations, scans, tour, at, found):
     limits = [min(MAX_RECEPTION, min(abs(p - x) for p in scans)) for x in samples]
     mass = sum(max(0., upper - MIN_RECEPTION) for upper in limits)
     if not mass:
-        return first
+        return [abs(p - at) + (abs(p - path[0]) if path else 0.) for p in proposals], False
     annulus = 1 - MIN_RECEPTION**2 / ARENA_RADIUS**2
     miss = annulus * mass / ((MAX_RECEPTION - MIN_RECEPTION) * len(samples))
     scale = pending_sectors(found, miss, len(stations)) / mass
@@ -1142,7 +1150,109 @@ def forecast_stop(stations, scans, tour, at, found):
                     extra += (left - threshold) * cost
                     left = threshold
             costs[j] += scale * extra
-    return proposals[costs.index(min(costs))]
+    return costs, True
+
+
+_Q3_FIELD = 1800.00001
+_Q3_REACH = 999.99965
+
+
+def _q3_residual_boundary(other):
+    """Finite constraints on a new receiver covering the entire residual set.
+
+    Keep the arcs of the field and old reception circles that border the
+    uncovered field. A farthest residual point lies on this boundary. Each
+    carrier circle has radius at least _Q3_REACH. Its intersection with a
+    disk of radius _Q3_REACH is an arc of width at most pi (or the entire
+    circle if they coincide). A subarc of width at most pi/2 is therefore
+    covered if and only if both endpoints are covered. This does not assign
+    angular sectors or presume an order for the collection of old sites.
+    """
+    rings = [(p, _Q3_REACH) for p in other] + [(0j, _Q3_FIELD)]
+    points = []
+    for i, (p, r) in enumerate(rings):
+        angles = [0., tau]
+        for j, (q, s) in enumerate(rings):
+            d = abs(p - q)
+            if i == j or not abs(r-s) < d < r+s:
+                continue
+            normal = phase(q-p)
+            h = acos(min(1., max(-1., (r*r+d*d-s*s)/(2*r*d))))
+            angles.extend(((normal-h) % tau, (normal+h) % tau))
+        angles.sort()
+        for a, b in zip(angles, angles[1:]):
+            if b-a < 1.e-10:
+                continue
+            mid = p + rect(r, (a+b)*.5)
+            if i < len(other) and abs(mid) > _Q3_FIELD:
+                continue
+            if any(j != i and abs(mid-q) < _Q3_REACH for j, q in enumerate(other)):
+                continue
+            n = max(1, ceil((b-a)/(pi*.5)))
+            points.extend((p+rect(r, a), p+rect(r, b)))
+            points.extend(p+rect(r, a+(b-a)*j/n) for j in range(1, n))
+    return list(dict.fromkeys(points))
+
+
+def _q3_farthest(points, z):
+    return max((abs(z-p) for p in points), default=0.)
+
+
+def _q3_boundary_ray(points, z, dest):
+    """Stop on the feasible part of z -> dest, intersecting true disks."""
+    length = abs(dest-z)
+    if length < 1.e-10:
+        return dest
+    u, limit = (dest-z)/length, length
+    for p in points:
+        w = (p-z)/u
+        if abs(w.imag) > _Q3_REACH + 1.e-8:
+            return z
+        limit = min(limit, w.real + sqrt(max(0., _Q3_REACH**2-w.imag**2)))
+    if limit >= length-1.e-10 and _q3_farthest(points, dest) <= _Q3_REACH:
+        return dest
+    # Round towards the known feasible start, as did the independent
+    # eleven-step arc-bisection implementation used during development.
+    fraction = max(0, min(2047, int(2048*limit/length)))/2048.
+    end = z + fraction*(dest-z)
+    if fraction > 0 and _q3_farthest(points, end) > _Q3_REACH+1.e-8:
+        end = z + (fraction-1/2048)*(dest-z)
+    return end
+
+
+def _q3_free_station(pilot, stations, tour):
+    """Price legal station moves; retain the original on a weak forecast."""
+    found = len(CHANNELS)-len(pilot.unknown)
+    base = forecast_stop(stations, pilot.scans, tour, pilot.at, found)
+    tail = list(stations[1:])
+    boundary = _q3_residual_boundary(pilot.scans+tail)
+    if not boundary:
+        return None  # the remaining sites already cover the entire field
+    if _q3_farthest(boundary, base) > _Q3_REACH+.00002:
+        return base
+    remaining = iter(tail)
+    actual = [v.aim if isinstance(v, Contact) else next(remaining) for v in tour[1:]]
+    after = actual[0] if actual else base
+    goals = [pilot.at, after, 0j, base*1.4, base*.72, (pilot.at+after)/2]
+    goals.extend(c.aim for c in pilot.contacts.values())
+    goals.extend(base+rect(720., tau*j/16) for j in range(16))
+    points = [base]
+    seen = {(round(base.real, 1), round(base.imag, 1))}
+    for q in goals:
+        end = _q3_boundary_ray(boundary, base, q)
+        for f in (.45, 1.):
+            z = base+f*(end-base)
+            key = (round(z.real, 1), round(z.imag, 1))
+            if key not in seen and abs(z-base) >= 1.5:
+                points.append(z)
+                seen.add(key)
+    if len(points) == 1:
+        return base
+    prices, _ = _q3_forecast_costs(stations, pilot.scans, tour, pilot.at, found, points)
+    k = prices.index(min(prices))
+    if prices[0]-prices[k] < 12. or _q3_farthest(boundary, points[k]) > _Q3_REACH+1.e-5:
+        return base
+    return points[k]
 
 
 def pattern(question):
@@ -2384,8 +2494,11 @@ class Pilot:
 
     def next_station(self, stations, tour):
         if self.q == 3:
-            stations[0] = forecast_stop(stations, self.scans, tour, self.at,
-                                        len(CHANNELS) - len(self.unknown))
+            site = _q3_free_station(self, stations, tour)
+            if site is None:
+                stations.pop(0)
+                return
+            stations[0] = site
         elif self.q == 4:
             self.fit_inner(stations, tour)
         self.move(stations.pop(0))
