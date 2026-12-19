@@ -1248,6 +1248,157 @@ def interleave(at, stations, contacts, limit=WINDOW):
     return tour
 
 
+@lru_cache(maxsize=512)
+def _q4_submasks(bits):
+    """Submasks in increasing order, so a smaller Bellman state is ready first."""
+    result = []
+    mask = bits
+    while True:
+        result.append(mask)
+        if not mask:
+            return tuple(reversed(result))
+        mask = (mask - 1) & bits
+
+
+@lru_cache(maxsize=512)
+def _q4_bits(bits):
+    return tuple(i for i in range(bits.bit_length()) if bits & (1 << i))
+
+
+def _q4_pruned_interleave(at, stations, contacts):
+    """Same optimum and tie order as interleave, using exact geometric exclusions.
+
+    Slot i lies between consecutive mandatory stations; the final slot has no
+    prescribed endpoint. For a fixed slot, visiting a contact cannot cost less
+    than inserting that point alone. For a pair, either they occupy the same
+    slot (price both orders), or the second contact costs at least its cheapest
+    insertion in any slot. Only discard a slot when BOTH possibilities exceed
+    the surplus of an already feasible whole tour. This is not a beam search.
+    """
+    n = len(contacts)
+    if n <= WINDOW:
+        return interleave(at, stations, contacts, limit=max(1, n))
+    points = [c.aim for c in contacts]
+    anchors = [at] + list(stations)
+    m = len(anchors)
+    distance = [[abs(a - p) for p in points] for a in anchors]
+    legs = [abs(b - a) for a, b in zip(anchors, anchors[1:])]
+    baseline = sum(legs)
+    pair = [[abs(p - q) for q in points] for p in points]
+
+    def upper_bound(order):
+        path = list(anchors)
+        for p in order:
+            d = [abs(p - a) for a in path]
+            extra = [d[i] + d[i + 1] - abs(path[i] - path[i + 1])
+                     for i in range(len(path) - 1)] + [d[-1]]
+            path.insert(extra.index(min(extra)) + 1, p)
+        return sum(abs(a - b) for a, b in zip(path, path[1:])) - baseline
+
+    isolated_first = sorted(points, key=lambda p: min(abs(p - a) for a in anchors),
+                            reverse=True)
+    # Enlarge the bound, never tighten it for floating-point roundoff.
+    bound = min(upper_bound(points), upper_bound(points[::-1]),
+                upper_bound(isolated_first)) + 1.e-6 * max(1., baseline * .01)
+    single = [[distance[i][p] + distance[i + 1][p] - legs[i] if i + 1 < m
+               else distance[i][p] for p in range(n)] for i in range(m)]
+    cheapest = [min(row[p] for row in single) for p in range(n)]
+    first, last, slots = [m] * n, [-1] * n, []
+    for i in range(m):
+        possible = 0
+        for p in range(n):
+            if single[i][p] > bound:
+                continue
+            for q in range(n):
+                if q == p or single[i][p] + cheapest[q] <= bound:
+                    continue
+                if i + 1 == m:
+                    together = min(distance[i][p], distance[i][q]) + pair[p][q]
+                else:
+                    together = (pair[p][q] - legs[i] +
+                                min(distance[i][p] + distance[i + 1][q],
+                                    distance[i][q] + distance[i + 1][p]))
+                if together > bound:
+                    break
+            else:
+                possible |= 1 << p
+                first[p], last[p] = min(first[p], i), i
+        slots.append(possible)
+    if min(last) < 0:
+        return interleave(at, stations, contacts, limit=n)
+
+    after = {0: 0.}
+    traces = []
+    infinity = float("inf")
+    for i in reversed(range(m)):
+        required = sum(1 << p for p in range(n) if first[p] > i)
+        free = sum(1 << p for p in range(n) if first[p] <= i <= last[p])
+        possible = slots[i]
+        tail, state, choices = {}, {}, {}
+        onward = distance[i + 1] + [legs[i]] if i + 1 < m else [0.] * (n + 1)
+        for subset in _q4_submasks(free):
+            mask = subset | required
+            advance = after.get(mask, infinity)
+            # Four low bits identify the origin (there are at most nine).
+            options = [(k, state[((mask ^ (1 << k)) << 4) | k])
+                       for k in _q4_bits(mask & possible)]
+            for origin in _q4_bits(possible & ~mask) + (n,):
+                best = onward[origin] + advance
+                selected = n  # prefer advancing the station in an exact tie
+                row = distance[i] if origin == n else pair[origin]
+                for k, follow in options:
+                    trial = row[k] + follow
+                    if trial < best:
+                        best, selected = trial, k
+                key = (mask << 4) | origin
+                if origin == n:
+                    tail[mask] = best
+                else:
+                    state[key] = best
+                if selected != n:
+                    choices[key] = selected
+        after = tail
+        traces.append(choices)
+
+    mask = (1 << n) - 1
+    if not after.get(mask, infinity) < infinity:
+        return interleave(at, stations, contacts, limit=n)
+    tour = []
+    for i, choices in enumerate(reversed(traces)):
+        origin = n
+        while mask:
+            k = choices.get((mask << 4) | origin, n)
+            if k == n:
+                break
+            tour.append(contacts[k])
+            mask ^= 1 << k
+            origin = k
+        if i < len(stations):
+            tour.append(stations[i])
+    return tour if not mask else interleave(at, stations, contacts, limit=n)
+
+
+def q4_interleave(at, stations, contacts):
+    """Price a few known contacts beyond the nearest four on the next survey legs.
+
+    No extra targets are invented and this changes only visit order. When
+    there are more than eight, keep the nearest four and the four cheapest to
+    insert on the first one or two remaining survey legs. Pending contacts
+    outside the window remain in the pilot and are reconsidered normally.
+    """
+    candidates = list(contacts)
+    if not stations or len(candidates) <= WINDOW:
+        return interleave(at, stations, candidates, limit=WINDOW)
+    candidates.sort(key=lambda c: abs(c.aim - at))
+    if len(candidates) > 8:
+        prefix = [at] + list(stations[:2])
+        legs = [(a, b, abs(a - b)) for a, b in zip(prefix, prefix[1:])]
+        others = sorted(candidates[WINDOW:], key=lambda c: min(
+            abs(c.aim - a) + abs(c.aim - b) - length for a, b, length in legs))
+        candidates = candidates[:WINDOW] + others[:8 - WINDOW]
+    return _q4_pruned_interleave(at, stations, candidates)
+
+
 @lru_cache(None)
 def transitions(n):
     """Available origins and (next contact, residual mask) per state."""
@@ -2172,8 +2323,8 @@ class Pilot:
         self.opportunistic()
 
     def survey_cost(self, stations):
-        tour = interleave(self.at, stations, self.contacts.values(),
-                          limit=5 if self.q == 3 else WINDOW)
+        tour = (q4_interleave(self.at, stations, self.contacts.values()) if self.q == 4
+                else interleave(self.at, stations, self.contacts.values(), limit=5))
         points = [self.at] + [x.aim if isinstance(x, Contact) else x for x in tour]
         return sum(abs(a - b) for a, b in zip(points, points[1:]))
 
@@ -2273,8 +2424,8 @@ class Pilot:
                     flex(stations, self.scans, stations, self.at)
                 self.next_station(stations, stations)
                 continue
-            tour = interleave(self.at, stations, self.contacts.values(),
-                              limit=5 if self.q == 3 else WINDOW)
+            tour = (q4_interleave(self.at, stations, self.contacts.values()) if self.q == 4
+                    else interleave(self.at, stations, self.contacts.values(), limit=5))
             if self.q == 4 and 1 < len(stations) <= 14:
                 tour = shorten_tail(self.at, tour, self.contacts.values())
                 stations[:] = [p for p in tour if not isinstance(p, Contact)]
