@@ -1404,6 +1404,7 @@ def _q3_after_quiet(pilot, site, tail):
               "_camera_misses", "_free_looks", "_pre_optic", "_pre_radio",
               "_paid_quiet", "unknown", "contacts", "scans", "departed", "moved_inner")
     preview.__dict__.update(deepcopy({k:getattr(pilot, k) for k in public}))
+    preview._actual_picture_misses = deepcopy(getattr(pilot, "_actual_picture_misses", {}))
     preview._q3_preview = True
     preview.bot = Robot(lambda: at, lambda: tune, move, listen, other, other)
     preview.move(site)
@@ -2437,6 +2438,53 @@ def _remaining_polygon(poly, misses):
     return poly
 
 
+def _terminal_picture(poly, misses, at):
+    """One more real picture after two real misses, before buying a bearing.
+
+    The remaining polygon encloses all possible food positions. Candidate
+    camera centres come from the intersections of the 20 m disks about its
+    vertices; each candidate is verified against every vertex. The bound
+    also uses that the most recent picture, at the current spot, missed.
+    """
+    if len(misses) < 2 or abs(misses[-1] - at) > .00001 or len(poly) < 3:
+        return None
+    left = _remaining_polygon(poly, misses)
+    if not left or max(abs(v-w) for v in left for w in left) > 39.992:
+        return None
+    middle = sum(left) / len(left)
+    choices = [middle]
+    radius = 19.995
+    for v, w in combinations(left, 2):
+        line = w-v
+        distance = abs(line)
+        if distance < .00001 or distance > 2*radius:
+            continue
+        half = (v+w)/2
+        step = (1j*line/distance) * sqrt(max(0.,radius**2-(distance/2)**2))
+        choices.extend((half-step,half+step,half))
+    feasible = [b for b in choices if all(abs(v-b) < 19.998 for v in left)]
+    if not feasible:
+        return None
+    feasible.extend(early_identification(at,b,left) for b in feasible[:5])
+    heading = middle-at
+    units = () if abs(heading)<.001 else tuple(
+        heading/abs(heading)*rect(1.,a) for a in (0.,-.18,.18,-.39,.39))
+    best, stop = 24.96, None  # the next physical radio would cost 5 s = 25 m
+    for b in feasible:
+        far = max(abs(v-b) for v in left)
+        if far >= 19.998 or all(abs(v-b) <= 20.00002 for v in poly):
+            continue
+        # For any possible x in conv(left), -|x-at| <= -u.(x-at).
+        # The remaining function is convex; the maximum is at a vertex.
+        debt = far-19.999
+        for u in units:
+            debt = min(debt, max(abs(v-b)-dot(u,v-at) for v in left))
+        price = abs(at-b) + debt + .01
+        if price < best:
+            best, stop = price, b
+    return stop
+
+
 def _pickup_pose(c, at, stop, misses):
     """Minimize expected travel subject to covering all remaining vertices."""
     left = _remaining_polygon(c.poly, misses) if misses else c.poly
@@ -2476,6 +2524,7 @@ class Pilot:
         self._unpaid_camera_leg = False
         self._order_channel = robot.channel()
         self._camera_misses = {}
+        self._actual_picture_misses = {}
         self._free_looks = {}
         self._pre_optic = set()
         self._pre_radio = set()
@@ -2540,6 +2589,44 @@ class Pilot:
             misses.append(original)
         return result
 
+    def _paid_picture(self, ch):
+        loc = self.bot.identify(ch)
+        if loc is None:
+            at = complex(*self.bot.position())
+            misses = self._actual_picture_misses.setdefault(ch, [])
+            if not misses or abs(misses[-1]-at) > .00001:
+                misses.append(at)
+                del misses[:-4]
+        return loc
+
+    def _picture_before_bearing(self, c):
+        misses = self._actual_picture_misses.get(c.channel, ())
+        if (len(misses) < 2 or c.measurements < 2 or self.at in c.seen
+                or abs(misses[-1]-self.at) > .00001
+                or abs(complex(*self.bot.position())-self.at) > .00001
+                or _known_silent(c,self.at,self._order_channel)
+                or (self.q == 4 and _proved_first_fix_silence(c,self.at))):
+            return False
+        old = self.at
+        z = _terminal_picture(c.poly,misses,old)
+        if z is None:
+            return False
+        self.move(z)
+        self._arrive()
+        loc = self._paid_picture(c.channel)
+        if loc is None:
+            # No inference about an unknown channel or a completed pickup:
+            # even an unexpected numeric borderline resumes the genuine read.
+            self.move(old)
+            self._arrive()
+            return False
+        self.move(complex(*loc))
+        self._arrive()
+        if not self.bot.eat(c.channel):
+            raise RuntimeError("terminal picture did not lead to collection")
+        self.contacts.pop(c.channel, None)
+        return True
+
     def _identify_here(self, ch):
         # If a camera image is provably empty, keep the original decision pose,
         # but go directly to the next paid observation or bite. Its pose,
@@ -2560,12 +2647,12 @@ class Pilot:
                 if z != stop:
                     self.move(z)
                     self._arrive()
-                    loc = self.bot.identify(ch)
+                    loc = self._paid_picture(ch)
                     if loc is None:
                         self.move(stop)
         if loc is None:
             self._arrive()
-            loc = self.bot.identify(ch)
+            loc = self._paid_picture(ch)
         if loc is None:
             return False
         self.move(complex(*loc))
@@ -3380,6 +3467,8 @@ class Pilot:
                             return
                 self.move(point)
                 if self.identify(c.channel):
+                    return
+                if self._picture_before_bearing(c):
                     return
                 if self.probe(c):
                     continue
