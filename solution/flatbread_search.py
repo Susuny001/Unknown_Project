@@ -12,6 +12,8 @@ from functools import lru_cache
 from itertools import combinations
 from math import acos, asinh, ceil, comb, cos, exp, pi, radians, sin, sqrt, tan, tau
 
+from copy import deepcopy
+
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
     MIN_RECEPTION, Reading, Robot,
@@ -1328,6 +1330,144 @@ def _q3_free_station(pilot, stations, tour):
     return points[k]
 
 
+def _q3_halfway(poly, closer, farther):
+    """Keep a generous superset of {distance to closer <= distance to farther}."""
+    delta = farther - closer
+    if abs(delta) < 1.e-7:
+        return poly
+    return clip(poly, (closer + farther) / 2., delta / abs(delta), .00005)
+
+
+def _q3_first_cells(site, past):
+    """Where a formerly silent emitter could first be heard at this site."""
+    n = 64
+    normals = [rect(1., tau * j / n) for j in range(n)]
+    poly = [rect((ARENA_RADIUS+.0001)/cos(pi/n), tau*(j+.5)/n) for j in range(n)]
+    for v in normals:
+        poly = clip(poly, site, v, MAX_RECEPTION + .0001)
+    for old in past:
+        poly = _q3_halfway(poly, site, old)
+    cells = []
+    for p in past:
+        cell = poly
+        for q in past:
+            if p != q:
+                cell = _q3_halfway(cell, p, q)
+        if cell:
+            cells.append((p, cell))
+    return cells
+
+
+def _q3_transfers_first(cells, site, alt):
+    """If a true unknown is silent at alt, it must also be silent at site.
+
+    A counterexample x for any reception radius r would be within range
+    of site, closer to site than to alt and all past sites, yet farther than
+    the minimum range from alt and every past site. Each precomputed cell
+    has a nearest past receiver p. Split its polygon by the new bisector;
+    in each convex half the farthest distance to the closer of p/alt is
+    attained at a vertex. The circumscribed field, enlarged halfplanes and
+    smaller acceptance radius only disqualify possible shortcuts.
+    """
+    reach = MIN_RECEPTION - .0004
+    for p, cell in cells:
+        zone = _q3_halfway(cell, site, alt)
+        if any(abs(v-p) > reach for v in _q3_halfway(zone, p, alt)):
+            return False
+        if any(abs(v-alt) > reach for v in _q3_halfway(zone, alt, p)):
+            return False
+    return True
+
+
+def _q3_after_quiet(pilot, site, tail):
+    """Look up to, never beyond, the next real sensor request on the dry branch."""
+    class Request(Exception):
+        pass
+    at = pilot.bot.position()
+    tune = pilot.bot.channel()
+    during = True
+    pending = set(pilot.unknown)
+    def move(w):
+        nonlocal at
+        at = w
+    def listen(ch):
+        nonlocal tune
+        if during and complex(*at) == site and ch in pending:
+            pending.remove(ch)
+            tune = ch
+            return Reading("absent")
+        raise Request(complex(*at))
+    def other(ch):
+        raise Request(complex(*at))
+    preview = object.__new__(Pilot)
+    public = ("q", "at", "_real_at", "_unpaid_camera_leg", "_order_channel",
+              "_camera_misses", "_free_looks", "_pre_optic", "_pre_radio",
+              "_paid_quiet", "unknown", "contacts", "scans", "departed", "moved_inner")
+    preview.__dict__.update(deepcopy({k:getattr(pilot, k) for k in public}))
+    preview._q3_preview = True
+    preview.bot = Robot(lambda: at, lambda: tune, move, listen, other, other)
+    preview.move(site)
+    try:
+        preview.station()
+    except Request:
+        return False, None  # a known operation is really due at this station
+    if pending:
+        return False, None
+    during = False
+    try:
+        preview._search_from(list(tail), False)
+    except Request as stop:
+        return True, stop.args[0]
+    return True, None
+
+
+def _q3_incoming_alternative(pilot, site, tail):
+    if not pilot.scans:
+        return None
+    ok, b = _q3_after_quiet(pilot, site, tail)
+    if not ok:
+        return None
+    a = complex(*pilot.bot.position())
+    def length(z):
+        return abs(a-z) + (abs(z-b) if b is not None else 0.)
+    base = length(site)
+    if base - (abs(a-b) if b is not None else 0.) <= 2.:
+        return None
+    targets = [a, 0j]
+    if b is not None:
+        targets += [b, (a+b)/2.]
+        if abs(b-a) > .01:
+            targets.append(a+(b-a)*max(0., min(1., ((site-a)/(b-a)).real)))
+    directions = [(z-site)/abs(z-site) for z in targets if abs(z-site) > .02]
+    directions += [rect(1., j*tau/32) for j in range(32)]
+    cells = _q3_first_cells(site, tuple(dict.fromkeys(pilot.scans)))
+    chosen, best = None, base - 1.3
+    for u in directions:
+        if length(site+2.*u) >= base:
+            continue
+        # Convexity: if a point preserves every first hearing, the whole
+        # segment back to the original does too. Vet every chosen endpoint.
+        far = min(470., max(42., abs(a-site), abs(b-site) if b is not None else 0.))
+        if not _q3_transfers_first(cells, site, site + 1.6*u):
+            continue
+        if not _q3_transfers_first(cells, site, site + far*u):
+            lo, hi = 1.6, far
+            for _ in range(11):
+                mid = (lo+hi)/2.
+                if _q3_transfers_first(cells, site, site+mid*u):
+                    lo = mid
+                else:
+                    hi = mid
+            far = lo
+        for f in (.32, .72, 1.):
+            z = site + f*far*u
+            v = length(z)
+            if v < best and _q3_transfers_first(cells, site, z):
+                chosen, best = z, v
+    return chosen
+
+
+
 def pattern(question):
     if question == 3:
         return [rect(1230, i * tau / 6) for i in range(6)]
@@ -2352,6 +2492,7 @@ class Pilot:
         self.at = z
 
     def _arrive(self):
+        self._q3_quiet_rejoin = False
         if self._real_at != self.at or self._unpaid_camera_leg:
             self.bot.move((self.at.real, self.at.imag))
             self._real_at = self.at
@@ -2359,6 +2500,18 @@ class Pilot:
 
     def _read(self, ch):
         self._order_channel = ch
+        transfer = getattr(self, "_q3_incoming_sweep", None)
+        if transfer is not None and not transfer[2] and ch in self.unknown and self.at == transfer[0]:
+            nominal, earlier, _ = transfer
+            self.bot.move((earlier.real, earlier.imag))
+            reading = self.bot.listen(ch)
+            # The proved implication is one-way: a real miss implies a
+            # nominal miss. A positive must be genuinely re-read at nominal.
+            self._real_at = nominal
+            self._unpaid_camera_leg = True
+            if reading.kind == "absent":
+                return reading
+            transfer[2] = True
         if self.q == 4 and _proved_first_fix_silence(self.contacts.get(ch), self.at):
             self._real_at = self.at
             self._unpaid_camera_leg = True
@@ -3435,6 +3588,21 @@ class Pilot:
             if site is None:
                 stations.pop(0)
                 return
+            if (len(self.unknown) == len(CHANNELS) - MAX_FLATBREADS + 1
+                    and not getattr(self, "_q3_preview", False)
+                    and not getattr(self, "_q3_quiet_rejoin", False)):
+                change = _q3_incoming_alternative(self, site, stations[1:])
+                if change is not None:
+                    transfer = [site, change, False]
+                    self._q3_incoming_sweep = transfer
+                    stations.pop(0)
+                    self.move(site)
+                    try:
+                        self.station()
+                    finally:
+                        self._q3_incoming_sweep = None
+                    self._q3_quiet_rejoin = not transfer[2]
+                    return
             stations[0] = site
         elif self.q == 4:
             self.fit_inner(stations, tour)
@@ -3443,8 +3611,9 @@ class Pilot:
 
     def run(self):
         self.initial()
-        stations = self.route()
-        opening = True
+        self._search_from(self.route(), True)
+
+    def _search_from(self, stations, opening):
         while self.contacts or stations:
             self.opportunistic()
             # Before the first off-centre scan the entire survey is still
