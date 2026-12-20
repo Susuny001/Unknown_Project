@@ -818,7 +818,12 @@ class FlatbreadSearchTests(unittest.TestCase):
                     events = sim.result()["actions"][previous:]
                     reads = [a["channel"] for a in events if a["action"] == "listen"]
                     self.assertEqual(reads, first + list(range(4, 21)))
-                    self.assertEqual(events[0]["action"], "listen")
+                    # The move to this station is charged lazily at the
+                    # first observation, with no intervening switch.
+                    self.assertEqual([a["action"] for a in events[:2]], ["move", "listen"])
+                    self.assertEqual(events[0]["position_m"], (0., 200.))
+                    self.assertEqual(events[1]["channel"], active)
+                    self.assertEqual(sum(a["action"] == "switch" for a in events), 19)
                     self.assertIn(sim.robot.channel(), p.unknown)
                     self.assertEqual(p.contacts[1].measurements, 2)
                     p.opportunistic()

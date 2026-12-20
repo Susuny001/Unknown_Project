@@ -15,6 +15,36 @@ def download_replay(page):
     return json.loads(Path(download.value.path()).read_text(encoding="utf-8"))
 
 
+def verify_main(url: str, executable: str | None, commit: str) -> None:
+    """Run both questions against a live release without intercepting requests."""
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=executable)
+        page = browser.new_page()
+        page.goto(url, wait_until="domcontentloaded")
+        page.locator('a[href="play.html?branch=main"]').click()
+        expect(page.locator("#build-version")).to_have_text(f"main · {commit[:8]}", timeout=30000)
+        release = page.evaluate("() => window.replayOnline.loadRelease()")
+        assert release["commit"] == release["simulator"] == commit
+        for name in ("flatbread_search.py", "flatbread_simulator.py",
+                     "flatbread_official.py", "flatbread_game.py"):
+            assert release["modules"][name] == Path(__file__).with_name(name).read_text(encoding="utf-8"), name
+        for question in (3, 4):
+            seed = 85523200 + question
+            game = page.evaluate("""async params => await window.replayOnline.request(
+                "/api/games", params)""", dict(question=question, seed=seed))
+            assert game["algorithm_commit"] == game["simulator_commit"] == commit
+            assert game["algorithm_branch"] == "main"
+            assert game["scenario"]["seed"] == seed and game["scenario"]["question"] == question
+            r = game["result"]
+            assert r["complete"] and r["eaten"] == r["total"] > 0
+            duration = math.fsum(a["duration_s"] for a in r["actions"])
+            assert abs(duration - r["time_until_strategy_stops_s"]) < 1e-6
+            assert abs(duration/r["total"] - r["seconds_per_flatbread"]) < 1e-6
+            print(f"main {commit} Q{question} seed {seed}: {r['eaten']}/{r['total']}, "
+                  f"{len(r['actions'])} actions, stop {duration:.3f}s", flush=True)
+        browser.close()
+
+
 def check(url: str, executable: str | None) -> None:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=executable)
@@ -223,5 +253,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url")
     parser.add_argument("--chromium", help="Use this installed Chromium instead of Playwright's.")
+    parser.add_argument("--verify-main", metavar="SHA", help="verify a deployed main release and run Q3/Q4")
     args = parser.parse_args()
-    check(args.url, args.chromium)
+    if args.verify_main:
+        verify_main(args.url, args.chromium, args.verify_main)
+    else:
+        check(args.url, args.chromium)

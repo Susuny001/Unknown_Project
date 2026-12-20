@@ -2264,6 +2264,69 @@ def _second_after_silence(c, a, original, depth, far):
     return (pick,bound) if best < baseline-6. else (original,depth)
 
 
+def _remaining_polygon(poly, misses):
+    """Outer bound on locations left by the unsuccessful camera attempts.
+
+    Cutting an open disk out of a convex polygon leaves extreme points
+    only on polygon edges. A point in the polygon interior, even on the
+    circle, is bracketed by a short tangent segment outside the open disk.
+    Keep surviving vertices and both crossings per edge, in boundary order.
+    Convexifying after each cut may retain extra locations, which is safe.
+    """
+    radius = IDENTIFY_RADIUS - .0002
+    for center in misses:
+        if len(poly) < 3:
+            break
+        remaining = []
+        for i, b in enumerate(poly):
+            a = poly[i-1]
+            length = abs(b-a)
+            if length > 1.e-7:
+                u = (b-a)/length
+                local = (center-a)/u
+                if abs(local.imag) < radius:
+                    gap = sqrt(radius**2-local.imag**2)
+                    for t in (local.real-gap, local.real+gap):
+                        if 0 < t < length:
+                            remaining.append(a+t*u)
+            if abs(b-center) >= radius:
+                remaining.append(b)
+        if not remaining:
+            return poly
+        poly = remaining
+    return poly
+
+
+def _pickup_pose(c, at, stop, misses):
+    """Minimize expected travel subject to covering all remaining vertices."""
+    left = _remaining_polygon(c.poly, misses) if misses else c.poly
+    radius = IDENTIFY_RADIUS - 1.e-6
+    if any(abs(z-stop) > radius for z in left):
+        return stop
+    points = _camera_samples(c, misses)
+    total = sum(w for x, w in points)
+    if not total:
+        return stop
+    def cost(p):
+        return abs(at-p) + sum(abs(x-p)*w for x,w in points) / total
+
+    # Search both sides of the original approach. Every feasible pose
+    # sees all vertices, hence the entire convex polygon.
+    base = cost(stop)
+    best = base
+    chosen = stop
+    axis = (at-stop)/abs(at-stop)
+    for offset in (0., 1., -1., 2., -2., 4., -4., 7., -7.):
+        mid = stop + axis*offset*1j
+        z = early_identification(at, mid, left)
+        if z == stop or any(abs(x-z)>radius for x in left):
+            continue
+        value = cost(z)
+        if value < best:
+            chosen, best = z, value
+    return chosen if best + .08 < base else stop
+
+
 class Pilot:
     def __init__(self, robot, question):
         self.bot = robot
@@ -2335,8 +2398,21 @@ class Pilot:
             self._real_at = self.at
             self._unpaid_camera_leg = True
             return False
-        self._arrive()
-        loc = self.bot.identify(ch)
+        loc = None
+        if self.q == 4 and c is not None and len(c.poly) >= 3:
+            at = complex(*self.bot.position())
+            stop = self.at
+            if abs(at-stop) > .01:
+                z = _pickup_pose(c, at, stop, misses)
+                if z != stop:
+                    self.move(z)
+                    self._arrive()
+                    loc = self.bot.identify(ch)
+                    if loc is None:
+                        self.move(stop)
+        if loc is None:
+            self._arrive()
+            loc = self.bot.identify(ch)
         if loc is None:
             return False
         self.move(complex(*loc))
@@ -2554,7 +2630,9 @@ class Pilot:
 
     def station(self):
         """Complete every pending channel scan before moving even for a strong hit."""
-        active = self._order_channel
+        # A logically skipped side read never changes the physical tuner.
+        # Start the next full sweep on the channel actually available.
+        active = self._order_channel = self.bot.channel()
         order = sorted(self.unknown, key=lambda ch: (ch != active, ch))
         # Retain an active unknown channel first, then take any side views
         # already due HERE, before scanning the other unknowns. This way an
@@ -2977,6 +3055,23 @@ class Pilot:
             u = -u
 
         local = [(z - start) / u for z in c.poly]
+        # A long, thin strip seen end-on needs a single forward sweep.
+        # Cover equal rectangles to avoid turning back for a tiny sliver.
+        # The first and last disks use all available longitudinal slack.
+        if self.q == 4 and c.measurements == 1 and hi - lo < 18. and length >= 72.:
+            here = (self.at-start)/u
+            if here.real <= 0. and abs(here.imag) <= .24*abs(here.real):
+                x0, x1 = min(z.real for z in local), max(z.real for z in local)
+                half = sqrt((IDENTIFY_RADIUS-.0001)**2 - ((hi-lo)/2)**2)
+                n = ceil((x1-x0)/(2*half))
+                if 1 < n <= limit:
+                    step = (x1-x0-2*half)/(n-1)
+                    for i in range(n):
+                        self.move(start + u*(x0+half+i*step))
+                        if self._identify_here(c.channel):
+                            return True
+                    self.guarantee(c)
+                    return True
         centers = strip_centers(local, limit)
         centers = plan_strip(local, centers, (self.at - start) / u, length)
         if 1 < len(centers) <= 5 and length < 165:
@@ -3295,8 +3390,47 @@ class Pilot:
             self.moved_inner = i
             stations[0] = best
 
+    def refit_opening(self, stations, tour):
+        """Choose the first outer heading with pickups priced *after* it.
+
+        Only the origin has been scanned. The parallax step and the first
+        collections have already happened, so inserting a target on the
+        incoming leg would pay for an option we are no longer taking.
+        """
+        if not self.at or len(self.contacts) > 6:
+            return tour
+
+        def rank(walk):
+            legs = [(a, b, abs(a-b)) for a, b in zip(walk, walk[1:])]
+            def detour(p):
+                return min(abs(p-walk[-1]),
+                           min(abs(p-a) + abs(p-b) - d for a, b, d in legs))
+            return (abs(walk[0]-self.at) + sum(d for a, b, d in legs)
+                    + sum(detour(c.aim) for c in self.contacts.values()))
+
+        def price(walk):
+            tail = interleave(walk[0], walk[1:], self.contacts.values(), limit=6)
+            nodes = [self.at, walk[0]] + [x.aim if isinstance(x, Contact) else x for x in tail]
+            return sum(abs(a-b) for a, b in zip(nodes, nodes[1:])), [walk[0]] + tail
+
+        best, _ = price(stations)
+        choices = (w for w in route_choices(3) if abs(phase(w[0]/self.at)) < 1.6)
+        for walk in sorted(choices, key=rank)[:5]:
+            trial = list(walk)
+            _, plan = price(trial)
+            flex(trial, self.scans, plan, self.at)
+            value, plan = price(trial)
+            # Ignore small differences at provisional contact locations.
+            if value + 18 < best:
+                best = value
+                stations[:] = trial
+                tour = plan
+        return tour
+
     def next_station(self, stations, tour):
         if self.q == 3:
+            if len(self.scans) == 1:
+                tour = self.refit_opening(stations, tour)
             site = _q3_free_station(self, stations, tour)
             if site is None:
                 stations.pop(0)
