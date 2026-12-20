@@ -9,11 +9,12 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from cmath import phase, rect
 from functools import lru_cache
+from itertools import combinations
 from math import acos, asinh, ceil, comb, cos, exp, pi, radians, sin, sqrt, tan, tau
 
 from flatbread_simulator import (
     ARENA_RADIUS, CHANNELS, IDENTIFY_RADIUS, MAX_FLATBREADS, MAX_RECEPTION,
-    MIN_RECEPTION, Robot,
+    MIN_RECEPTION, Reading, Robot,
 )
 
 
@@ -1786,6 +1787,155 @@ def _proved_camera_miss(c, site, misses):
     return empty(part, 3)
 
 
+_RECEIPT_NORMALS = tuple(rect(1., tau * i / 20) for i in range(20))
+
+
+def _must_be_in_range(patch, positives, receiver):
+    """Every possible source needs at least the range of its farthest positive."""
+    if all(abs(x - receiver) < MIN_RECEPTION - .002 for x in patch):
+        return True
+    far = patch
+    for p in positives:
+        d = receiver - p
+        if abs(d) < .0002:
+            return False
+        # Retain the region where receiver could be farther than p.
+        far = clip(far, (p + receiver) / 2, d / abs(d), .0007)
+        if not far:
+            return True
+    return all(abs(x - receiver) < MIN_RECEPTION - .002 for x in far)
+
+
+def _contradictory_receiver_cones(patch, positives, negatives, depth):
+    if len(patch) < 3:
+        return False
+    forced = [n for n in negatives if _must_be_in_range(patch, positives, n)]
+    if not forced:
+        return False
+    sides = {}
+
+    def side(a, b):
+        # The sign of cross(a-x,b-x) is affine in candidate source x.
+        # Test all polygon vertices and leave both angular/position slack.
+        if (a, b) not in sides:
+            d = b - a
+            if abs(d) < .0002:
+                return 0
+            u = d / abs(d)
+            h = [((x - a) * u.conjugate()).imag for x in patch]
+            eps = max(.0006, .0002 / abs(d))
+            sign = 1 if min(h) > eps else -1 if max(h) < -eps else 0
+            sides[a, b], sides[b, a] = sign, -sign
+        return sides[a, b]
+
+    def between(a, n, b):
+        sign = side(a, b)
+        return sign and side(a, n) == sign and side(n, b) == sign
+
+    # Every actually heard receiver lies in one front half-plane, and
+    # every forced in-range miss lies strictly behind its dividing line.
+    if any(between(a, n, b) for a, b in combinations(positives, 2) for n in forced):
+        return True
+    if any(between(a, p, b) for a, b in combinations(forced, 2) for p in positives):
+        return True
+
+    def turn(a, b, x):
+        d = b - a
+        if abs(d) < .0002:
+            return 0
+        v = ((x - a) * (d / abs(d)).conjugate()).imag
+        eps = max(.0006, .0002 / abs(d))
+        return 1 if v > eps else -1 if v < -eps else 0
+
+    for a, b in combinations(positives, 2):
+        for n, m in combinations(forced, 2):
+            if (turn(a, b, n) * turn(a, b, m) == -1
+                    and turn(n, m, a) * turn(n, m, b) == -1):
+                return True
+    if not depth:
+        return False
+    d = max((x - y for x, y in combinations(patch, 2)), key=abs)
+    if abs(d) < 7.:
+        return False
+    u = d / abs(d)
+    projections = [dot(x, u) for x in patch]
+    middle = u * (min(projections) + max(projections)) / 2
+    left = clip(patch, middle, u, .00033)
+    right = clip(patch, middle, -u, .00033)
+    return bool(left and right and
+                _contradictory_receiver_cones(left, positives, negatives, depth - 1) and
+                _contradictory_receiver_cones(right, positives, negatives, depth - 1))
+
+
+def _proved_first_fix_silence(c, site):
+    if (c is None or c.question != 4 or c.measurements != 1 or not c.absent
+            or not 3 <= len(c.poly) <= 12):
+        return False
+    positives = [*c.positive, site]
+    if any(abs(p - n) < .00021 for p in positives for n in c.absent):
+        return False
+    # One plausible witness vetoes the shortcut. A zero numerical
+    # likelihood is never, by itself, a reason to skip a real observation.
+    if any(c.location_mass(x, site) > 1.e-8 for x in (c.aim, *c.poly)):
+        return False
+    patch = c.poly
+    for center, radius in [(site, MAX_RECEPTION + .002), (0j, ARENA_RADIUS + .002),
+                           *((p, MAX_RECEPTION + .002) for p in c.positive)]:
+        if all(abs(x - center) < radius for x in patch):
+            continue
+        for u in _RECEIPT_NORMALS:
+            patch = clip(patch, center, u, radius)
+            if not patch:
+                return False
+    return _contradictory_receiver_cones(patch, positives, c.absent, 2)
+
+
+def _proved_picture_union(c, site, misses):
+    """Several strictly empty camera disks can jointly cover a new picture."""
+    if c is None or c.question != 4 or len(misses) < 3 or len(c.poly) < 3:
+        return False
+    neighbors = list(dict.fromkeys(z for z in misses if abs(z - site) < 40.002))
+    if len(neighbors) < 2:
+        return False
+    if (abs(c.aim - site) < 20.001 and all(abs(c.aim - z) > 19.999 for z in neighbors)
+            and c.location_mass(c.aim) > .00001):
+        return False
+    patch = c.poly
+    for u in _RECEIPT_NORMALS:
+        patch = clip(patch, site, u, IDENTIFY_RADIUS + .001)
+        if not patch:
+            return True
+    for center, radius in [(0j, ARENA_RADIUS + .002),
+                           *((p, MAX_RECEPTION + .002) for p in c.positive)]:
+        if all(abs(x - center) < radius for x in patch):
+            continue
+        for u in _RECEIPT_NORMALS[::2]:
+            patch = clip(patch, center, u, radius)
+            if not patch:
+                return True
+    radius = IDENTIFY_RADIUS - .0008
+    if any(all(abs(x - z) >= radius for z in neighbors) for x in patch):
+        return False
+    if any(all(abs(x - z) < radius for x in patch) for z in neighbors):
+        return True
+    # In the cell nearest a particular old camera, its farthest possible
+    # point is a polygon vertex. Cells expand and empty disks shrink.
+    for a in neighbors:
+        cell = patch
+        for b in neighbors:
+            if b == a:
+                continue
+            d = b - a
+            if abs(d) < .000001:
+                return False
+            cell = clip(cell, (a + b) / 2, d / abs(d), .0002)
+            if not cell:
+                break
+        if any(abs(x - a) >= radius - .0001 for x in cell):
+            return False
+    return True
+
+
 def _camera_samples(c, misses):
     """Quadrature of the public contact polygon. Only prices an optional look."""
     key = (tuple(c.poly), tuple(c.positive), tuple(c.absent))
@@ -2043,6 +2193,10 @@ class Pilot:
 
     def _read(self, ch):
         self._order_channel = ch
+        if self.q == 4 and _proved_first_fix_silence(self.contacts.get(ch), self.at):
+            self._real_at = self.at
+            self._unpaid_camera_leg = True
+            return Reading("absent")
         self._arrive()
         return self.bot.listen(ch)
 
@@ -2069,7 +2223,9 @@ class Pilot:
         # but go directly to the next paid observation or bite. Its pose,
         # tuning and result stay unchanged; the triangle inequality ensures
         # taking this shortcut cannot add travel.
-        if _proved_camera_miss(self.contacts.get(ch), self.at, self._camera_misses.get(ch, ())):
+        c = self.contacts.get(ch)
+        misses = self._camera_misses.get(ch, ())
+        if _proved_camera_miss(c, self.at, misses) or (self.q == 4 and _proved_picture_union(c, self.at, misses)):
             self._real_at = self.at
             self._unpaid_camera_leg = True
             return False
