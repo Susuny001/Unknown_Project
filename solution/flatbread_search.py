@@ -2162,6 +2162,108 @@ def _free_look_row(contact, start, axis, polygon, sites, at, misses):
     return ([z] + [s for s in tail if s != z], gain)
 
 
+
+_FIRST_BEARING_SLOPE = tan(radians(1.0002))  # widen the true 1-degree wedge
+
+
+def _opposed_receiver_depth(a, b, slopes):
+    """After an initial genuine bearing at zero, bound depth after two misses.
+
+    A possible source is x*(1+i*k), where k is in the measured wedge. Beyond
+    the returned depth, its segment to zero crosses the segment [a,b] and both
+    receivers are closer to it than zero. At least one receiver must then be
+    inside both its radio range and its emitting half-plane. This remains true
+    with the simulator's relative boundary tolerance by the triangle inequality.
+    Refuse tangent or backward configurations instead of relying on equality.
+    """
+    if min(a.real, b.real) <= 1.:
+        return None
+    if (a.imag-slopes[0]*a.real) * (a.imag-slopes[1]*a.real) <= 0.:
+        return None
+    depths = []
+    for k in slopes:
+        f, g = a.imag-k*a.real, b.imag-k*b.real
+        if f*g >= 0. or min(abs(f),abs(g)) < .045:
+            return None
+        depths.append(a.real + (f/(f-g))*(b.real-a.real))
+    # Both intersection depth (fractional-linear in k) and the required
+    # squared-distance inequality attain their extremes at wedge endpoints.
+    for z in (a,b):
+        d = min(z.real+k*z.imag for k in slopes)
+        if d <= .1:
+            return None
+        depths.append(abs(z)**2/(2*d))
+    return max(depths) + .013
+
+
+def _second_after_silence(c, a, original, depth, far):
+    """Price only the other side of a pair, after the FIRST real receiver missed.
+
+    The weighted points only decide where the robot will listen. The actual
+    signal is always paid and the sole allowed double-miss inference is the
+    geometric depth returned by _opposed_receiver_depth.
+    """
+    if c.measurements != 1 or far < 55.:
+        return original, depth
+    u, o = c.axis, c.origin
+    loc = [(z-o)/u for z in c.poly]
+    slopes = (-_FIRST_BEARING_SLOPE, _FIRST_BEARING_SLOPE)
+    if min(z.real for z in loc) > 1.:
+        lo = max(slopes[0], min(z.imag/z.real for z in loc)-.000005)
+        hi = min(slopes[1], max(z.imag/z.real for z in loc)+.000005)
+        if lo < hi:
+            slopes = lo, hi
+    if _opposed_receiver_depth(a,original,slopes) is None:
+        return original, depth
+    samples = _camera_samples(c, ())
+    if len(samples) < 2:
+        return original, depth
+    total = sum(w for _,w in samples)
+    cumulative, accum = [], 0.
+    for _,w in samples:
+        accum += w
+        cumulative.append(accum)
+    points = [samples[bisect_left(cumulative,(i+.5)*total/20)][0] for i in range(20)]
+    belief = [(z,(z-o)/u,c.location_mass(z)) for z in points]
+
+    def price(b, cut):
+        receiving = o+u*b
+        value = 0.
+        for z, local, mass in belief:
+            visible = min(1., c.location_mass(z,receiving)/max(1.e-10,mass))
+            distance = abs(z-receiving)
+            if distance <= IDENTIFY_RADIUS:
+                value += distance+15.
+                continue
+            side = max(1.,abs((local.conjugate()*b).imag)/max(1.e-8,abs(local)))
+            p, q = sorted((abs(local)*abs(local.real-b.real),distance**2),reverse=True)
+            error = ANGLE*(p*.5+q*q/max(.001,6*p))/side
+            on = .57*min(error,185.)+.42*max(0.,min(error-21.,105.))
+            off = 34.+.18*min(cut,700.)+.29*min(distance,380.)
+            value += distance + visible*on + (1.-visible)*off
+        return abs(b-a)+value/len(belief)
+
+    baseline = price(original,depth)
+    best, pick, bound = baseline, original, depth
+    sign = 1 if original.imag > 0 else -1
+    for fraction in (.63,.77,.89,.96,1.04,1.13,1.26,1.43):
+        x = a.real*fraction
+        if not 8. < x < far*.96:
+            continue
+        for width in (.45,.80,1.28,1.85):
+            y = max(1.25+_FIRST_BEARING_SLOPE*x, abs(original.imag)*width)
+            b = complex(x,sign*y)
+            if abs(a-b)>620. or abs(b-original)<4. or o+u*b in c.seen:
+                continue
+            cut = _opposed_receiver_depth(a,b,slopes)
+            if cut is None or cut > min(far*.91,depth*1.23):
+                continue
+            value = price(b,cut)+.75*max(0.,cut-depth)+.4*(abs(a-b)-abs(a-original))
+            if value < best:
+                best,pick,bound = value,b,cut
+    return (pick,bound) if best < baseline-6. else (original,depth)
+
+
 class Pilot:
     def __init__(self, robot, question):
         self.bot = robot
@@ -2174,6 +2276,7 @@ class Pilot:
         self._free_looks = {}
         self._pre_optic = set()
         self._pre_radio = set()
+        self._paid_quiet = set()
         self.unknown = set(CHANNELS)
         self.contacts = {}
         self.scans = []
@@ -2198,7 +2301,10 @@ class Pilot:
             self._unpaid_camera_leg = True
             return Reading("absent")
         self._arrive()
-        return self.bot.listen(ch)
+        reading = self.bot.listen(ch)
+        if self.q == 4 and reading.kind == "absent":
+            self._paid_quiet.add((ch,self.at))
+        return reading
 
     def identify(self, ch):
         c = self.contacts.get(ch)
@@ -2720,14 +2826,20 @@ class Pilot:
                     step, offset = self.directional_depth(c, z, step, offset, far)
             elif not retry:
                 step, offset = self.omni_depth(c, z, step, offset, far)
-            for side in (offset, -offset):
-                if step > max(dot(z - c.origin, axis) for z in c.poly):
+            first = complex(step, offset)
+            second = complex(step, -offset)
+            bound = step
+            for i, receiver in enumerate((first,second)):
+                far_now = max(dot(z-c.origin,axis) for z in c.poly)
+                if step > far_now:
                     break  # the first miss plus earlier data already suffices
-                self.move(c.origin + axis * complex(step, side))
+                if i and self.q == 4 and (c.channel,c.origin+axis*first) in self._paid_quiet:
+                    receiver, bound = _second_after_silence(c,first,second,step,far_now)
+                self.move(c.origin + axis * receiver)
                 if self.probe(c):
                     self.opportunistic()
                     return
-            reduced = clip(c.poly, c.origin, axis, step + 1e-5)
+            reduced = clip(c.poly, c.origin, axis, bound + 1e-5)
             if not reduced:
                 # Preserve the last certified polygon on a numerical mismatch.
                 self.guarantee(c)
